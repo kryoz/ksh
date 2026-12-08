@@ -1,0 +1,410 @@
+// Package app wires configuration, session, provider and agent into one
+// runnable object shared by the serve, print and tui modes.
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kryoz/ksh/internal/analysis"
+	"github.com/kryoz/ksh/internal/anchor"
+	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/lsp"
+	"github.com/kryoz/ksh/internal/prompt"
+	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/session"
+	"github.com/kryoz/ksh/internal/tools"
+	"github.com/kryoz/ksh/internal/web"
+)
+
+// sessionExt is the file extension that marks a session file of a family.
+const sessionExt = ".jsonl"
+
+// Options selects the project, model and session for one run.
+type Options struct {
+	Root        string
+	ModelID     string
+	SessionPath string
+	// Continue opens the most recent session of the project instead of
+	// starting a new one.
+	Continue    bool
+	LenientVars bool
+	Analyze     core.Analyzer
+}
+
+// App owns the running agent and its parts.
+type App struct {
+	Agent   *core.Agent
+	Catalog *config.Catalog
+	Model   provider.Model
+
+	// root and globalDir are kept so a new session can name the next file of
+	// the same project family.
+	root      string
+	globalDir string
+
+	// servers holds the language servers of this project, if any are running.
+	servers *lsp.Manager
+}
+
+// Session returns the session the agent is writing to. It is a method, not a
+// field, because /new swaps the session under the agent's feet: a stored
+// pointer would go stale on the first rotation.
+func (a *App) Session() *session.Session {
+	return a.Agent.Session()
+}
+
+// New builds an app for the given project root.
+func New(opts Options) (*App, error) {
+	root := opts.Root
+	if root == "" {
+		root = "."
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolving project root: %w", err)
+	}
+
+	globalDir, projectDir := config.DefaultPaths(absRoot)
+	catalog, err := config.LoadCatalog(
+		filepath.Join(globalDir, "models.json"),
+		filepath.Join(projectDir, "models.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	model, err := pickModel(catalog, opts.ModelID)
+	if err != nil {
+		return nil, err
+	}
+
+	compiler := prompt.New(prompt.Options{
+		GlobalDir:   globalDir,
+		ProjectDir:  projectDir,
+		Root:        absRoot,
+		LenientVars: opts.LenientVars,
+		Model:       model,
+	})
+
+	sess, err := openSession(globalDir, absRoot, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	backend, err := provider.For(model)
+	if err != nil {
+		_ = sess.Close()
+		return nil, err
+	}
+
+	analyzer := opts.Analyze
+	if analyzer == nil {
+		analyzer = DefaultAnalyzer()
+	}
+
+	servers, err := newServers(globalDir, projectDir, absRoot)
+	if err != nil {
+		_ = sess.Close()
+
+		return nil, err
+	}
+	anchors := anchor.NewRegistry()
+	checks := &languageChecks{servers: servers}
+
+	registry := tools.NewRegistry(
+		tools.NewRead(absRoot, anchors),
+		tools.NewGrep(absRoot, "", anchors),
+		tools.NewFind(absRoot, ""),
+		tools.NewReplace(absRoot, anchors),
+		tools.NewReplaceMatch(absRoot, anchors),
+		tools.NewInsert(absRoot, anchors),
+		tools.NewUndo(absRoot, anchors),
+		tools.NewWrite(absRoot, anchors),
+		tools.NewBash(absRoot, "", 0),
+	)
+	if servers.Enabled() {
+		registry.Add(tools.NewDiagnostics(absRoot, checks))
+	}
+
+	pages, err := newWeb(globalDir, projectDir)
+	if err != nil {
+		_ = sess.Close()
+
+		return nil, err
+	}
+	if pages.Config().Enabled {
+		registry.Add(tools.NewWebFetch(pages))
+		if pages.Configured() {
+			registry.Add(tools.NewWebSearch(pages))
+		}
+	}
+
+	agent := core.New(core.Config{
+		Model:    model,
+		Provider: backend,
+		Session:  sess,
+		Tools:    registry,
+		Compiler: compiler,
+		Analyze:  analyzer,
+		Notify:   checks,
+	})
+
+	return &App{
+		Agent:     agent,
+		Catalog:   catalog,
+		Model:     model,
+		root:      absRoot,
+		globalDir: globalDir,
+		servers:   servers,
+	}, nil
+}
+
+// Close releases the session file and stops the language servers.
+func (a *App) Close() error {
+	sessionErr := a.Session().Close()
+
+	serverErr := error(nil)
+	if a.servers != nil {
+		serverErr = a.servers.Close()
+	}
+	if sessionErr != nil {
+		return sessionErr
+	}
+
+	return serverErr
+}
+
+// newWeb builds the web layer for the project: the search backend and the page
+// reader, from the merged configuration and the environment overrides.
+func newWeb(globalDir, projectDir string) (*web.Service, error) {
+	configured, err := config.LoadWeb(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return web.NewService(configured), nil
+}
+
+// newServers loads the language server configuration and builds a manager for
+// the project. Servers start lazily on the first check, so this is cheap.
+func newServers(globalDir, projectDir, root string) (*lsp.Manager, error) {
+	configured, err := config.LoadLSP(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return lsp.NewManager(root, configured, config.IsTrusted(root)), nil
+}
+
+// languageChecks adapts the language server manager to the two hooks the
+// harness uses: the agent's post-edit notification and the diagnostics tool.
+type languageChecks struct {
+	servers *lsp.Manager
+
+	mu      sync.Mutex
+	noticed map[string]bool
+}
+
+// FileChanged implements core.Notifier. Every outcome that is not a report says
+// so in words: an edit nobody checked must never read as a clean file. Each
+// reason is announced once per session, so a missing check does not cost a line
+// on every edit.
+func (c *languageChecks) FileChanged(ctx context.Context, path string) string {
+	report, owned, err := c.servers.Check(ctx, path, c.servers.Config().CheckSettle)
+	switch {
+	case errors.Is(err, lsp.ErrDisabled):
+		return c.notice("disabled",
+			"Language server checks are switched off in this project (lsp.enabled, or the project is not trusted). Edits here are NOT checked, which is not a clean result.")
+	case err != nil && !errors.Is(err, lsp.ErrNoServer):
+		return c.notice("check-failed:"+filepath.Ext(path),
+			fmt.Sprintf("%s: the language server check failed: %v. This edit was NOT checked, which is not a clean result.", path, err))
+	case !owned:
+		return c.notice("unowned:"+filepath.Ext(path),
+			fmt.Sprintf("%s: no language server owns this file, so this edit was NOT checked. That is not a clean result.", path))
+	default:
+		return report
+	}
+}
+
+// notice speaks a reason the first time it appears and stays silent after it.
+func (c *languageChecks) notice(reason, message string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.noticed[reason] {
+		return ""
+	}
+	if c.noticed == nil {
+		c.noticed = map[string]bool{}
+	}
+	c.noticed[reason] = true
+
+	return message
+}
+
+// Check implements tools.DiagnosticSource with the standard readiness bound.
+func (c *languageChecks) Check(ctx context.Context, path string) (string, bool, error) {
+	return c.servers.Check(ctx, path, c.servers.Config().Settle)
+}
+
+// Cached implements tools.DiagnosticSource.
+func (c *languageChecks) Cached(path string) (string, bool, error) {
+	return c.servers.Cached(path)
+}
+
+// DefaultAnalyzer returns the built-in deterministic pre-flight analyzer.
+func DefaultAnalyzer() core.Analyzer {
+	return func(plan prompt.Plan) (json.RawMessage, string) {
+		report := analysis.Analyze(plan, analysis.Options{})
+		raw, err := json.Marshal(report)
+		if err != nil {
+			return nil, "ok"
+		}
+		return raw, report.Verdict
+	}
+}
+
+func pickModel(catalog *config.Catalog, id string) (provider.Model, error) {
+	if id != "" {
+		model, ok := catalog.Get(id)
+		if !ok {
+			return provider.Model{}, fmt.Errorf("model %q is not in the catalog", id)
+		}
+		return model, nil
+	}
+	model, ok := catalog.Default()
+	if !ok {
+		return provider.Model{}, fmt.Errorf("no models configured: add %s", "models.json")
+	}
+	return model, nil
+}
+
+// openSession resolves the session file for one run and opens it. An explicit
+// path wins; --continue picks the most recent session of the project; the
+// default is a fresh file, so a plain `ksh` never inherits an old conversation.
+func openSession(globalDir, root string, opts Options) (*session.Session, error) {
+	if opts.SessionPath != "" {
+		return session.Open(opts.SessionPath)
+	}
+
+	dir, prefix := sessionFamily(globalDir, root)
+	if opts.Continue {
+		latest, found, err := session.Latest(dir, prefix)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return session.Open(latest)
+		}
+	}
+
+	return session.Open(newSessionPath(dir, prefix))
+}
+
+// NewSession closes the current session file and starts a fresh one, returning
+// its path. It backs the new_session command: a running client gets a clean
+// conversation without a restart.
+func (a *App) NewSession() (string, error) {
+	root, err := filepath.Abs(a.root)
+	if err != nil {
+		return "", fmt.Errorf("resolving project root: %w", err)
+	}
+
+	dir, prefix := sessionFamily(a.globalDir, root)
+
+	return a.openAsSession(newSessionPath(dir, prefix))
+}
+
+// ListSessions describes every session file of this project, newest first,
+// marking the one the agent writes to. It backs the list_sessions command.
+func (a *App) ListSessions() ([]session.Summary, error) {
+	root, err := filepath.Abs(a.root)
+	if err != nil {
+		return nil, fmt.Errorf("resolving project root: %w", err)
+	}
+
+	dir, prefix := sessionFamily(a.globalDir, root)
+	active := ""
+	if current := a.Session(); current != nil {
+		active = current.Path()
+	}
+
+	return session.List(dir, prefix, active)
+}
+
+// ResumeSession switches the running agent to an existing session file of this
+// project and returns its path. It backs the resume_session command.
+func (a *App) ResumeSession(path string) (string, error) {
+	root, err := filepath.Abs(a.root)
+	if err != nil {
+		return "", fmt.Errorf("resolving project root: %w", err)
+	}
+
+	dir, prefix := sessionFamily(a.globalDir, root)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolving session path: %w", err)
+	}
+
+	// Only a file of this project's family can be opened: the command carries a
+	// path from a client, and the agent must not be steered into an arbitrary
+	// file of the session directory.
+	if filepath.Dir(abs) != dir || !strings.HasPrefix(filepath.Base(abs), prefix) || !strings.HasSuffix(abs, sessionExt) {
+		return "", fmt.Errorf("session %s does not belong to project %s", filepath.Base(abs), filepath.Base(root))
+	}
+
+	return a.openAsSession(abs)
+}
+
+// openAsSession opens path as the agent's session and closes the file the agent
+// used before, so a running client switches conversations without a restart.
+func (a *App) openAsSession(path string) (string, error) {
+	sess, err := session.Open(path)
+	if err != nil {
+		return "", err
+	}
+
+	previous := a.Agent.Session()
+	a.Agent.SetSession(sess)
+	if previous != nil {
+		if err := previous.Close(); err != nil {
+			return sess.Path(), fmt.Errorf("switching session file: %w", err)
+		}
+	}
+
+	return sess.Path(), nil
+}
+
+// sessionFamily returns the directory of a project's sessions and the name
+// prefix every file of the project shares, which is what makes a family
+// searchable for --continue.
+func sessionFamily(globalDir, root string) (dir, prefix string) {
+	sum := sha256.Sum256([]byte(root))
+	return filepath.Join(globalDir, "sessions"),
+		fmt.Sprintf("%s-%s", filepath.Base(root), hex.EncodeToString(sum[:4]))
+}
+
+// newSessionPath returns a fresh, collision-free file name of the family. The
+// timestamp is millisecond-precise: two runs started in the same second are
+// still two files, which is what makes --continue meaningful.
+func newSessionPath(dir, prefix string) string {
+	stamp := time.Now().UTC().Format("20060102-150405.000")
+
+	return filepath.Join(dir, prefix+"-"+stamp+sessionExt)
+}

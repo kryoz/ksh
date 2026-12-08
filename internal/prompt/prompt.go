@@ -1,0 +1,387 @@
+// Package prompt compiles the layered system prompt (SYSTEM_HEAD + SYSTEM +
+// APPEND_SYSTEM, global and project scope) and the prompt cache plan.
+package prompt
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kryoz/ksh/internal/provider"
+)
+
+// Slots, in assembly order.
+const (
+	SlotSystemHead = "system_head"
+	SlotSystem     = "system"
+	SlotAppend     = "append_system"
+	SlotContext    = "context"
+	SlotTooling    = "tooling"
+)
+
+// Scopes of a prompt layer.
+const (
+	ScopeGlobal  = "global"
+	ScopeProject = "project"
+	ScopeBuiltin = "builtin"
+)
+
+// LayerJoin separates two layers of the same slot.
+const LayerJoin = "\n\n"
+
+// Layer is one compiled piece of the system prompt.
+type Layer struct {
+	Slot      string `json:"slot"`
+	Scope     string `json:"scope"`
+	Path      string `json:"path"`
+	Bytes     int    `json:"bytes"`
+	Tokens    int    `json:"tokens"`
+	Hash      string `json:"hash"`
+	Cacheable bool   `json:"cacheable"`
+	// Pinned marks built-in content stamped once per session. Its dates and
+	// paths never change between two requests of the session, so the analytics
+	// must not read them as prefix churn.
+	Pinned bool   `json:"pinned"`
+	Text   string `json:"-"`
+}
+
+// Plan is the compiled request: everything the analytics and the provider
+// need, with token estimates and the cache prefix identity.
+type Plan struct {
+	Layers          []Layer             `json:"layers"`
+	System          string              `json:"-"`
+	SystemTokens    int                 `json:"system_tokens"`
+	Tools           []provider.ToolSpec `json:"tools"`
+	ToolsJSON       string              `json:"-"`
+	ToolsTokens     int                 `json:"tools_tokens"`
+	History         []provider.Message  `json:"-"`
+	HistoryTokens   int                 `json:"history_tokens"`
+	Tail            string              `json:"-"`
+	TailTokens      int                 `json:"tail_tokens"`
+	Model           provider.Model      `json:"model"`
+	PrefixHash      string              `json:"prefix_hash"`
+	PrevPrefixHash  string              `json:"prev_prefix_hash"`
+	CacheableTokens int                 `json:"cacheable_tokens"`
+	PromptTokens    int                 `json:"prompt_tokens"`
+	WindowUsed      float64             `json:"window_used"`
+}
+
+// Options configures a Compiler.
+type Options struct {
+	GlobalDir  string
+	ProjectDir string
+	// Root is the project directory the context files (AGENTS.md and friends)
+	// are read from. It is not ProjectDir: context files belong to the project,
+	// prompt slots belong to its .ksh directory. Empty falls back to ProjectDir.
+	Root         string
+	LenientVars  bool
+	ContextFiles []string
+	Model        provider.Model
+	// Now supplies the clock stamped into the environment layer. It is read
+	// once per compiler, so a session carries one timestamp and the cached
+	// prefix stays stable. Nil means time.Now.
+	Now func() time.Time
+}
+
+// Compiler turns prompt files, tools and history into a Plan.
+type Compiler struct {
+	// mu guards the fields below: Compile runs on the agent goroutine while
+	// Preview compiles on the transport loop, and both touch the model, the
+	// cached prompt and the previous prefix hash.
+	mu   sync.Mutex
+	opts Options
+	prev string
+	// env is the environment layer, stamped once so a session carries one
+	// timestamp: a clock that ticks inside the cached prefix costs the whole
+	// cache on every request.
+	env string
+	// vars is the template variable set, stamped with the same clock as env:
+	// a date in a prompt slot must not move the cached prefix either.
+	vars *Vars
+	// system is the prompt read from disk once per session: a prompt file is
+	// configuration, and re-reading it on every request lets an edit on disk
+	// invalidate the provider cache in the middle of a conversation.
+	system []Layer
+	// systemText is the layers joined into the system prompt.
+	systemText string
+	// systemErr is cached with the layers: a broken template stays broken, and
+	// the request does not touch the disk again to learn that.
+	systemErr error
+	// systemRead says the files have been read, so a failed read is replayed
+	// from memory instead of opening them again.
+	systemRead bool
+}
+
+// New returns a compiler for the given layout.
+func New(opts Options) *Compiler {
+	if opts.ContextFiles == nil {
+		opts.ContextFiles = DefaultContextFiles()
+	}
+	if opts.Root == "" {
+		opts.Root = opts.ProjectDir
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+
+	// One stamp for the session: the environment layer and the template
+	// variables must agree, and neither may move between requests.
+	compiler := &Compiler{opts: opts}
+	stamp := opts.Now()
+	compiler.env = compiler.environment(stamp)
+	compiler.vars = sessionVars(opts.Root, stamp)
+
+	return compiler
+}
+
+// SetModel updates the model used for window and cache accounting.
+func (c *Compiler) SetModel(model provider.Model) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.opts.Model = model
+}
+
+// Compile builds the plan for one request and records the previous prefix
+// hash so analytics can detect cache invalidation.
+func (c *Compiler) Compile(tools []provider.ToolSpec, history []provider.Message, tail string) (Plan, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	layers, system := c.systemPrompt()
+	if c.systemErr != nil {
+		return Plan{}, c.systemErr
+	}
+
+	toolsJSON := ""
+	if len(tools) > 0 {
+		var err error
+		toolsJSON, err = CanonicalJSON(tools)
+		if err != nil {
+			return Plan{}, err
+		}
+	}
+
+	plan := Plan{
+		Layers:        layers,
+		System:        system,
+		SystemTokens:  EstimateTokens(system),
+		Tools:         tools,
+		ToolsJSON:     toolsJSON,
+		ToolsTokens:   EstimateTokens(toolsJSON),
+		History:       history,
+		HistoryTokens: EstimateHistoryTokens(history),
+		Tail:          tail,
+		TailTokens:    EstimateTokens(tail),
+		Model:         c.opts.Model,
+	}
+	plan.PrevPrefixHash = c.prev
+	plan.PrefixHash = prefixHash(toolsJSON, layers)
+	plan.CacheableTokens = plan.ToolsTokens + plan.SystemTokens
+	plan.PromptTokens = plan.CacheableTokens + plan.HistoryTokens + plan.TailTokens
+	if plan.Model.ContextWindow > 0 {
+		plan.WindowUsed = float64(plan.PromptTokens) / float64(plan.Model.ContextWindow)
+	}
+
+	c.prev = plan.PrefixHash
+	return plan, nil
+}
+
+// systemPrompt returns the compiled system prompt. The prompt files are read
+// from disk on the first request of a session and kept in memory after that:
+// they are configuration, and reading them per request lets an edit on disk
+// move the cached prefix between two turns of one conversation.
+func (c *Compiler) systemPrompt() ([]Layer, string) {
+	if !c.systemRead {
+		c.system, c.systemText, c.systemErr = c.buildSystem()
+		c.systemRead = true
+	}
+	if c.systemErr != nil {
+		return nil, ""
+	}
+
+	// The plan gets its own slice: a caller that sorts or truncates layers must
+	// not damage what the next request of the session reads.
+	layers := make([]Layer, len(c.system))
+	copy(layers, c.system)
+
+	return layers, c.systemText
+}
+
+func (c *Compiler) buildSystem() ([]Layer, string, error) {
+	var layers []Layer
+	for _, slot := range slotFiles() {
+		for _, scope := range []struct{ name, dir string }{
+			{ScopeGlobal, c.opts.GlobalDir},
+			{ScopeProject, c.opts.ProjectDir},
+		} {
+			if scope.dir == "" {
+				continue
+			}
+			path := filepath.Join(scope.dir, slot.file)
+			text, found, err := readText(path)
+			if err != nil {
+				return nil, "", err
+			}
+			if !found {
+				continue
+			}
+			rendered, err := c.render(text, path, slot.slot)
+			if err != nil {
+				return nil, "", err
+			}
+			layers = append(layers, newLayer(slot.slot, scope.name, path, rendered))
+		}
+	}
+
+	// The environment facts open the prompt and are replaced by nothing: a model
+	// needs the project location and the clock whether or not the identity text
+	// is authored. The built-in head follows them and is replaced whole by a
+	// SYSTEM_HEAD.md at any scope.
+	head := []Layer{newPinnedLayer(SlotSystemHead, ScopeBuiltin, "builtin://environment", c.env)}
+	if !hasSlot(layers, SlotSystemHead) {
+		head = append(head, newLayer(SlotSystemHead, ScopeBuiltin, "builtin://system_head", DefaultSystemHead))
+	}
+	layers = append(head, layers...)
+
+	for _, rel := range c.opts.ContextFiles {
+		if c.opts.Root == "" {
+			break
+		}
+		path := filepath.Join(c.opts.Root, rel)
+		text, found, err := readText(path)
+		if err != nil {
+			return nil, "", err
+		}
+		if !found {
+			continue
+		}
+		// Context files are project data, not authored prompt slots: no
+		// template runs on them, so a document that quotes the template
+		// syntax verbatim cannot break the request.
+		layers = append(layers, newLayer(SlotContext, ScopeProject, path, text))
+	}
+
+	// The tool protocol is appended after every prompt a human authors, so the
+	// files fully own the system prompt and the contract of the tools that
+	// edit files stays the harness's own.
+	layers = append(layers, newLayer(SlotTooling, ScopeBuiltin, "builtin://tooling", Base))
+
+	parts := make([]string, 0, len(layers))
+	for _, layer := range layers {
+		parts = append(parts, layer.Text)
+	}
+	return layers, strings.Join(parts, LayerJoin), nil
+}
+
+func (c *Compiler) render(text, path, slot string) (string, error) {
+	baseDir := filepath.Dir(path)
+	return render(text, c.vars, c.opts.LenientVars, slot, path, baseDir, 0)
+}
+
+// DefaultContextFiles returns project files appended to the cacheable prefix.
+func DefaultContextFiles() []string {
+	return []string{"AGENTS.md", filepath.Join(".llm-wiki", "WIKI_SCHEMA.md")}
+}
+
+func slotFiles() []struct {
+	slot string
+	file string
+} {
+	return []struct {
+		slot string
+		file string
+	}{
+		{slot: SlotSystemHead, file: "SYSTEM_HEAD.md"},
+		{slot: SlotSystem, file: "SYSTEM.md"},
+		{slot: SlotAppend, file: "APPEND_SYSTEM.md"},
+	}
+}
+
+// hasSlot reports whether a layer of the slot was authored.
+func hasSlot(layers []Layer, slot string) bool {
+	for _, layer := range layers {
+		if layer.Slot == slot {
+			return true
+		}
+	}
+
+	return false
+}
+
+// newPinnedLayer is newLayer for built-in content stamped once per session: its
+// dates and paths are frozen, so the analytics must not read them as churn.
+func newPinnedLayer(slot, scope, path, text string) Layer {
+	layer := newLayer(slot, scope, path, text)
+	layer.Pinned = true
+
+	return layer
+}
+
+func newLayer(slot, scope, path, text string) Layer {
+	sum := sha256.Sum256([]byte(text))
+	return Layer{
+		Slot:      slot,
+		Scope:     scope,
+		Path:      path,
+		Bytes:     len(text),
+		Tokens:    EstimateTokens(text),
+		Hash:      hex.EncodeToString(sum[:]),
+		Cacheable: true,
+		Text:      text,
+	}
+}
+
+func prefixHash(toolsJSON string, layers []Layer) string {
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "tools:%s\n", toolsJSON)
+	for _, layer := range layers {
+		_, _ = fmt.Fprintf(hash, "%s/%s:%s\n", layer.Slot, layer.Scope, layer.Hash)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+// CanonicalJSON serializes a value with object keys sorted, so the bytes are
+// stable across runs and safe to include in a cached prompt prefix.
+func CanonicalJSON(value any) (string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", fmt.Errorf("encoding canonical JSON: %w", err)
+	}
+	return string(raw), nil
+}
+
+func readText(path string) (string, bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("reading prompt file %s: %w", path, err)
+	}
+	return string(data), true, nil
+}
+
+// EstimateTokens approximates token count from byte length. It is calibrated
+// against real usage by the core; treat it as an estimate, not a measurement.
+func EstimateTokens(text string) int {
+	return (len(text) + 3) / 4
+}
+
+// EstimateHistoryTokens approximates the cost of a message list, including
+// per-message framing overhead.
+func EstimateHistoryTokens(messages []provider.Message) int {
+	total := 0
+	for _, msg := range messages {
+		total += EstimateTokens(msg.Content) + 4
+		for _, call := range msg.ToolCalls {
+			total += EstimateTokens(call.Name+string(call.Args)) + 4
+		}
+	}
+	return total
+}

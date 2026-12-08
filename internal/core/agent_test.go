@@ -1,0 +1,390 @@
+package core_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kryoz/ksh/internal/anchor"
+	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/prompt"
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/session"
+	"github.com/kryoz/ksh/internal/tools"
+)
+
+func TestAgentTextRun(t *testing.T) {
+	t.Parallel()
+
+	agent, sess, fake := newAgent(t, []([]provider.Event){
+		provider.TextTurn("hello", provider.Usage{PromptTokens: 10, CompletionTokens: 2}),
+	}, nil)
+
+	if err := agent.Prompt(context.Background(), "hi"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	events := collect(t, agent, protocol.EventAgentSettled)
+
+	if got := eventTypes(events); !strings.Contains(got, protocol.EventAgentStart) ||
+		!strings.Contains(got, protocol.EventTextDelta) ||
+		!strings.Contains(got, protocol.EventTurnEnd) ||
+		!strings.Contains(got, protocol.EventCacheReport) ||
+		!strings.Contains(got, protocol.EventAgentEnd) {
+		t.Fatalf("event types = %s", got)
+	}
+
+	messages := sess.Messages()
+	if len(messages) != 2 {
+		t.Fatalf("session messages = %+v, want user and assistant", messages)
+	}
+	if messages[0].Content != "hi" || messages[1].Content != "hello" {
+		t.Fatalf("session messages = %+v", messages)
+	}
+
+	calls := fake.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("provider calls = %d, want 1", len(calls))
+	}
+	if !strings.Contains(calls[0].System, "project system prompt") {
+		t.Fatalf("system prompt = %q", calls[0].System)
+	}
+	if len(calls[0].Messages) != 1 || calls[0].Messages[0].Content != "hi" {
+		t.Fatalf("provider messages = %+v", calls[0].Messages)
+	}
+
+	state := agent.State()
+	if state.Usage.PromptTokens != 10 || state.Usage.CompletionTokens != 2 {
+		t.Fatalf("usage = %+v", state.Usage)
+	}
+	if state.Running {
+		t.Fatal("State().Running = true after settle")
+	}
+}
+
+func TestAgentToolRun(t *testing.T) {
+	t.Parallel()
+
+	call := provider.ToolCall{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}
+	agent, sess, fake := newAgent(t, []([]provider.Event){
+		provider.ToolTurn("reading", call, provider.Usage{PromptTokens: 20, CompletionTokens: 3}),
+		provider.TextTurn("done", provider.Usage{PromptTokens: 30, CompletionTokens: 4}),
+	}, nil)
+
+	if err := agent.Prompt(context.Background(), "read a.txt"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	events := collect(t, agent, protocol.EventAgentSettled)
+
+	got := eventTypes(events)
+	if !strings.Contains(got, protocol.EventToolStart) || !strings.Contains(got, protocol.EventToolEnd) {
+		t.Fatalf("event types = %s, want tool events", got)
+	}
+
+	messages := sess.Messages()
+	if len(messages) != 4 {
+		t.Fatalf("session messages = %d, want 4: %+v", len(messages), messages)
+	}
+	toolMsg := messages[2]
+	if toolMsg.Role != provider.RoleTool || toolMsg.ToolCallID != "c1" {
+		t.Fatalf("tool message = %+v", toolMsg)
+	}
+	if !strings.Contains(toolMsg.Content, "file body") {
+		t.Fatalf("tool content = %q", toolMsg.Content)
+	}
+
+	calls := fake.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("provider calls = %d, want 2", len(calls))
+	}
+	last := calls[1].Messages
+	if len(last) == 0 || last[len(last)-1].Role != provider.RoleTool {
+		t.Fatalf("second request tail = %+v, want tool result", last)
+	}
+	if len(calls[0].Tools) == 0 {
+		t.Fatal("tools were not sent to the model")
+	}
+}
+
+// TestAgentToolCallProgress checks that argument fragments reach the client as
+// the growing size of one call: without it a long write is a minute of silence.
+func TestAgentToolCallProgress(t *testing.T) {
+	t.Parallel()
+
+	first := json.RawMessage(`{"pa`)
+	second := json.RawMessage(`th":"a.txt","x":"l1\n`)
+	third := json.RawMessage(`l2"}`)
+	deltas := func() []provider.Event {
+		return []provider.Event{
+			{Type: provider.EventToolCallDelta, ToolCall: provider.ToolCall{ID: "c1", Name: "read", Args: first}},
+			{Type: provider.EventToolCallDelta, ToolCall: provider.ToolCall{ID: "c1", Name: "read", Args: second}},
+			{Type: provider.EventToolCallDelta, ToolCall: provider.ToolCall{ID: "c1", Name: "read", Args: third}},
+			{Type: provider.EventToolCall, ToolCall: provider.ToolCall{
+				ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt","x":"l1\nl2"}`),
+			}},
+		}
+	}
+
+	agent, _, _ := newAgent(t, []([]provider.Event){
+		deltas(),
+		provider.TextTurn("done", provider.Usage{}),
+	}, nil)
+
+	if err := agent.Prompt(context.Background(), "read a.txt"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	events := collect(t, agent, protocol.EventAgentSettled)
+
+	var got []protocol.ToolCallDeltaData
+	for _, event := range events {
+		if event.Type != protocol.EventToolCallDelta {
+			continue
+		}
+		var data protocol.ToolCallDeltaData
+		if err := json.Unmarshal(event.Data, &data); err != nil {
+			t.Fatalf("decoding a tool call delta: %v", err)
+		}
+		got = append(got, data)
+	}
+
+	// The counts accumulate over fragments, and a JSON payload newline is the
+	// escape \n, so one escape makes two lines.
+	want := []protocol.ToolCallDeltaData{
+		{ID: "c1", Name: "read", Bytes: len(first), Lines: 1},
+		{ID: "c1", Name: "read", Bytes: len(first) + len(second), Lines: 2},
+		{ID: "c1", Name: "read", Bytes: len(first) + len(second) + len(third), Lines: 2},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("deltas = %+v, want %d", got, len(want))
+	}
+	for i, wantDelta := range want {
+		if got[i] != wantDelta {
+			t.Fatalf("delta[%d] = %+v, want %+v", i, got[i], wantDelta)
+		}
+	}
+}
+
+// TestAgentAnchoredEditRun drives the full anchored cycle the model is given:
+// read serves a row, replace addresses it by anchor, the file changes.
+func TestAgentAnchoredEditRun(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "SYSTEM.md", "project system prompt")
+	writeFile(t, dir, "a.txt", "file body\n")
+	target := filepath.Join(dir, "a.txt")
+
+	read := provider.ToolCall{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}
+	anchor := anchor.Allocate([]string{"file body"}).Anchors()[0]
+	edit := provider.ToolCall{
+		ID:   "c2",
+		Name: "replace",
+		Args: json.RawMessage(`{"path":"a.txt","remove_from":"` + anchor + `","remove_to":"` + anchor + `","text":"edited body\n"}`),
+	}
+
+	agent, _, _ := newAgentWithFile(t, dir, []([]provider.Event){
+		provider.ToolTurn("reading", read, provider.Usage{}),
+		provider.ToolTurn("editing", edit, provider.Usage{}),
+		provider.TextTurn("done", provider.Usage{}),
+	}, nil)
+
+	if err := agent.Prompt(context.Background(), "edit a.txt"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	collect(t, agent, protocol.EventAgentSettled)
+
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("reading the edited file: %v", err)
+	}
+	if string(raw) != "edited body\n" {
+		t.Fatalf("file = %q, want the anchored edit applied", string(raw))
+	}
+}
+
+func TestAgentBlockedByAnalytics(t *testing.T) {
+	t.Parallel()
+
+	analyze := func(prompt.Plan) (json.RawMessage, string) {
+		return json.RawMessage(`{"verdict":"block"}`), "block"
+	}
+	agent, sess, fake := newAgent(t, []([]provider.Event){
+		provider.TextTurn("should not run", provider.Usage{}),
+	}, analyze)
+
+	if err := agent.Prompt(context.Background(), "hi"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	events := collect(t, agent, protocol.EventAgentSettled)
+
+	if len(fake.Calls()) != 0 {
+		t.Fatalf("provider calls = %d, want 0 for a blocked request", len(fake.Calls()))
+	}
+	if !strings.Contains(eventTypes(events), protocol.EventRequestReport) {
+		t.Fatalf("event types = %s, want request_report", eventTypes(events))
+	}
+	var logged string
+	for _, ev := range events {
+		if ev.Type == protocol.EventLog {
+			var data protocol.LogData
+			if err := json.Unmarshal(ev.Data, &data); err == nil {
+				logged += data.Message
+			}
+		}
+	}
+	if !strings.Contains(logged, "blocked") {
+		t.Fatalf("log messages = %q, want a blocked notice", logged)
+	}
+	if len(sess.Messages()) != 1 {
+		t.Fatalf("session messages = %+v, want only the user message", sess.Messages())
+	}
+}
+
+func TestAgentSteerAndFollowUp(t *testing.T) {
+	t.Parallel()
+
+	agent, sess, _ := newAgent(t, []([]provider.Event){
+		provider.TextTurn("first", provider.Usage{}),
+		provider.TextTurn("second", provider.Usage{}),
+	}, nil)
+
+	agent.Steer("steered")
+	agent.FollowUp("followed")
+	if state := agent.State(); state.Steer != 1 || state.FollowUp != 1 {
+		t.Fatalf("queue state = %+v", state)
+	}
+
+	if err := agent.Prompt(context.Background(), "start"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	collect(t, agent, protocol.EventAgentSettled)
+	collect(t, agent, protocol.EventAgentSettled)
+
+	var contents []string
+	for _, msg := range sess.Messages() {
+		if msg.Role == provider.RoleUser {
+			contents = append(contents, msg.Content)
+		}
+	}
+	want := []string{"start", "steered", "followed"}
+	if strings.Join(contents, "|") != strings.Join(want, "|") {
+		t.Fatalf("user messages = %v, want %v", contents, want)
+	}
+}
+
+func TestAgentSetModel(t *testing.T) {
+	t.Parallel()
+
+	agent, sess, _ := newAgent(t, nil, nil)
+	agent.SetModel(provider.Model{ID: "qwen-flash", ContextWindow: 1000})
+
+	if got := agent.State().Model; got != "qwen-flash" {
+		t.Fatalf("State().Model = %q", got)
+	}
+	if got := sess.Model(); got != "qwen-flash" {
+		t.Fatalf("session model = %q", got)
+	}
+}
+
+func TestAgentAbort(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	agent, _, _ := newAgent(t, []([]provider.Event){
+		provider.TextTurn("never", provider.Usage{}),
+	}, nil)
+	cancel()
+
+	if err := agent.Prompt(ctx, "hi"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	collect(t, agent, protocol.EventAgentSettled)
+
+	if state := agent.State(); state.Running {
+		t.Fatal("State().Running = true after abort")
+	}
+}
+
+func newAgent(t *testing.T, turns []([]provider.Event), analyze core.Analyzer) (*core.Agent, *session.Session, *provider.Fake) {
+	t.Helper()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "SYSTEM.md", "project system prompt")
+	writeFile(t, dir, "a.txt", "file body\n")
+
+	return newAgentWithFile(t, dir, turns, analyze)
+}
+
+// newAgentWithFile builds an agent over a directory that already holds the
+// files under test, so a test can name the path the model edits.
+func newAgentWithFile(t *testing.T, dir string, turns []([]provider.Event), analyze core.Analyzer) (*core.Agent, *session.Session, *provider.Fake) {
+	t.Helper()
+	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
+	if err != nil {
+		t.Fatalf("session.Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+
+	model := provider.Model{ID: "test-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256}
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   dir,
+		ContextFiles: []string{},
+		Model:        model,
+	})
+	anchors := anchor.NewRegistry()
+	registry := tools.NewRegistry(
+		tools.NewRead(dir, anchors),
+		tools.NewReplace(dir, anchors),
+		tools.NewGrep(dir, "", anchors),
+	)
+	fake := provider.NewFake(turns...)
+
+	agent := core.New(core.Config{
+		Model:    model,
+		Provider: fake,
+		Session:  sess,
+		Tools:    registry,
+		Compiler: compiler,
+		Analyze:  analyze,
+	})
+	return agent, sess, fake
+}
+
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}
+
+// collect drains events until the given type arrives, failing on timeout.
+func collect(t *testing.T, agent *core.Agent, until string) []protocol.Event {
+	t.Helper()
+
+	var events []protocol.Event
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-agent.Events():
+			events = append(events, ev)
+			if ev.Type == until {
+				return events
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for %q, got %s", until, eventTypes(events))
+		}
+	}
+}
+
+func eventTypes(events []protocol.Event) string {
+	types := make([]string, 0, len(events))
+	for _, ev := range events {
+		types = append(types, ev.Type)
+	}
+	return strings.Join(types, ",")
+}

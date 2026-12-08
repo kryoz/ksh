@@ -1,0 +1,351 @@
+package tools_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kryoz/ksh/internal/anchor"
+	"github.com/kryoz/ksh/internal/tools"
+)
+
+func TestRegistrySpecs(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	anchors := anchor.NewRegistry()
+	registry := tools.NewRegistry(
+		tools.NewBash(root, "", 0),
+		tools.NewRead(root, anchors),
+		tools.NewGrep(root, "", anchors),
+		tools.NewFind(root, ""),
+		tools.NewReplace(root, anchors),
+		tools.NewReplaceMatch(root, anchors),
+		tools.NewInsert(root, anchors),
+		tools.NewUndo(root, anchors),
+		tools.NewWrite(root, anchors),
+		tools.NewRead(root, anchors),
+	)
+
+	want := []string{"bash", "find", "grep", "insert", "read", "replace", "replace_match", "undo_last_change", "write"}
+	got := registry.Names()
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("Names() = %v, want %v", got, want)
+	}
+
+	specs := registry.Specs()
+	if len(specs) != 9 {
+		t.Fatalf("Specs() = %d specs, want 3", len(specs))
+	}
+	for i, name := range want {
+		if specs[i].Name != name {
+			t.Fatalf("Specs()[%d].Name = %q, want %q", i, specs[i].Name, name)
+		}
+		if !json.Valid(specs[i].Parameters) {
+			t.Fatalf("Specs()[%d].Parameters is not valid JSON: %s", i, specs[i].Parameters)
+		}
+	}
+	if _, ok := registry.Get("read"); !ok {
+		t.Fatal("Get(read) not found")
+	}
+	if _, ok := registry.Get("missing"); ok {
+		t.Fatal("Get(missing) found")
+	}
+}
+
+func TestSchemaCanonical(t *testing.T) {
+	t.Parallel()
+
+	first := tools.Schema(map[string]any{
+		"zebra": map[string]any{"type": "string"},
+		"alpha": map[string]any{"type": "integer"},
+	}, "zebra", "alpha")
+	second := tools.Schema(map[string]any{
+		"alpha": map[string]any{"type": "integer"},
+		"zebra": map[string]any{"type": "string"},
+	}, "alpha", "zebra")
+
+	if string(first) != string(second) {
+		t.Fatalf("Schema() is not canonical:\n%s\n%s", first, second)
+	}
+	if !strings.HasPrefix(string(first), `{"additionalProperties":false,"properties":{"alpha"`) {
+		t.Fatalf("keys are not sorted: %s", first)
+	}
+	if !strings.Contains(string(first), `"required":["alpha","zebra"]`) {
+		t.Fatalf("required is not sorted: %s", first)
+	}
+}
+
+func TestSafePath(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("top secret\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "a.go"), []byte("package a\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatalf("Symlink() error = %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		path   string
+		wantOK bool
+	}{
+		{name: "relative inside", path: "src/a.go", wantOK: true},
+		{name: "dot slash inside", path: "./src/a.go", wantOK: true},
+		{name: "parent escape", path: "../outside", wantOK: false},
+		{name: "absolute outside", path: outside + "/secret.txt", wantOK: false},
+		{name: "symlink escape", path: "link/secret.txt", wantOK: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := tools.SafePath(root, tt.path)
+			if tt.wantOK && err != nil {
+				t.Fatalf("SafePath(%q) error = %v", tt.path, err)
+			}
+			if !tt.wantOK && err == nil {
+				t.Fatalf("SafePath(%q) = %q, want error", tt.path, got)
+			}
+		})
+	}
+}
+
+func TestReadFile(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("l1\nl2\nl3\nl4\nl5\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin.dat"), []byte{0x00, 0x01, 0x02}, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	read := tools.NewRead(root, anchor.NewRegistry())
+	tests := []struct {
+		name    string
+		args    string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "all lines anchored",
+			args: `{"path":"notes.txt"}`,
+			want: "│l1",
+		},
+		{
+			name: "last line served",
+			args: `{"path":"notes.txt"}`,
+			want: "│l5",
+		},
+		{
+			name: "offset and limit page",
+			args: `{"path":"notes.txt","offset":2,"limit":2}`,
+			want: "Showing lines 2-3 of 5",
+		},
+		{
+			name: "offset row content",
+			args: `{"path":"notes.txt","offset":2,"limit":2}`,
+			want: "│l2",
+		},
+		{
+			name:    "missing file",
+			args:    `{"path":"nope.txt"}`,
+			want:    "does not exist",
+			wantErr: true,
+		},
+		{
+			name:    "path escape rejected",
+			args:    `{"path":"../../etc/passwd"}`,
+			want:    "outside the project root",
+			wantErr: true,
+		},
+		{
+			name:    "binary rejected",
+			args:    `{"path":"bin.dat"}`,
+			want:    "contains NUL bytes",
+			wantErr: true,
+		},
+		{
+			name:    "empty path rejected",
+			args:    `{}`,
+			want:    "path is required",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			result, err := read.Execute(context.Background(), json.RawMessage(tt.args), nil)
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if result.IsError != tt.wantErr {
+				t.Fatalf("IsError = %v, want %v (content %q)", result.IsError, tt.wantErr, result.Content)
+			}
+			if !strings.Contains(result.Content, tt.want) {
+				t.Fatalf("content = %q, want it to contain %q", result.Content, tt.want)
+			}
+		})
+	}
+}
+
+func TestGrep(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "a.go"), []byte("package a\n\nfunc Target() {}\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "b.txt"), []byte("target word\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	grep := tools.NewGrep(root, "", anchor.NewRegistry())
+	tests := []struct {
+		name    string
+		args    string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "finds go symbol with a served row",
+			args: `{"pattern":"func Target","glob":"*.go"}`,
+			want: "=== src/a.go ===",
+		},
+		{
+			name: "hit row carries content",
+			args: `{"pattern":"func Target","glob":"*.go"}`,
+			want: "│func Target() {}",
+		},
+		{
+			name: "case insensitive",
+			args: `{"pattern":"TARGET","ignoreCase":true,"glob":"*.txt"}`,
+			want: "│target word",
+		},
+		{
+			name: "no matches",
+			args: `{"pattern":"zzz-missing"}`,
+			want: "No matches found.",
+		},
+		{
+			name:    "pattern required",
+			args:    `{}`,
+			want:    "pattern is required",
+			wantErr: true,
+		},
+		{
+			name:    "path escape rejected",
+			args:    `{"pattern":"x","path":"../.."}`,
+			want:    "outside the project root",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			result, err := grep.Execute(context.Background(), json.RawMessage(tt.args), nil)
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if result.IsError != tt.wantErr {
+				t.Fatalf("IsError = %v, want %v (content %q)", result.IsError, tt.wantErr, result.Content)
+			}
+			if !strings.Contains(result.Content, tt.want) {
+				t.Fatalf("content = %q, want it to contain %q", result.Content, tt.want)
+			}
+		})
+	}
+}
+
+func TestBash(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	bash := tools.NewBash(root, "/bin/sh", 5*time.Second)
+
+	tests := []struct {
+		name    string
+		args    string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "prints stdout",
+			args: `{"command":"echo hello"}`,
+			want: "hello\n",
+		},
+		{
+			name: "runs in project directory",
+			args: `{"command":"pwd"}`,
+			want: root,
+		},
+		{
+			name:    "reports exit code",
+			args:    `{"command":"exit 3"}`,
+			want:    "exit code: 3",
+			wantErr: true,
+		},
+		{
+			name:    "honours timeout",
+			args:    `{"command":"sleep 3","timeout_seconds":1}`,
+			want:    "timed out",
+			wantErr: true,
+		},
+		{
+			name:    "command required",
+			args:    `{}`,
+			want:    "command is required",
+			wantErr: true,
+		},
+		{
+			name: "keeps an output longer than the old 200 KB bound",
+			args: `{"command":"head -c 250000 /dev/zero | tr '\\0' 'a'"}`,
+			want: strings.Repeat("a", 250000),
+		},
+		{
+			name: "names the cut past the safety bound",
+			args: `{"command":"head -c 1100000 /dev/zero | tr '\\0' 'a'"}`,
+			want: "[bash: output cut at",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			result, err := bash.Execute(context.Background(), json.RawMessage(tt.args), nil)
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if result.IsError != tt.wantErr {
+				t.Fatalf("IsError = %v, want %v (content %q)", result.IsError, tt.wantErr, result.Content)
+			}
+			if !strings.Contains(result.Content, tt.want) {
+				t.Fatalf("content = %q, want it to contain %q", result.Content, tt.want)
+			}
+		})
+	}
+}

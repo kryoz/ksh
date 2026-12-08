@@ -1,0 +1,645 @@
+package tui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/kryoz/ksh/internal/analysis"
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
+)
+
+// newTestModel returns a Model wired to a fake backend.
+func newTestModel(t *testing.T) (Model, *harness) {
+	t.Helper()
+
+	h := newHarness(t)
+	return newModel(h.client, "fake-model"), h
+}
+
+// transcript returns what the model has rendered so far, without colors.
+func transcript(m Model) string {
+	return renderBlocks(m.blocks, 0, false)
+}
+
+// TestThinkingIsCollapsedByDefault pins the default: reasoning streams into a
+// live block whose head is visible, the text appears only after the toggle.
+func TestThinkingIsCollapsedByDefault(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	m.handleEvent(eventOf(t, protocol.EventThinkingDelta, protocol.ThinkingDeltaData{Thinking: "let me think about this"}))
+	m.handleEvent(eventOf(t, protocol.EventThinkingDelta, protocol.ThinkingDeltaData{Thinking: " some more"}))
+	if got := transcript(m); strings.Contains(got, "let me think") {
+		t.Fatalf("transcript = %q, want the reasoning text hidden while it streams", got)
+	} else if !strings.Contains(got, "Thinking") {
+		t.Fatalf("transcript = %q, want the live thinking head", got)
+	}
+
+	m.handleEvent(eventOf(t, protocol.EventToolStart, protocol.ToolStartData{ID: "t1", Name: "read"}))
+	got := transcript(m)
+	if !strings.Contains(got, "Thought") {
+		t.Fatalf("transcript = %q, want the closed thinking head", got)
+	}
+	if !strings.Contains(got, "ctrl+t to expand") {
+		t.Fatalf("transcript = %q, want the expand hint", got)
+	}
+
+	m.toggleThinking()
+	got = transcript(m)
+	if !strings.Contains(got, "let me think about this some more") {
+		t.Fatalf("expanded transcript = %q, want the reasoning text", got)
+	}
+
+	m.toggleThinking()
+	got = transcript(m)
+	if strings.Contains(got, "let me think") {
+		t.Fatalf("collapsed transcript = %q, want the head only", got)
+	}
+}
+
+func TestModelStreamsEvents(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		event      protocol.Event
+		wantInText string
+		check      func(t *testing.T, m Model)
+	}{
+		{
+			name:       "text delta appends to the assistant block",
+			event:      eventOf(t, protocol.EventTextDelta, protocol.TextDeltaData{Text: "partial answer"}),
+			wantInText: "partial answer",
+		},
+		{
+			// Thinking is collapsed by default: a delta must not reach the
+			// transcript, the block appears only when it closes.
+			name:       "thinking delta stays collapsed",
+			event:      eventOf(t, protocol.EventThinkingDelta, protocol.ThinkingDeltaData{Thinking: "reasoning"}),
+			wantInText: "",
+		},
+		{
+			name:  "tool start is one card",
+			event: eventOf(t, protocol.EventToolStart, protocol.ToolStartData{ID: "t1", Name: "read", Args: json.RawMessage(`{"path":"internal/tui/model.go"}`)}),
+			check: func(t *testing.T, m Model) {
+				got := transcript(m)
+				if !strings.Contains(got, "read internal/tui/model.go") {
+					t.Fatalf("transcript = %q, want a card naming the tool and its file", got)
+				}
+				if strings.Count(got, "\n") > 1 {
+					t.Fatalf("transcript = %q, want a one-line card", got)
+				}
+			},
+		},
+		{
+			name:  "tool end settles the card and caps the output",
+			event: eventOf(t, protocol.EventToolEnd, protocol.ToolEndData{ID: "t1", Name: "read", Content: strings.Repeat("row\n", 19) + "tail", IsError: true}),
+			check: func(t *testing.T, m Model) {
+				got := transcript(m)
+				if !strings.Contains(got, "read") {
+					t.Fatalf("transcript = %q, want the tool card", got)
+				}
+				if !strings.Contains(got, "4 more lines") {
+					t.Fatalf("transcript = %q, want the truncation marker", got)
+				}
+				if strings.Contains(got, "tail") {
+					t.Fatalf("transcript = %q, want the preview cut to the budget", got)
+				}
+			},
+		},
+		{
+			name:  "queue update feeds the status",
+			event: eventOf(t, protocol.EventQueueUpdate, protocol.QueueUpdateData{Steer: 3, FollowUp: 1}),
+			check: func(t *testing.T, m Model) {
+				if m.status.steer != 3 || m.status.followUp != 1 {
+					t.Fatalf("queue = %+v, want steer 3 follow_up 1", m.status)
+				}
+			},
+		},
+		{
+			name:  "model change feeds the status",
+			event: eventOf(t, protocol.EventModelChange, protocol.ModelChangeData{Model: "gpt-4o"}),
+			check: func(t *testing.T, m Model) {
+				if m.status.modelID != "gpt-4o" {
+					t.Fatalf("model = %q, want gpt-4o", m.status.modelID)
+				}
+			},
+		},
+		{
+			name:  "turn end feeds the status bar",
+			event: turnEndEvent(t, "stop", provider.Usage{PromptTokens: 120, CompletionTokens: 30, CacheReadTokens: 90}),
+			check: func(t *testing.T, m Model) {
+				if m.status.usage.PromptTokens != 120 || m.status.usage.CacheReadTokens != 90 {
+					t.Fatalf("usage = %+v, want prompt 120 cache read 90", m.status.usage)
+				}
+				if m.status.turns != 1 || m.status.stopReason != "stop" {
+					t.Fatalf("turn = %+v, want one turn that stopped", m.status)
+				}
+				status := m.statusBar()
+				if !strings.Contains(status, "in 120 out 30 cache r90/w0") || !strings.Contains(status, "turn 1 stop") {
+					t.Fatalf("status bar = %q, want the turn and usage counts", status)
+				}
+				if strings.Contains(transcript(m), "in 120") {
+					t.Fatalf("transcript = %q, want the turn facts kept out of it", transcript(m))
+				}
+			},
+		},
+		{
+			name:  "log warnings reach the transcript",
+			event: eventOf(t, protocol.EventLog, protocol.LogData{Level: "warn", Message: "run stopped after 25 turns"}),
+			check: func(t *testing.T, m Model) {
+				if !strings.Contains(transcript(m), "warn: run stopped after 25 turns") {
+					t.Fatalf("transcript = %q, want the warning", transcript(m))
+				}
+			},
+		},
+		{
+			name:  "agent settled ends the run",
+			event: protocol.Event{Type: protocol.EventAgentSettled},
+			check: func(t *testing.T, m Model) {
+				m.status.running = true
+				m.handleEvent(protocol.Event{Type: protocol.EventAgentSettled})
+				if m.status.running {
+					t.Fatal("settled must clear the running state")
+				}
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			m, _ := newTestModel(t)
+			m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+			m.handleEvent(test.event)
+
+			if test.wantInText != "" {
+				if !strings.Contains(transcript(m), test.wantInText) {
+					t.Fatalf("transcript = %q, want %q", transcript(m), test.wantInText)
+				}
+			}
+			if test.check != nil {
+				test.check(t, m)
+			}
+		})
+	}
+}
+
+// TestModelGroupsConsecutiveReads pins the folded form: a run of reads is one
+// block of rows, and anything between two reads seals the run.
+func TestModelGroupsConsecutiveReads(t *testing.T) {
+	t.Parallel()
+
+	readStart := func(t *testing.T, id, path string) protocol.Event {
+		t.Helper()
+		return eventOf(t, protocol.EventToolStart, protocol.ToolStartData{
+			ID: id, Name: "read", Args: json.RawMessage(fmt.Sprintf(`{"path":%q}`, path)),
+		})
+	}
+	readEnd := func(t *testing.T, id, content string) protocol.Event {
+		t.Helper()
+		return eventOf(t, protocol.EventToolEnd, protocol.ToolEndData{ID: id, Name: "read", Content: content})
+	}
+
+	tests := []struct {
+		name   string
+		events []protocol.Event
+		blocks int
+		check  func(t *testing.T, m Model)
+	}{
+		{
+			name: "a run of reads is one block",
+			events: []protocol.Event{
+				readStart(t, "t1", "a.go"), readEnd(t, "t1", "1│package a"),
+				readStart(t, "t2", "b.go"), readEnd(t, "t2", "1│package b"),
+				readStart(t, "t3", "c.go"),
+			},
+			blocks: 1,
+			check: func(t *testing.T, m Model) {
+				got := transcript(m)
+				for _, want := range []string{glyphBullet + " read (3)", glyphFork + " a.go", glyphFork + " b.go"} {
+					if !strings.Contains(got, want) {
+						t.Fatalf("transcript = %q, want %q", got, want)
+					}
+				}
+				if !strings.Contains(got, glyphBranch+" "+glyphRunning+" c.go") {
+					t.Fatalf("transcript = %q, want the running row last", got)
+				}
+				if strings.Contains(got, "package a") {
+					t.Fatalf("transcript = %q, want the read output out of the group", got)
+				}
+			},
+		},
+		{
+			name: "another tool seals the run",
+			events: []protocol.Event{
+				readStart(t, "t1", "a.go"), readEnd(t, "t1", "1│package a"),
+				eventOf(t, protocol.EventToolStart, protocol.ToolStartData{
+					ID: "g1", Name: "grep", Args: json.RawMessage(`{"pattern":"anchor"}`),
+				}),
+				readStart(t, "t2", "b.go"),
+			},
+			blocks: 3,
+			check: func(t *testing.T, m Model) {
+				if m.blocks[1].kind != blockTool {
+					t.Fatalf("block 1 = %v, want the grep card", m.blocks[1].kind)
+				}
+				if m.blocks[2].kind != blockToolGroup {
+					t.Fatalf("block 2 = %v, want a fresh group", m.blocks[2].kind)
+				}
+				if !strings.Contains(transcript(m), glyphSuccess+" read a.go") {
+					t.Fatalf("transcript = %q, want the single read as a card head", transcript(m))
+				}
+			},
+		},
+		{
+			name: "answer text seals the run",
+			events: []protocol.Event{
+				readStart(t, "t1", "a.go"), readEnd(t, "t1", "1│package a"),
+				eventOf(t, protocol.EventTextDelta, protocol.TextDeltaData{Text: "here is what I found"}),
+				readStart(t, "t2", "b.go"),
+			},
+			blocks: 3,
+			check: func(t *testing.T, m Model) {
+				if m.blocks[2].kind != blockToolGroup || len(m.blocks[2].tools) != 1 {
+					t.Fatalf("block 2 = %+v, want a group of one read", m.blocks[2])
+				}
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			m, _ := newTestModel(t)
+			m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+			for _, event := range test.events {
+				m.handleEvent(event)
+			}
+
+			if len(m.blocks) != test.blocks {
+				t.Fatalf("blocks = %d, want %d: %q", len(m.blocks), test.blocks, transcript(m))
+			}
+			test.check(t, m)
+		})
+	}
+}
+
+func TestModelSubmitSendsPrompt(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.input.SetValue("explain this code")
+
+	m.submit()
+
+	command := h.nextCommandDecoded(t)
+	if command.Type != protocol.CmdPrompt {
+		t.Fatalf("command type = %q, want %q", command.Type, protocol.CmdPrompt)
+	}
+	var params protocol.PromptParams
+	if err := json.Unmarshal(command.Params, &params); err != nil {
+		t.Fatalf("decoding prompt params: %v", err)
+	}
+	if params.Message != "explain this code" {
+		t.Fatalf("message = %q, want the submitted text", params.Message)
+	}
+	if !m.status.running {
+		t.Fatal("submitting a prompt must mark the run active")
+	}
+	if !strings.Contains(transcript(m), "explain this code") {
+		t.Fatalf("transcript = %q, want the echoed user message", transcript(m))
+	}
+	if m.input.Value() != "" {
+		t.Fatalf("input = %q, want it cleared after submit", m.input.Value())
+	}
+}
+
+func TestModelSlashCommands(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		input      string
+		wantType   string
+		wantParams string
+	}{
+		{name: "inspector", input: "/inspector", wantType: protocol.CmdAnalyzeRequest, wantParams: `{"dry_run":true}`},
+		{name: "model", input: "/model gpt-4o", wantType: protocol.CmdSetModel, wantParams: `{"model":"gpt-4o"}`},
+		{name: "models", input: "/models", wantType: protocol.CmdListModels},
+		{name: "bash", input: "/bash ls -la", wantType: protocol.CmdBash, wantParams: `{"command":"ls -la"}`},
+		{name: "new", input: "/new", wantType: protocol.CmdNewSession},
+		{name: "resume list", input: "/resume", wantType: protocol.CmdListSessions},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			m, h := newTestModel(t)
+			m.runSlash(test.input)
+
+			command := h.nextCommandDecoded(t)
+			if command.Type != test.wantType {
+				t.Fatalf("command type = %q, want %q", command.Type, test.wantType)
+			}
+			if test.wantParams == "" {
+				if len(command.Params) != 0 {
+					t.Fatalf("params = %s, want none", command.Params)
+				}
+				return
+			}
+			if string(command.Params) != test.wantParams {
+				t.Fatalf("params = %s, want %s", command.Params, test.wantParams)
+			}
+		})
+	}
+}
+
+func TestModelUnknownSlashCommandNotifies(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.runSlash("/frobnicate")
+
+	if !strings.Contains(m.notice, "frobnicate") {
+		t.Fatalf("notice = %q, want it to name the unknown command", m.notice)
+	}
+	select {
+	case line := <-h.commands:
+		t.Fatalf("unknown command must not reach the backend, sent %q", line)
+	case <-time.After(recvTimeout):
+	}
+}
+
+func TestModelRendersInspectorReport(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	m.pending["inspector-1"] = pendingInspector
+	m.handleResponse(protocol.Response{
+		ID:      "inspector-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdAnalyzeRequest,
+		Success: true,
+		Data:    analyzeDataOf(t, testReport()),
+	})
+
+	got := transcript(m)
+	for _, want := range []string{
+		"inspector: model fake-model",
+		"system_head/global",
+		"41.0%",
+		"prefix abcdef123456",
+		"[warn] K003 tools",
+		"fix: drop the unused tools",
+		"verdict    warn",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("report is missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestModelNewSessionClearsTranscript(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.appendAssistant("old conversation")
+	m.status.usage = provider.Usage{PromptTokens: 10}
+
+	m.pending["new_session-1"] = pendingNewSession
+	m.handleResponse(protocol.Response{
+		ID:      "new_session-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdNewSession,
+		Success: true,
+		Data:    json.RawMessage(`{"session_path":"/tmp/proj-2026.jsonl"}`),
+	})
+
+	got := transcript(m)
+	if strings.Contains(got, "old conversation") {
+		t.Fatalf("transcript = %q, want the old conversation cleared", got)
+	}
+	if !strings.Contains(got, "/tmp/proj-2026.jsonl") {
+		t.Fatalf("transcript = %q, want the new session path", got)
+	}
+	if m.status.usage.PromptTokens != 0 {
+		t.Fatalf("usage = %+v, want the counters reset", m.status.usage)
+	}
+}
+
+// TestModelResumeOpensNumberedSession drives the picker: the list response is
+// numbered on screen, "/resume 2" turns the number back into that path, and the
+// resume response clears the transcript of the conversation being left.
+func TestModelResumeOpensNumberedSession(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.appendAssistant("old conversation")
+
+	m.pending["list_sessions-1"] = pendingListSessions
+	m.handleResponse(protocol.Response{
+		ID:      "list_sessions-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdListSessions,
+		Success: true,
+		Data: json.RawMessage(`{"sessions":[` +
+			`{"path":"/tmp/proj-a.jsonl","name":"proj-a","modified_at":"2026-12-08T19:00:00Z","messages":3,"first_text":"first session"},` +
+			`{"path":"/tmp/proj-b.jsonl","name":"proj-b","modified_at":"2026-12-08T18:00:00Z","messages":7,"first_text":"second session","active":true}]}`),
+	})
+
+	got := transcript(m)
+	for _, want := range []string{"sessions (2)", "first session", "second session", "(active)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("transcript is missing %q in:\n%s", want, got)
+		}
+	}
+
+	m.runSlash("/resume 2")
+	command := h.nextCommandDecoded(t)
+	if command.Type != protocol.CmdResumeSession {
+		t.Fatalf("command type = %q, want %q", command.Type, protocol.CmdResumeSession)
+	}
+	if !strings.Contains(string(command.Params), "/tmp/proj-b.jsonl") {
+		t.Fatalf("params = %s, want the second session path", command.Params)
+	}
+
+	m.pending["resume_session-1"] = pendingResumeSession
+	m.handleResponse(protocol.Response{
+		ID:      "resume_session-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdResumeSession,
+		Success: true,
+		Data:    json.RawMessage(`{"session_path":"/tmp/proj-b.jsonl"}`),
+	})
+
+	got = transcript(m)
+	if strings.Contains(got, "old conversation") {
+		t.Fatalf("transcript = %q, want the old conversation cleared", got)
+	}
+	if !strings.Contains(got, "/tmp/proj-b.jsonl") {
+		t.Fatalf("transcript = %q, want the resumed session path", got)
+	}
+}
+
+func TestModelResumeRejectsUnknownNumber(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.runSlash("/resume 3")
+
+	if !strings.Contains(m.notice, "usage: /resume") {
+		t.Fatalf("notice = %q, want the usage line", m.notice)
+	}
+	select {
+	case line := <-h.commands:
+		t.Fatalf("a number with no list behind it must not reach the backend, sent %q", line)
+	case <-time.After(recvTimeout):
+	}
+}
+
+func TestModelFailedResponseNotifies(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.pending["model-1"] = pendingSetModel
+	m.handleResponse(protocol.Response{
+		ID:      "model-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdSetModel,
+		Success: false,
+		Error:   &protocol.Error{Code: "unknown_model", Message: "model is not in the catalog"},
+	})
+
+	if !strings.Contains(m.notice, "model is not in the catalog") {
+		t.Fatalf("notice = %q, want the protocol error", m.notice)
+	}
+}
+
+func TestFormatReportSections(t *testing.T) {
+	t.Parallel()
+
+	got := renderReportPlain(testReport())
+	for _, want := range []string{
+		"sections",
+		"cacheable",
+		"tools           900 tok",
+		"history",
+		"hit=false",
+		"K007",
+		"prompt 3000 system 1200 tools 900 history 800 tail 100",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("report is missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestRunRejectsMissingBackendCommand(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	if err := Run(context.Background(), Options{Stdout: &out}); err == nil {
+		t.Fatal("Run must fail without a backend command")
+	}
+}
+
+func TestRunLineModeWithFakeBackend(t *testing.T) {
+	t.Parallel()
+
+	// The fake backend answers one prompt: read a command, stream an answer,
+	// settle, then keep running so Run has to kill it.
+	script := `read -r line
+printf '%s\n' '{"type":"agent_start"}'
+printf '%s\n' '{"type":"text_delta","data":{"text":"hello from backend"}}'
+printf '%s\n' '{"type":"agent_settled"}'
+printf '%s\n' '{"id":"line-1","type":"response","command":"prompt","success":true,"data":{"accepted":true}}'
+sleep 30`
+
+	var out bytes.Buffer
+	if err := Run(context.Background(), Options{
+		Command: []string{"sh", "-c", script},
+		Stdin:   strings.NewReader("hello\n/quit\n"),
+		Stdout:  &out,
+	}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	got := out.String()
+	if !strings.Contains(got, "hello from backend") {
+		t.Fatalf("output = %q, want the streamed answer", got)
+	}
+	if !strings.Contains(got, linePrompt) {
+		t.Fatalf("output = %q, want the input marker", got)
+	}
+}
+
+// eventOf encodes one event for a test case.
+func eventOf(t *testing.T, typ string, data any) protocol.Event {
+	t.Helper()
+
+	event, err := protocol.NewEvent(typ, data)
+	if err != nil {
+		t.Fatalf("encoding event: %v", err)
+	}
+	return *event
+}
+
+// turnEndEvent encodes a turn end with usage.
+func turnEndEvent(t *testing.T, stopReason string, usage provider.Usage) protocol.Event {
+	t.Helper()
+
+	raw, err := json.Marshal(usage)
+	if err != nil {
+		t.Fatalf("encoding usage: %v", err)
+	}
+	return eventOf(t, protocol.EventTurnEnd, protocol.TurnEndData{StopReason: stopReason, Usage: raw})
+}
+
+// analyzeDataOf encodes the data of an analyze_request response.
+func analyzeDataOf(t *testing.T, report analysis.Report) json.RawMessage {
+	t.Helper()
+
+	raw, err := json.Marshal(analyzeResponse{Report: report, Verdict: report.Verdict})
+	if err != nil {
+		t.Fatalf("encoding report: %v", err)
+	}
+	return raw
+}
+
+// testReport is a fixture report with one section, one signal and a cache plan.
+func testReport() analysis.Report {
+	return analysis.Report{
+		ModelID: "fake-model",
+		Sections: []analysis.Section{
+			{Slot: "system_head", Scope: "global", Tokens: 1200, Share: 0.41, Cacheable: true, Hash: "abcdef1234567890"},
+		},
+		Tools:   analysis.ToolsStat{Count: 3, Tokens: 900, Share: 0.30, Top: []analysis.ToolWeight{{Name: "read", Tokens: 500}}},
+		History: analysis.HistoryStat{Messages: 4, Tokens: 800, Share: 0.27},
+		Cache:   analysis.CacheStat{PrefixHash: "abcdef1234567890", CacheableTokens: 2100, Format: "openai"},
+		Signals: []analysis.Signal{
+			{Code: "K003", Severity: analysis.SeverityWarn, Section: "tools", Message: "tool schemas dominate the prompt", Fix: "drop the unused tools", Tokens: 900},
+			{Code: "K007", Severity: analysis.SeverityInfo, Section: "history", Message: "recent reads are repeated", Tokens: 120},
+		},
+		Verdict: analysis.VerdictWarn,
+		Totals:  analysis.Totals{PromptTokens: 3000, SystemTokens: 1200, ToolsTokens: 900, HistoryTokens: 800, TailTokens: 100, ContextWindow: 128000},
+	}
+}

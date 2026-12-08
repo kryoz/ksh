@@ -1,0 +1,298 @@
+// Package transport serves the ksh protocol over a byte stream. The stdio
+// transport is shared by the TUI client and, later, by the WebSocket one.
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/session"
+)
+
+// bashTimeout bounds one direct bash command from the client.
+const bashTimeout = 60 * time.Second
+
+// SessionRotator manages the session file of a running agent: it starts a
+// fresh session in place, lists the sessions of the project, and switches to an
+// existing one. It is the app's method set, injected so the transport does not
+// import the app.
+type SessionRotator interface {
+	NewSession() (string, error)
+	ListSessions() ([]session.Summary, error)
+	ResumeSession(path string) (string, error)
+}
+
+// Server answers protocol commands for one agent.
+type Server struct {
+	agent    *core.Agent
+	catalog  *config.Catalog
+	sessions SessionRotator
+	reader   *protocol.Reader
+	writer   *protocol.Writer
+
+	mu sync.Mutex
+}
+
+// NewServer returns a server speaking JSONL over in/out. sessions may be nil,
+// which leaves new_session unsupported.
+func NewServer(agent *core.Agent, catalog *config.Catalog, sessions SessionRotator, in io.Reader, out io.Writer) *Server {
+	return &Server{
+		agent:    agent,
+		catalog:  catalog,
+		sessions: sessions,
+		reader:   protocol.NewReader(in),
+		writer:   protocol.NewWriter(out),
+	}
+}
+
+// Serve reads commands until the stream ends, answering each one and
+// forwarding agent events as they arrive.
+func (s *Server) Serve(ctx context.Context) error {
+	go s.pump(ctx)
+
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		record, err := s.reader.Read()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			s.write(protocol.NewErrorResponse(protocol.Command{ID: "", Type: "frame"}, "frame_error", err.Error()))
+			continue
+		}
+
+		var cmd protocol.Command
+		if err := json.Unmarshal(record, &cmd); err != nil {
+			s.write(protocol.NewErrorResponse(protocol.Command{Type: "command"}, "command_error", err.Error()))
+			continue
+		}
+		s.handle(ctx, cmd)
+	}
+}
+
+func (s *Server) pump(ctx context.Context) {
+	events := s.agent.Events()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-events:
+			s.write(ev)
+		}
+	}
+}
+
+func (s *Server) handle(ctx context.Context, cmd protocol.Command) {
+	data, code, message := s.dispatch(ctx, cmd)
+	if code != "" {
+		s.write(protocol.NewErrorResponse(cmd, code, message))
+		return
+	}
+	response, err := protocol.NewResponse(cmd, data)
+	if err != nil {
+		s.write(protocol.NewErrorResponse(cmd, "encode_error", err.Error()))
+		return
+	}
+	s.write(response)
+}
+
+func (s *Server) dispatch(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	switch cmd.Type {
+	case protocol.CmdPrompt:
+		return s.prompt(ctx, cmd)
+	case protocol.CmdSteer:
+		return s.steer(cmd)
+	case protocol.CmdAbort:
+		s.agent.Abort()
+		return nil, "", ""
+	case protocol.CmdGetState:
+		return s.agent.State(), "", ""
+	case protocol.CmdGetMessages:
+		return s.agent.Messages(), "", ""
+	case protocol.CmdSetModel:
+		return s.setModel(cmd)
+	case protocol.CmdListModels:
+		return s.catalog.List(), "", ""
+	case protocol.CmdAnalyzeRequest:
+		return s.analyze()
+	case protocol.CmdGetCommands:
+		return s.commands(), "", ""
+	case protocol.CmdBash:
+		return s.bash(ctx, cmd)
+	case protocol.CmdNewSession:
+		return s.newSession()
+	case protocol.CmdListSessions:
+		return s.listSessions()
+	case protocol.CmdResumeSession:
+		return s.resumeSession(cmd)
+	default:
+		return nil, "unknown_command", fmt.Sprintf("command %q is not supported", cmd.Type)
+	}
+}
+
+func (s *Server) prompt(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	var params protocol.PromptParams
+	if err := json.Unmarshal(cmd.Params, &params); err != nil {
+		return nil, "bad_params", err.Error()
+	}
+	if params.Message == "" {
+		return nil, "bad_params", "message is required"
+	}
+
+	if params.Mode == protocol.ModeSteer {
+		s.agent.Steer(params.Message)
+		return nil, "", ""
+	}
+	if err := s.agent.Prompt(ctx, params.Message); err != nil {
+		return nil, "prompt_failed", err.Error()
+	}
+	return map[string]any{"accepted": true}, "", ""
+}
+
+func (s *Server) steer(cmd protocol.Command) (any, string, string) {
+	var params protocol.PromptParams
+	if err := json.Unmarshal(cmd.Params, &params); err != nil {
+		return nil, "bad_params", err.Error()
+	}
+	s.agent.Steer(params.Message)
+	return nil, "", ""
+}
+
+func (s *Server) setModel(cmd protocol.Command) (any, string, string) {
+	var params protocol.SetModelParams
+	if err := json.Unmarshal(cmd.Params, &params); err != nil {
+		return nil, "bad_params", err.Error()
+	}
+	model, ok := s.catalog.Get(params.Model)
+	if !ok {
+		return nil, "unknown_model", fmt.Sprintf("model %q is not in the catalog", params.Model)
+	}
+	s.agent.SetModel(model)
+	return map[string]any{"model": model.ID}, "", ""
+}
+
+func (s *Server) analyze() (any, string, string) {
+	report, verdict, err := s.agent.Preview()
+	if err != nil {
+		return nil, "analyze_failed", err.Error()
+	}
+	return map[string]any{"report": json.RawMessage(report), "verdict": verdict}, "", ""
+}
+
+func (s *Server) commands() any {
+	ids := make([]string, 0, len(s.catalog.List()))
+	for _, model := range s.catalog.List() {
+		ids = append(ids, model.ID)
+	}
+	return map[string]any{
+		"commands": []string{
+			protocol.CmdPrompt, protocol.CmdSteer, protocol.CmdAbort,
+			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
+			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
+			protocol.CmdBash, protocol.CmdNewSession,
+			protocol.CmdListSessions, protocol.CmdResumeSession,
+		},
+		"tools":  s.agent.Tools().Names(),
+		"models": ids,
+	}
+}
+
+func (s *Server) bash(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	var params protocol.BashParams
+	if err := json.Unmarshal(cmd.Params, &params); err != nil {
+		return nil, "bad_params", err.Error()
+	}
+	tool, ok := s.agent.Tools().Get("bash")
+	if !ok {
+		return nil, "no_bash", "the bash tool is not active"
+	}
+
+	args, err := json.Marshal(map[string]string{"command": params.Command})
+	if err != nil {
+		return nil, "encode_error", err.Error()
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, bashTimeout)
+	defer cancel()
+	result, err := tool.Execute(runCtx, args, nil)
+	if err != nil {
+		return nil, "bash_failed", err.Error()
+	}
+	return map[string]any{"output": result.Content, "is_error": result.IsError}, "", ""
+}
+
+// newSession starts a fresh session in place, so a running client gets a clean
+// conversation without a restart. A running turn is refused: its messages would
+// be split across two session files, which is not a history anyone can read.
+func (s *Server) newSession() (any, string, string) {
+	if s.sessions == nil {
+		return nil, "unsupported", "new_session is not available in this server"
+	}
+	if s.agent.State().Running {
+		return nil, "busy", "a turn is running: abort it before starting a new session"
+	}
+
+	path, err := s.sessions.NewSession()
+	if err != nil {
+		return nil, "new_session_failed", err.Error()
+	}
+
+	return map[string]any{"session_path": path}, "", ""
+}
+
+// listSessions describes the session files of this project. It backs the
+// list_sessions command: the client shows the list and hands one path to
+// resume_session.
+func (s *Server) listSessions() (any, string, string) {
+	if s.sessions == nil {
+		return nil, "unsupported", "list_sessions is not available in this server"
+	}
+	summaries, err := s.sessions.ListSessions()
+	if err != nil {
+		return nil, "list_sessions_failed", err.Error()
+	}
+
+	return map[string]any{"sessions": summaries}, "", ""
+}
+
+// resumeSession switches the running agent to an existing session file of this
+// project. A running turn is refused: its messages would be appended to the
+// resumed history, which is not a conversation anyone can read back.
+func (s *Server) resumeSession(cmd protocol.Command) (any, string, string) {
+	if s.sessions == nil {
+		return nil, "unsupported", "resume_session is not available in this server"
+	}
+	if s.agent.State().Running {
+		return nil, "busy", "a turn is running: abort it before resuming a session"
+	}
+	var params protocol.ResumeSessionParams
+	if err := json.Unmarshal(cmd.Params, &params); err != nil {
+		return nil, "bad_params", err.Error()
+	}
+	if params.Path == "" {
+		return nil, "bad_params", "path is required"
+	}
+
+	path, err := s.sessions.ResumeSession(params.Path)
+	if err != nil {
+		return nil, "resume_session_failed", err.Error()
+	}
+
+	return map[string]any{"session_path": path}, "", ""
+}
+
+func (s *Server) write(record any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = s.writer.Write(record)
+}

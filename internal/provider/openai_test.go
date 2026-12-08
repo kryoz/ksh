@@ -1,0 +1,294 @@
+package provider_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kryoz/ksh/internal/provider"
+)
+
+func TestOpenAIStream(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		body string
+		want []provider.Event
+	}{
+		{
+			name: "text deltas with usage",
+			body: sseBody(
+				`{"choices":[{"delta":{"content":"He"}}]}`,
+				`{"choices":[{"delta":{"content":"llo"}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+				`{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":80}}}`,
+			),
+			want: []provider.Event{
+				{Type: provider.EventDelta, Text: "He"},
+				{Type: provider.EventDelta, Text: "llo"},
+				{Type: provider.EventUsage, Usage: provider.Usage{PromptTokens: 100, CompletionTokens: 5, CacheReadTokens: 80}},
+				{Type: provider.EventDone, FinishReason: "stop"},
+			},
+		},
+		{
+			name: "reasoning deltas",
+			body: sseBody(
+				`{"choices":[{"delta":{"reasoning_content":"think"}}]}`,
+				`{"choices":[{"delta":{"content":"answer"}}]}`,
+			),
+			want: []provider.Event{
+				{Type: provider.EventDelta, Thinking: "think"},
+				{Type: provider.EventDelta, Text: "answer"},
+				{Type: provider.EventDone},
+			},
+		},
+		{
+			name: "tool call fragments assemble into one call",
+			body: sseBody(
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{\"pa"}}]}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"a.txt\"}"}}]}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+			),
+			want: []provider.Event{
+				{Type: provider.EventToolCallDelta, ToolCall: provider.ToolCall{
+					ID:   "call_1",
+					Name: "read",
+					Args: json.RawMessage(`{"pa`),
+				}},
+				{Type: provider.EventToolCallDelta, ToolCall: provider.ToolCall{
+					ID:   "call_1",
+					Name: "read",
+					Args: json.RawMessage(`th":"a.txt"}`),
+				}},
+				{Type: provider.EventToolCall, ToolCall: provider.ToolCall{
+					ID:   "call_1",
+					Name: "read",
+					Args: json.RawMessage(`{"path":"a.txt"}`),
+				}},
+				{Type: provider.EventDone, FinishReason: "tool_calls"},
+			},
+		},
+		{
+			name: "comment lines and blank lines are ignored",
+			body: ": keep-alive\n\n" + sseBody(`{"choices":[{"delta":{"content":"ok"}}]}`) + "\n\n",
+			want: []provider.Event{
+				{Type: provider.EventDelta, Text: "ok"},
+				{Type: provider.EventDone},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := sseServer(t, tt.body)
+			defer srv.Close()
+
+			events := stream(t, srv.URL)
+			if len(events) != len(tt.want) {
+				t.Fatalf("events = %+v, want %d events, got %d", events, len(tt.want), len(events))
+			}
+			for i, want := range tt.want {
+				got := events[i]
+				if got.Type != want.Type || got.Text != want.Text || got.Thinking != want.Thinking ||
+					got.FinishReason != want.FinishReason || got.Usage != want.Usage {
+					t.Fatalf("event[%d] = %+v, want %+v", i, got, want)
+				}
+				if len(want.ToolCall.Args) > 0 && string(got.ToolCall.Args) != string(want.ToolCall.Args) {
+					t.Fatalf("event[%d] args = %s, want %s", i, got.ToolCall.Args, want.ToolCall.Args)
+				}
+				if got.ToolCall.ID != want.ToolCall.ID || got.ToolCall.Name != want.ToolCall.Name {
+					t.Fatalf("event[%d] call = %+v, want %+v", i, got.ToolCall, want.ToolCall)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenAIRequestPayload(t *testing.T) {
+	t.Parallel()
+
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			t.Fatalf("path = %q, want /chat/completions", r.URL.Path)
+		}
+		if auth := r.Header.Get("Authorization"); auth != "Bearer secret" {
+			t.Fatalf("Authorization = %q", auth)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("Decode() error = %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, sseBody(`{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	p := provider.NewOpenAI("openai")
+	req := provider.Request{
+		Model: provider.Model{
+			ID:            "qwen-flash",
+			BaseURL:       srv.URL,
+			APIKey:        "secret",
+			Temperature:   0.3,
+			PromptCacheID: "session-1",
+		},
+		System:    "head",
+		Messages:  []provider.Message{{Role: provider.RoleUser, Content: "hi"}},
+		MaxTokens: 128,
+		Tools: []provider.ToolSpec{{
+			Name:        "read",
+			Description: "read a file",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+		}},
+	}
+	if _, err := p.Stream(context.Background(), req); err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+
+	if got["model"] != "qwen-flash" {
+		t.Fatalf("model = %v", got["model"])
+	}
+	if got["max_tokens"] != float64(128) || got["temperature"] != 0.3 {
+		t.Fatalf("max_tokens/temperature = %v/%v", got["max_tokens"], got["temperature"])
+	}
+	if got["prompt_cache_key"] != "session-1" {
+		t.Fatalf("prompt_cache_key = %v", got["prompt_cache_key"])
+	}
+	if got["stream"] != true {
+		t.Fatalf("stream = %v", got["stream"])
+	}
+	messages, ok := got["messages"].([]any)
+	if !ok || len(messages) != 2 {
+		t.Fatalf("messages = %v", got["messages"])
+	}
+	first, _ := messages[0].(map[string]any)
+	if first["role"] != "system" || first["content"] != "head" {
+		t.Fatalf("first message = %v, want system head", first)
+	}
+	tools, ok := got["tools"].([]any)
+	if !ok || len(tools) != 1 {
+		t.Fatalf("tools = %v", got["tools"])
+	}
+	tool, _ := tools[0].(map[string]any)
+	fn, _ := tool["function"].(map[string]any)
+	if fn["name"] != "read" {
+		t.Fatalf("tool function = %v", fn)
+	}
+	params, _ := fn["parameters"].(map[string]any)
+	if params["type"] != "object" {
+		t.Fatalf("parameters = %v", fn["parameters"])
+	}
+}
+
+func TestOpenAIStreamRetries(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprint(w, "boom")
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, sseBody(`{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	events := stream(t, srv.URL)
+	if hits.Load() != 2 {
+		t.Fatalf("requests = %d, want 2", hits.Load())
+	}
+	if len(events) == 0 || events[len(events)-1].FinishReason != "stop" {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestOpenAIStreamError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{
+			name:   "bad request is not retried",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"bad model"}}`,
+		},
+		{
+			name:   "server error exhausts retries",
+			status: http.StatusInternalServerError,
+			body:   `upstream exploded`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = fmt.Fprint(w, tt.body)
+			}))
+			defer srv.Close()
+
+			p := provider.NewOpenAI("openai")
+			_, err := p.Stream(context.Background(), provider.Request{
+				Model: provider.Model{ID: "m", BaseURL: srv.URL},
+			})
+			if err == nil {
+				t.Fatal("Stream() expected error")
+			}
+			if !strings.Contains(err.Error(), fmt.Sprint(tt.status)) {
+				t.Fatalf("error = %v, want it to mention %d", err, tt.status)
+			}
+		})
+	}
+}
+
+func stream(t *testing.T, baseURL string) []provider.Event {
+	t.Helper()
+
+	p := provider.NewOpenAI("openai")
+	ch, err := p.Stream(context.Background(), provider.Request{
+		Model: provider.Model{ID: "m", BaseURL: baseURL},
+	})
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	var events []provider.Event
+	for ev := range ch {
+		events = append(events, ev)
+	}
+	return events
+}
+
+func sseBody(chunks ...string) string {
+	var sb strings.Builder
+	for _, chunk := range chunks {
+		sb.WriteString("data: ")
+		sb.WriteString(chunk)
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString("data: [DONE]\n\n")
+	return sb.String()
+}
+
+func sseServer(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, body)
+	}))
+}

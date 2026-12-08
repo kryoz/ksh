@@ -1,0 +1,663 @@
+package prompt_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kryoz/ksh/internal/prompt"
+	"github.com/kryoz/ksh/internal/provider"
+)
+
+func writePromptFile(t *testing.T, dir, name, text string) {
+	t.Helper()
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}
+
+// TestDefaultSystemHeadReplacedByFile pins the head slot: the built-in prompt
+// opens the request only while no SYSTEM_HEAD.md exists.
+func TestDefaultSystemHeadReplacedByFile(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		head string
+		want string
+	}{
+		{name: "no file uses the built-in head", want: prompt.DefaultSystemHead},
+		{name: "authored head replaces it", head: "project head", want: "project head"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			project := t.TempDir()
+			if tc.head != "" {
+				writePromptFile(t, project, "SYSTEM_HEAD.md", tc.head)
+			}
+
+			compiler := prompt.New(prompt.Options{
+				ProjectDir:   project,
+				ContextFiles: []string{},
+			})
+			plan, err := compiler.Compile(nil, nil, "")
+			if err != nil {
+				t.Fatalf("Compile() error = %v", err)
+			}
+
+			head := headLayer(t, plan)
+			if head.Slot != prompt.SlotSystemHead {
+				t.Fatalf("first layer = %+v, want the head slot", head)
+			}
+			if head.Text != tc.want {
+				t.Fatalf("head text = %q, want %q", head.Text, tc.want)
+			}
+		})
+	}
+}
+
+// TestToolingLayerIsAppended pins the two halves of the prompt contract: the
+// files fully own the system prompt, and the tool protocol is appended after
+// everything a human authored.
+func TestToolingLayerIsAppended(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	writePromptFile(t, project, "SYSTEM.md", "project rules")
+
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   project,
+		ContextFiles: []string{},
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	env := plan.Layers[0].Text
+	want := env + "\n\n" + prompt.DefaultSystemHead + "\n\n" + "project rules" + "\n\n" + prompt.Base
+	if plan.System != want {
+		t.Fatalf("System = %q, want the environment facts, the built-in head, the authored prompt, then the tool protocol", plan.System)
+	}
+}
+
+func TestCompileLayerOrder(t *testing.T) {
+	t.Parallel()
+
+	global := t.TempDir()
+	project := t.TempDir()
+	writePromptFile(t, global, "SYSTEM_HEAD.md", "global head")
+	writePromptFile(t, project, "SYSTEM_HEAD.md", "project head")
+	writePromptFile(t, global, "SYSTEM.md", "global system")
+	writePromptFile(t, project, "APPEND_SYSTEM.md", "project append")
+
+	compiler := prompt.New(prompt.Options{
+		GlobalDir:    global,
+		ProjectDir:   project,
+		ContextFiles: []string{},
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	wantLayers := []string{
+		"system_head/builtin",
+		"system_head/global",
+		"system_head/project",
+		"system/global",
+		"append_system/project",
+		"tooling/builtin",
+	}
+	got := make([]string, 0, len(plan.Layers))
+	for _, layer := range plan.Layers {
+		got = append(got, layer.Slot+"/"+layer.Scope)
+	}
+	if strings.Join(got, ",") != strings.Join(wantLayers, ",") {
+		t.Fatalf("layers = %v, want %v", got, wantLayers)
+	}
+
+	env := plan.Layers[0].Text
+	wantSystem := env + "\n\n" + "global head\n\nproject head\n\nglobal system\n\nproject append" + "\n\n" + prompt.Base
+	if plan.System != wantSystem {
+		t.Fatalf("System = %q, want %q", plan.System, wantSystem)
+	}
+	if plan.CacheableTokens != plan.SystemTokens {
+		t.Fatalf("CacheableTokens = %d, want %d", plan.CacheableTokens, plan.SystemTokens)
+	}
+}
+
+func TestCompileContextFiles(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	writePromptFile(t, project, "AGENTS.md", "project rules")
+	writePromptFile(t, project, "SYSTEM.md", "system")
+
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   project,
+		ContextFiles: []string{"AGENTS.md", "missing.md"},
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	var lastContext prompt.Layer
+	for _, layer := range plan.Layers {
+		if layer.Slot == prompt.SlotContext {
+			lastContext = layer
+		}
+	}
+	if lastContext.Slot != prompt.SlotContext || lastContext.Scope != prompt.ScopeProject {
+		t.Fatalf("context layer = %+v, want context/project", lastContext)
+	}
+	if last := plan.Layers[len(plan.Layers)-1]; last.Slot != prompt.SlotTooling {
+		t.Fatalf("last layer = %+v, want the tool protocol to close the prompt", last)
+	}
+	rules := strings.Index(plan.System, "project rules")
+	protocol := strings.Index(plan.System, prompt.Base)
+	if rules < 0 || protocol < 0 || rules > protocol {
+		t.Fatalf("System = %q, want the context file before the tool protocol", plan.System)
+	}
+}
+
+// TestTemplateVariables pins the whole variable set of the template engine:
+// the project as an absolute path and the session clock, nothing else. A slot
+// that asks for any other name is a compile error.
+func TestTemplateVariables(t *testing.T) {
+	t.Parallel()
+
+	const root = "/home/dev/project"
+	stamp := fixedClock().In(time.Local)
+
+	tests := []struct {
+		name    string
+		text    string
+		lenient bool
+		want    string
+		wantErr string
+	}{
+		{name: "project path", text: "root is {{ cwd }}", want: "root is " + root},
+		{name: "date", text: "today {{ date }}", want: "today " + stamp.Format("2006-01-02")},
+		{name: "time", text: "now {{ time }}", want: "now " + stamp.Format("15:04:05")},
+		{name: "datetime", text: "stamp {{ datetime }}", want: "stamp " + stamp.Format("2006-01-02 15:04:05")},
+		{name: "triple braces are literal", text: "use {{{ cwd }}} to print braces", want: "use {{ cwd }} to print braces"},
+		{name: "unknown variable is an error", text: "hello {{ model.id }}", wantErr: "model.id"},
+		{name: "lenient keeps literal", text: "hello {{ model.id }}", lenient: true, want: "hello {{ model.id }}"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			writePromptFile(t, dir, "SYSTEM.md", tt.text)
+
+			compiler := prompt.New(prompt.Options{
+				ProjectDir:   dir,
+				Root:         root,
+				Now:          fixedClock,
+				LenientVars:  tt.lenient,
+				ContextFiles: []string{},
+			})
+			plan, err := compiler.Compile(nil, nil, "")
+			if len(tt.wantErr) > 0 {
+				var templateErr *prompt.TemplateError
+				if err == nil {
+					t.Fatalf("Compile() expected error mentioning %q", tt.wantErr)
+				}
+				if !asTemplateError(err, &templateErr) {
+					t.Fatalf("Compile() error = %v, want TemplateError", err)
+				}
+				if templateErr.Var != tt.wantErr {
+					t.Fatalf("TemplateError.Var = %q, want %q", templateErr.Var, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Compile() error = %v", err)
+			}
+			if !strings.Contains(plan.System, tt.want) {
+				t.Fatalf("System = %q, want %q", plan.System, tt.want)
+			}
+		})
+	}
+}
+
+// TestTemplateClockIsFrozenPerSession pins the cache invariant the date
+// variables would break: the clock is stamped once, so a slot carrying
+// {{ datetime }} cannot move the cached prefix between requests.
+func TestTemplateClockIsFrozenPerSession(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePromptFile(t, dir, "SYSTEM.md", "session started {{ datetime }}")
+
+	shift := fixedClock()
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   dir,
+		ContextFiles: []string{},
+		Now:          func() time.Time { return shift },
+	})
+	first, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	shift = shift.Add(24 * time.Hour)
+	second, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if second.PrefixHash != first.PrefixHash {
+		t.Fatal("the template clock moved inside the cached prefix between two requests")
+	}
+}
+
+func TestTemplateInclude(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePromptFile(t, dir, "shared.md", "shared {{ cwd }}")
+	writePromptFile(t, dir, "SYSTEM.md", "head\n{{ include shared.md }}")
+
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   dir,
+		Root:         dir,
+		ContextFiles: []string{},
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if !strings.Contains(plan.System, "head\nshared "+dir) {
+		t.Fatalf("System = %q", plan.System)
+	}
+}
+
+// TestContextFilesAreNotTemplated pins the boundary the template engine stops
+// at: project context files are data, so braces inside them reach the model
+// untouched and cannot break the request.
+func TestContextFilesAreNotTemplated(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writePromptFile(t, root, "AGENTS.md", "syntax is {{ var }} and {{ cwd }}; escape {{{ cwd }}}")
+
+	compiler := prompt.New(prompt.Options{ProjectDir: filepath.Join(root, ".ksh"), Root: root})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v, want the braces to be data, not a template", err)
+	}
+
+	want := "syntax is {{ var }} and {{ cwd }}; escape {{{ cwd }}}"
+	if !strings.Contains(plan.System, want) {
+		t.Fatalf("System = %q, want the context file verbatim %q", plan.System, want)
+	}
+}
+
+func TestPrefixHashStability(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePromptFile(t, dir, "SYSTEM.md", "system prompt")
+	tools := []provider.ToolSpec{{
+		Name:        "read",
+		Description: "read files",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+	}}
+
+	first := prompt.New(prompt.Options{ProjectDir: dir, ContextFiles: []string{}})
+	planA, err := first.Compile(tools, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if planA.PrevPrefixHash != "" {
+		t.Fatalf("PrevPrefixHash = %q, want empty on first request", planA.PrevPrefixHash)
+	}
+
+	planB, err := first.Compile(tools, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if planB.PrefixHash != planA.PrefixHash {
+		t.Fatalf("PrefixHash changed without input change: %q -> %q", planA.PrefixHash, planB.PrefixHash)
+	}
+	if planB.PrevPrefixHash != planA.PrefixHash {
+		t.Fatalf("PrevPrefixHash = %q, want %q", planB.PrevPrefixHash, planA.PrefixHash)
+	}
+
+	second := prompt.New(prompt.Options{ProjectDir: dir, ContextFiles: []string{}})
+	planC, err := second.Compile(tools, []provider.Message{{Role: provider.RoleUser, Content: "hi"}}, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if planC.PrefixHash != planA.PrefixHash {
+		t.Fatalf("history must not change the prefix hash")
+	}
+	if planC.HistoryTokens == 0 {
+		t.Fatal("HistoryTokens = 0, want a positive estimate")
+	}
+
+	// The prompt files are read once per session, so an edit on disk cannot move
+	// the prefix under a running conversation.
+	writePromptFile(t, dir, "SYSTEM.md", "changed prompt")
+	planD, err := second.Compile(tools, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if planD.PrefixHash != planA.PrefixHash {
+		t.Fatalf("PrefixHash moved inside a session after a prompt file changed: %q -> %q",
+			planA.PrefixHash, planD.PrefixHash)
+	}
+
+	// A new session reads the files again and sees the change.
+	third := prompt.New(prompt.Options{ProjectDir: dir, ContextFiles: []string{}})
+	planE, err := third.Compile(tools, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if planE.PrefixHash == planA.PrefixHash {
+		t.Fatal("PrefixHash must change in a new session when a layer changed on disk")
+	}
+}
+
+func TestPlanTotals(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePromptFile(t, dir, "SYSTEM.md", strings.Repeat("a", 400))
+
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   dir,
+		ContextFiles: []string{},
+		Model:        provider.Model{ID: "m", ContextWindow: 100000},
+	})
+	plan, err := compiler.Compile(nil, []provider.Message{{Role: provider.RoleUser, Content: "question"}}, "tail text")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if plan.PromptTokens != plan.SystemTokens+plan.HistoryTokens+plan.TailTokens {
+		t.Fatalf("PromptTokens = %d, want %d", plan.PromptTokens, plan.SystemTokens+plan.HistoryTokens+plan.TailTokens)
+	}
+	if plan.WindowUsed <= 0 || plan.WindowUsed > 1 {
+		t.Fatalf("WindowUsed = %v, want a fraction of the window", plan.WindowUsed)
+	}
+}
+
+func TestCanonicalJSON(t *testing.T) {
+	t.Parallel()
+
+	first, err := prompt.CanonicalJSON(map[string]any{"b": 1, "a": map[string]any{"d": 2, "c": 3}})
+	if err != nil {
+		t.Fatalf("CanonicalJSON() error = %v", err)
+	}
+	second, err := prompt.CanonicalJSON(map[string]any{"a": map[string]any{"c": 3, "d": 2}, "b": 1})
+	if err != nil {
+		t.Fatalf("CanonicalJSON() error = %v", err)
+	}
+	if first != second {
+		t.Fatalf("CanonicalJSON is not stable: %s vs %s", first, second)
+	}
+	if first != `{"a":{"c":3,"d":2},"b":1}` {
+		t.Fatalf("CanonicalJSON = %s", first)
+	}
+}
+
+func asTemplateError(err error, target **prompt.TemplateError) bool {
+	templateErr, ok := err.(*prompt.TemplateError)
+	if ok {
+		*target = templateErr
+	}
+	return ok
+}
+
+// fixedClock is a local time with a non-zero offset, so a test can tell "the
+// clock is rendered in local time" from "the clock is rendered at all".
+func fixedClock() time.Time {
+	return time.Date(2026, 1, 15, 13, 45, 7, 0, time.FixedZone("TEST", 3*3600))
+}
+
+// TestEnvironmentLayer pins what the head slot tells a model about where and
+// when it is: the project as an absolute path, the local clock, and a stamp that
+// does not move between the requests of one session.
+func TestEnvironmentLayer(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	project := filepath.Join(root, ".ksh")
+	writePromptFile(t, project, "SYSTEM_HEAD.md", "authored head")
+
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   project,
+		Root:         root,
+		ContextFiles: []string{},
+		Now:          fixedClock,
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	env := plan.Layers[0]
+	if env.Slot != prompt.SlotSystemHead || env.Scope != prompt.ScopeBuiltin {
+		t.Fatalf("environment layer = %+v, want system_head/builtin", env)
+	}
+	if !env.Pinned {
+		t.Fatal("environment layer is not pinned, so the analytics will read its clock as prefix churn")
+	}
+	// The authored head replaces the built-in identity text and nothing else:
+	// the environment facts survive it.
+	if !strings.Contains(plan.System, "authored head") {
+		t.Fatalf("System = %q, want the authored head after the environment", plan.System)
+	}
+	if !strings.Contains(env.Text, "Project root: "+root) {
+		t.Fatalf("environment = %q, want the absolute project root", env.Text)
+	}
+	stamp := fixedClock().In(time.Local).Format("2006-01-02 15:04:05 MST -0700")
+	if !strings.Contains(env.Text, stamp) {
+		t.Fatalf("environment = %q, want the local clock %q", env.Text, stamp)
+	}
+
+	second, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if second.PrefixHash != plan.PrefixHash {
+		t.Fatal("the clock moved inside the cached prefix between two requests")
+	}
+}
+
+// TestContextFilesComeFromTheProjectRoot pins where AGENTS.md is read from: the
+// project itself, not the .ksh directory that holds the prompt slots.
+func TestContextFilesComeFromTheProjectRoot(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	project := filepath.Join(root, ".ksh")
+	writePromptFile(t, root, "AGENTS.md", "root rules")
+	writePromptFile(t, project, "AGENTS.md", "slot directory rules")
+
+	compiler := prompt.New(prompt.Options{
+		ProjectDir: project,
+		Root:       root,
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	var context string
+	for _, layer := range plan.Layers {
+		if layer.Slot == prompt.SlotContext {
+			context += layer.Text
+		}
+	}
+	if !strings.Contains(context, "root rules") {
+		t.Fatalf("context layers = %q, want the AGENTS.md of the project root", context)
+	}
+	if strings.Contains(context, "slot directory rules") {
+		t.Fatalf("context layers = %q, want only the root AGENTS.md", context)
+	}
+}
+
+// TestPromptFilesAreReadOncePerSession pins the read-once rule for every kind of
+// prompt file: a slot, an include and a context file are configuration, so an
+// edit on disk must not reach a session that is already running.
+func TestPromptFilesAreReadOncePerSession(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		files      map[string]string
+		changePath string
+		changeTo   string
+		want       string
+	}{
+		{
+			name:       "slot file",
+			files:      map[string]string{"SYSTEM.md": "first slot text"},
+			changePath: "SYSTEM.md",
+			changeTo:   "second slot text",
+			want:       "first slot text",
+		},
+		{
+			name: "include file",
+			files: map[string]string{
+				"SYSTEM.md": "head line\n{{ include shared.md }}",
+				"shared.md": "first include text",
+			},
+			changePath: "shared.md",
+			changeTo:   "second include text",
+			want:       "first include text",
+		},
+		{
+			name:       "context file",
+			files:      map[string]string{"AGENTS.md": "first context text"},
+			changePath: "AGENTS.md",
+			changeTo:   "second context text",
+			want:       "first context text",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			for name, text := range tt.files {
+				writePromptFile(t, dir, name, text)
+			}
+
+			compiler := prompt.New(prompt.Options{ProjectDir: dir, Root: dir})
+			first, err := compiler.Compile(nil, nil, "")
+			if err != nil {
+				t.Fatalf("Compile() error = %v", err)
+			}
+			if !strings.Contains(first.System, tt.want) {
+				t.Fatalf("first System = %q, want %q", first.System, tt.want)
+			}
+
+			writePromptFile(t, dir, tt.changePath, tt.changeTo)
+			second, err := compiler.Compile(nil, nil, "")
+			if err != nil {
+				t.Fatalf("Compile() error = %v", err)
+			}
+			if !strings.Contains(second.System, tt.want) {
+				t.Fatalf("System = %q, want the text read on the first request %q", second.System, tt.want)
+			}
+			if strings.Contains(second.System, tt.changeTo) {
+				t.Fatalf("System = %q, must not carry %q: the file is read once per session", second.System, tt.changeTo)
+			}
+			if second.PrefixHash != first.PrefixHash {
+				t.Fatalf("PrefixHash moved inside a session: %q -> %q", first.PrefixHash, second.PrefixHash)
+			}
+		})
+	}
+}
+
+// TestPromptCompileErrorIsCached checks that a failed read is not retried: the
+// request keeps failing from memory, and only a new compiler reads the disk.
+func TestPromptCompileErrorIsCached(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePromptFile(t, dir, "SYSTEM.md", "broken {{ missing_variable }}")
+
+	compiler := prompt.New(prompt.Options{ProjectDir: dir, Root: dir, ContextFiles: []string{}})
+	if _, err := compiler.Compile(nil, nil, ""); err == nil {
+		t.Fatal("Compile() expected a template error")
+	}
+
+	writePromptFile(t, dir, "SYSTEM.md", "fixed text")
+	if _, err := compiler.Compile(nil, nil, ""); err == nil {
+		t.Fatal("Compile() expected the cached template error: the prompt is read once per session")
+	}
+
+	fresh := prompt.New(prompt.Options{ProjectDir: dir, Root: dir, ContextFiles: []string{}})
+	plan, err := fresh.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v, want a new compiler to read the fixed file", err)
+	}
+	if !strings.Contains(plan.System, "fixed text") {
+		t.Fatalf("System = %q, want %q", plan.System, "fixed text")
+	}
+}
+
+// TestPlanLayersAreACopy pins that a caller mutating the layers of one plan
+// cannot damage what the next request of the session reads.
+func TestPlanLayersAreACopy(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePromptFile(t, dir, "SYSTEM.md", "system prompt")
+
+	compiler := prompt.New(prompt.Options{ProjectDir: dir, Root: dir, ContextFiles: []string{}})
+	first, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	for i := range first.Layers {
+		first.Layers[i].Text = "clobbered"
+	}
+	first.Layers = first.Layers[:1]
+
+	second, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if !strings.Contains(second.System, "system prompt") {
+		t.Fatalf("System = %q, want the compiled prompt to survive a mutated plan", second.System)
+	}
+	if second.PrefixHash != first.PrefixHash {
+		t.Fatalf("PrefixHash = %q, want %q", second.PrefixHash, first.PrefixHash)
+	}
+}
+
+// headLayer returns the layer a prompt opens with: the head slot, skipping the
+// built-in environment facts, which sit in the same slot and replace nothing.
+func headLayer(t *testing.T, plan prompt.Plan) prompt.Layer {
+	t.Helper()
+
+	for _, layer := range plan.Layers {
+		if layer.Slot == prompt.SlotSystemHead && !layer.Pinned {
+			return layer
+		}
+	}
+
+	t.Fatal("the plan has no head layer")
+
+	return prompt.Layer{}
+}

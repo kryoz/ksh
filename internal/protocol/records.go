@@ -1,0 +1,235 @@
+package protocol
+
+import "encoding/json"
+
+// Command names sent by clients.
+const (
+	CmdPrompt         = "prompt"
+	CmdSteer          = "steer"
+	CmdAbort          = "abort"
+	CmdGetState       = "get_state"
+	CmdGetMessages    = "get_messages"
+	CmdSetModel       = "set_model"
+	CmdListModels     = "list_models"
+	CmdAnalyzeRequest = "analyze_request"
+	CmdGetCommands    = "get_commands"
+	CmdRunCommand     = "run_command"
+	CmdNewSession     = "new_session"
+	CmdListSessions   = "list_sessions"
+	CmdResumeSession  = "resume_session"
+	CmdCompact        = "compact"
+	CmdBash           = "bash"
+)
+
+// Event types emitted by the core.
+const (
+	EventAgentStart    = "agent_start"
+	EventTurnStart     = "turn_start"
+	EventTextDelta     = "text_delta"
+	EventThinkingDelta = "thinking_delta"
+	// EventToolCallDelta reports a tool call the model is still writing: the
+	// arguments arrive in fragments, so a client can show the call growing.
+	EventToolCallDelta = "toolcall_delta"
+	EventMessageEnd    = "message_end"
+	EventToolStart     = "tool_start"
+	EventToolUpdate    = "tool_update"
+	EventToolEnd       = "tool_end"
+	EventTurnEnd       = "turn_end"
+	EventAgentEnd      = "agent_end"
+	EventAgentSettled  = "agent_settled"
+	EventRequestReport = "request_report"
+	EventCacheReport   = "cache_report"
+	EventQueueUpdate   = "queue_update"
+	EventModelChange   = "model_change"
+	EventLog           = "log"
+)
+
+// ResponseType is the discriminator value of a response record.
+const ResponseType = "response"
+
+// Prompt modes.
+const (
+	ModeSteer    = "steer"
+	ModeFollowUp = "follow_up"
+)
+
+// Command is a request from a client to the core.
+type Command struct {
+	ID     string          `json:"id"`
+	Type   string          `json:"type"`
+	Params json.RawMessage `json:"params,omitempty"`
+}
+
+// Response is the answer to one Command, correlated by ID.
+type Response struct {
+	ID      string          `json:"id"`
+	Type    string          `json:"type"`
+	Command string          `json:"command"`
+	Success bool            `json:"success"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Error   *Error          `json:"error,omitempty"`
+}
+
+// Error is a protocol-level failure description.
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// Event is an unsolicited record from the core.
+type Event struct {
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data,omitempty"`
+}
+
+// PromptParams is the payload of CmdPrompt.
+type PromptParams struct {
+	Message string `json:"message"`
+	Mode    string `json:"mode,omitempty"`
+}
+
+// SetModelParams is the payload of CmdSetModel.
+type SetModelParams struct {
+	Model string `json:"model"`
+}
+
+// AnalyzeParams is the payload of CmdAnalyzeRequest.
+type AnalyzeParams struct {
+	DryRun bool `json:"dry_run,omitempty"`
+}
+
+// RunCommandParams is the payload of CmdRunCommand.
+type RunCommandParams struct {
+	Name string `json:"name"`
+	Args string `json:"args,omitempty"`
+}
+
+// ResumeSessionParams is the payload of CmdResumeSession.
+type ResumeSessionParams struct {
+	Path string `json:"path"`
+}
+
+// BashParams is the payload of CmdBash.
+type BashParams struct {
+	Command string `json:"command"`
+}
+
+// TextDeltaData is the payload of EventTextDelta.
+type TextDeltaData struct {
+	Text string `json:"text"`
+}
+
+// ThinkingDeltaData is the payload of EventThinkingDelta.
+type ThinkingDeltaData struct {
+	Thinking string `json:"thinking"`
+}
+
+// ToolCallDeltaData is the payload of EventToolCallDelta: how much of a tool
+// call the model has written so far. The counts are of the arguments, not of
+// the file a call will produce, which is what a client shows while it waits.
+type ToolCallDeltaData struct {
+	ID    string `json:"id,omitempty"`
+	Name  string `json:"name"`
+	Bytes int    `json:"bytes"`
+	Lines int    `json:"lines"`
+}
+
+// ToolStartData is the payload of EventToolStart.
+type ToolStartData struct {
+	ID   string          `json:"id"`
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args,omitempty"`
+}
+
+// ToolUpdateData is the payload of EventToolUpdate.
+type ToolUpdateData struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+// ToolEndData is the payload of EventToolEnd.
+type ToolEndData struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	IsError bool   `json:"is_error,omitempty"`
+}
+
+// TurnEndData is the payload of EventTurnEnd.
+type TurnEndData struct {
+	StopReason string          `json:"stop_reason,omitempty"`
+	Usage      json.RawMessage `json:"usage,omitempty"`
+}
+
+// RequestReportData is the payload of EventRequestReport.
+type RequestReportData struct {
+	Report json.RawMessage `json:"report"`
+}
+
+// CacheReportData is the payload of EventCacheReport.
+type CacheReportData struct {
+	Usage json.RawMessage `json:"usage"`
+}
+
+// QueueUpdateData is the payload of EventQueueUpdate.
+type QueueUpdateData struct {
+	Steer    int `json:"steer"`
+	FollowUp int `json:"follow_up"`
+}
+
+// ModelChangeData is the payload of EventModelChange.
+type ModelChangeData struct {
+	Model string `json:"model"`
+}
+
+// LogData is the payload of EventLog.
+type LogData struct {
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+// NewResponse encodes data into a successful response for cmd.
+func NewResponse(cmd Command, data any) (*Response, error) {
+	payload, err := marshalData(data)
+	if err != nil {
+		return nil, err
+	}
+	return &Response{
+		ID:      cmd.ID,
+		Type:    ResponseType,
+		Command: cmd.Type,
+		Success: true,
+		Data:    payload,
+	}, nil
+}
+
+// NewErrorResponse builds a failed response for cmd.
+func NewErrorResponse(cmd Command, code, message string) *Response {
+	return &Response{
+		ID:      cmd.ID,
+		Type:    ResponseType,
+		Command: cmd.Type,
+		Success: false,
+		Error:   &Error{Code: code, Message: message},
+	}
+}
+
+// NewEvent encodes data into an event of the given type.
+func NewEvent(typ string, data any) (*Event, error) {
+	payload, err := marshalData(data)
+	if err != nil {
+		return nil, err
+	}
+	return &Event{Type: typ, Data: payload}, nil
+}
+
+func marshalData(data any) (json.RawMessage, error) {
+	if data == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}

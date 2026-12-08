@@ -1,0 +1,360 @@
+package transport_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/prompt"
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/session"
+	"github.com/kryoz/ksh/internal/tools"
+	"github.com/kryoz/ksh/internal/transport"
+)
+
+func TestServePromptStream(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, []([]provider.Event){
+		provider.TextTurn("hello", provider.Usage{PromptTokens: 5, CompletionTokens: 1}),
+	})
+
+	send(t, clientIn, `{"id":"1","type":"prompt","params":{"message":"hi"}}`)
+
+	seen := map[string]bool{}
+	var response *protocol.Response
+	for ev := range records {
+		if ev.Response != nil && ev.Response.ID == "1" {
+			response = ev.Response
+		}
+		if ev.Event != nil {
+			seen[ev.Event.Type] = true
+			if ev.Event.Type == protocol.EventAgentSettled {
+				break
+			}
+		}
+	}
+
+	if response == nil {
+		t.Fatal("no response for prompt command")
+	}
+	if !response.Success {
+		t.Fatalf("response = %+v, want success", response)
+	}
+	for _, typ := range []string{protocol.EventAgentStart, protocol.EventTextDelta, protocol.EventAgentEnd, protocol.EventAgentSettled} {
+		if !seen[typ] {
+			t.Fatalf("missing event %q, seen %v", typ, seen)
+		}
+	}
+}
+
+func TestServeCommands(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"list_models"}`)
+	send(t, clientIn, `{"id":"2","type":"get_state"}`)
+	send(t, clientIn, `{"id":"3","type":"analyze_request"}`)
+	send(t, clientIn, `{"id":"4","type":"set_model","params":{"model":"missing"}}`)
+	send(t, clientIn, `{"id":"5","type":"nope"}`)
+
+	got := map[string]*protocol.Response{}
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		got[ev.Response.ID] = ev.Response
+		if len(got) == 5 {
+			break
+		}
+	}
+
+	if resp := got["1"]; resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "test-model") {
+		t.Fatalf("list_models response = %+v", resp)
+	}
+	if resp := got["2"]; resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "session_path") {
+		t.Fatalf("get_state response = %+v", resp)
+	}
+	if resp := got["3"]; resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "verdict") {
+		t.Fatalf("analyze_request response = %+v", resp)
+	}
+	if resp := got["4"]; resp == nil || resp.Success || resp.Error == nil || resp.Error.Code != "unknown_model" {
+		t.Fatalf("set_model response = %+v", resp)
+	}
+	if resp := got["5"]; resp == nil || resp.Success || resp.Error == nil || resp.Error.Code != "unknown_command" {
+		t.Fatalf("unknown command response = %+v", resp)
+	}
+}
+
+func TestServeBash(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"bash","params":{"command":"echo from-bash"}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !ev.Response.Success {
+			t.Fatalf("bash response = %+v", ev.Response)
+		}
+		if !strings.Contains(string(ev.Response.Data), "from-bash") {
+			t.Fatalf("bash data = %s", ev.Response.Data)
+		}
+		break
+	}
+}
+
+func TestServeNewSession(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, sessions := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"new_session"}`)
+	send(t, clientIn, `{"id":"2","type":"get_state"}`)
+
+	got := map[string]*protocol.Response{}
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		got[ev.Response.ID] = ev.Response
+		if len(got) == 2 {
+			break
+		}
+	}
+
+	resp := got["1"]
+	if resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "session-1.jsonl") {
+		t.Fatalf("new_session response = %+v", resp)
+	}
+	if sessions.count != 1 {
+		t.Fatalf("rotator calls = %d, want one", sessions.count)
+	}
+	state := got["2"]
+	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session-1.jsonl") {
+		t.Fatalf("get_state after new_session = %+v, want the new file reported", state)
+	}
+}
+
+// TestServeListAndResumeSessions drives the picker round trip: rotate to a new
+// file, list the family with the active one marked, move the agent back to the
+// first file, and reject a resume with no path.
+func TestServeListAndResumeSessions(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, sessions := startServer(t, nil)
+	first := filepath.Join(sessions.dir, "session.jsonl")
+
+	send(t, clientIn, `{"id":"1","type":"new_session"}`)
+	send(t, clientIn, `{"id":"2","type":"list_sessions"}`)
+	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"resume_session","params":{"path":%q}}`, first))
+	send(t, clientIn, `{"id":"4","type":"resume_session","params":{}}`)
+	send(t, clientIn, `{"id":"5","type":"get_state"}`)
+
+	got := map[string]*protocol.Response{}
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		got[ev.Response.ID] = ev.Response
+		if len(got) == 5 {
+			break
+		}
+	}
+
+	list := got["2"]
+	if list == nil || !list.Success {
+		t.Fatalf("list_sessions response = %+v", list)
+	}
+	var data struct {
+		Sessions []session.Summary `json:"sessions"`
+	}
+	if err := json.Unmarshal(list.Data, &data); err != nil {
+		t.Fatalf("list_sessions data = %s: %v", list.Data, err)
+	}
+	if len(data.Sessions) != 2 {
+		t.Fatalf("sessions = %+v, want the first file and the rotated one", data.Sessions)
+	}
+	if newest := data.Sessions[0]; !newest.Active || filepath.Base(newest.Path) != "session-1.jsonl" {
+		t.Fatalf("newest session = %+v, want session-1.jsonl marked active", newest)
+	}
+
+	resumed := got["3"]
+	if resumed == nil || !resumed.Success || !strings.Contains(string(resumed.Data), "session.jsonl") {
+		t.Fatalf("resume_session response = %+v", resumed)
+	}
+	if path := sessions.agent.Session().Path(); path != first {
+		t.Fatalf("agent session = %s, want %s", path, first)
+	}
+
+	bad := got["4"]
+	if bad == nil || bad.Success || bad.Error == nil || bad.Error.Code != "bad_params" {
+		t.Fatalf("resume_session with no path = %+v, want bad_params", bad)
+	}
+
+	state := got["5"]
+	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session.jsonl") {
+		t.Fatalf("get_state after resume = %+v, want the resumed file reported", state)
+	}
+}
+
+// decoded is one protocol record from the server.
+type decoded struct {
+	Event    *protocol.Event
+	Response *protocol.Response
+}
+
+// rotator is a SessionRotator that opens fresh files in the test directory, so
+// a test can watch new_session move the agent to a new file.
+type rotator struct {
+	agent *core.Agent
+	dir   string
+	count int
+}
+
+// NewSession implements transport.SessionRotator.
+func (r *rotator) NewSession() (string, error) {
+	r.count++
+	sess, err := session.Open(filepath.Join(r.dir, fmt.Sprintf("session-%d.jsonl", r.count)))
+	if err != nil {
+		return "", err
+	}
+	previous := r.agent.Session()
+	r.agent.SetSession(sess)
+	if previous != nil {
+		_ = previous.Close()
+	}
+
+	return sess.Path(), nil
+}
+
+// ListSessions implements transport.SessionRotator: it reports the files of the
+// test directory, so a test can pick one of them for resume_session.
+func (r *rotator) ListSessions() ([]session.Summary, error) {
+	return session.List(r.dir, "session", r.activePath())
+}
+
+// ResumeSession implements transport.SessionRotator: it moves the agent to an
+// existing session file.
+func (r *rotator) ResumeSession(path string) (string, error) {
+	sess, err := session.Open(path)
+	if err != nil {
+		return "", err
+	}
+	previous := r.agent.Session()
+	r.agent.SetSession(sess)
+	if previous != nil {
+		_ = previous.Close()
+	}
+
+	return sess.Path(), nil
+}
+
+// activePath is the file the agent writes to, which List marks as active.
+func (r *rotator) activePath() string {
+	if sess := r.agent.Session(); sess != nil {
+		return sess.Path()
+	}
+
+	return ""
+}
+
+func startServer(t *testing.T, turns []([]provider.Event)) (io.Writer, chan decoded, *rotator) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "SYSTEM.md"), []byte("system"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	catalogPath := filepath.Join(dir, "models.json")
+	catalogJSON := `{"default":"test-model","models":[{"id":"test-model","provider":"fake","contextWindow":4096,"maxOutput":128}]}`
+	if err := os.WriteFile(catalogPath, []byte(catalogJSON), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	catalog, err := config.LoadCatalog(catalogPath)
+	if err != nil {
+		t.Fatalf("LoadCatalog() error = %v", err)
+	}
+	model, ok := catalog.Default()
+	if !ok {
+		t.Fatal("catalog.Default() not found")
+	}
+
+	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
+	if err != nil {
+		t.Fatalf("session.Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+
+	compiler := prompt.New(prompt.Options{ProjectDir: dir, ContextFiles: []string{}, Model: model})
+	agent := core.New(core.Config{
+		Model:    model,
+		Provider: provider.NewFake(turns...),
+		Session:  sess,
+		Tools:    tools.NewRegistry(tools.NewBash(dir, "/bin/sh", 5*time.Second)),
+		Compiler: compiler,
+	})
+
+	serverIn, clientToServer := io.Pipe()
+	clientOut, serverToClient := io.Pipe()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = clientToServer.Close()
+		_ = serverIn.Close()
+		_ = serverToClient.Close()
+		_ = clientOut.Close()
+	})
+
+	sessions := &rotator{agent: agent, dir: dir}
+	server := transport.NewServer(agent, catalog, sessions, serverIn, serverToClient)
+	go func() { _ = server.Serve(ctx) }()
+
+	records := make(chan decoded, 64)
+	go func() {
+		defer close(records)
+		reader := protocol.NewReader(clientOut)
+		for {
+			record, err := reader.Read()
+			if err != nil {
+				return
+			}
+			var item decoded
+			var event protocol.Event
+			if json.Unmarshal(record, &event) == nil && event.Type != "" && event.Type != protocol.ResponseType {
+				item.Event = &event
+			}
+			var response protocol.Response
+			if json.Unmarshal(record, &response) == nil && response.Type == protocol.ResponseType {
+				item.Response = &response
+			}
+			select {
+			case records <- item:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	return clientToServer, records, sessions
+}
+
+func send(t *testing.T, w io.Writer, line string) {
+	t.Helper()
+
+	if _, err := fmt.Fprintln(w, line); err != nil {
+		t.Fatalf("send() error = %v", err)
+	}
+}

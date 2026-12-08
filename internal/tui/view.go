@@ -1,0 +1,340 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kryoz/ksh/internal/analysis"
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/session"
+)
+
+// Transcript markers and preview sizes.
+const (
+	userMarker   = "you> "
+	previewRunes = 80
+)
+
+// helpText lists the client-side slash commands and the chat keys. The command
+// list comes from commandSpecs, the table Tab completes from, so help and
+// completion cannot drift apart.
+func helpText() string {
+	var b strings.Builder
+	b.WriteString("\nCommands:\n")
+	for _, spec := range commandSpecs() {
+		name := "/" + spec.name
+		if spec.args != "" {
+			name += " " + spec.args
+		}
+		fmt.Fprintf(&b, "  %-*s %s\n", completionColumn, clipped(name, completionColumn), spec.help)
+	}
+	b.WriteString(`
+Keys:
+  enter             submit (alt+enter inserts a newline)
+  tab               complete a slash command, cycle the candidates
+  shift+tab         cycle the candidates back
+  up / down         move the completion selection
+  esc               close the completion menu
+  ctrl+t            expand or collapse thinking blocks
+  ctrl+c            abort the running turn, quit when idle
+  ctrl+d            quit
+`)
+	return b.String()
+}
+
+// View renders the transcript, the input and the status bar.
+func (m Model) View() string {
+	if m.quitting {
+		return ""
+	}
+
+	parts := []string{m.viewport.View(), m.input.View()}
+	if m.menu.open() {
+		parts = append(parts, m.menuView())
+	}
+	parts = append(parts, m.statusBar())
+	if m.notice != "" {
+		parts = append(parts, noticeStyle().Render(glyphWarning+" "+m.notice))
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+// menuView renders the open completion menu under the input.
+func (m Model) menuView() string {
+	return renderMenu(m.menu, true)
+}
+
+// renderMenu is the menu body: a header naming the keys that drive it, then the
+// candidates around the selected one, capped at maxMenuItems lines.
+func renderMenu(list menu, styled bool) string {
+	s := skin{styled: styled}
+
+	start := 0
+	if len(list.items) > maxMenuItems && list.index >= maxMenuItems {
+		start = list.index - maxMenuItems + 1
+	}
+	end := min(start+maxMenuItems, len(list.items))
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "  %s %s\n",
+		s.accent("completions"),
+		s.dim("tab cycles, enter keeps it, esc closes"))
+	for index := start; index < end; index++ {
+		item := list.items[index]
+		name := fmt.Sprintf("%-*s", completionColumn, clipped(strings.TrimRight(item.value, " "), completionColumn))
+		note := oneLine(item.note, 60)
+		if index != list.index {
+			fmt.Fprintf(&b, "   %s %s\n", name, s.muted(note))
+			continue
+		}
+		fmt.Fprintf(&b, " %s %s\n", s.accent(glyphBranch+" "+name), s.bold(note))
+	}
+	if hidden := len(list.items) - end; hidden > 0 {
+		fmt.Fprintf(&b, "     %s\n", s.dim(fmt.Sprintf("+%d more", hidden)))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// statusBar is the one line the client keeps at the bottom: the model, the run
+// state, the tool call the model is writing, and the counts of the last turn.
+// Segments are dropped from the least informative end when the terminal is too
+// narrow, because a wrapped status line would push the transcript out of view.
+func (m Model) statusBar() string {
+	s := skin{styled: true}
+	state := s.muted("idle")
+	if m.status.running {
+		state = s.warning(glyphRunning + " running")
+	}
+
+	kept := []string{
+		s.paint(colorStyle(colorModel), m.status.modelID),
+		state,
+	}
+	if m.status.generating != "" {
+		kept = append(kept, s.warning(glyphRunning+" "+m.status.generating))
+	}
+	if summary := usageSummary(m.status.usage); summary != "" {
+		kept = append(kept, s.dim(summary))
+	}
+
+	droppable := make([]string, 0, 2)
+	if m.status.turns > 0 {
+		droppable = append(droppable, s.dim(fmt.Sprintf("turn %d %s", m.status.turns, m.status.stopReason)))
+	}
+	droppable = append(droppable, s.dim(fmt.Sprintf("queue %d/%d", m.status.steer, m.status.followUp)))
+
+	line := joinStatus(kept, droppable)
+	for m.viewport.Width > 0 && ansi.StringWidth(line) > m.viewport.Width && len(droppable) > 0 {
+		droppable = droppable[1:]
+		line = joinStatus(kept, droppable)
+	}
+	return line
+}
+
+// joinStatus is the status line from the segments that stay and the segments a
+// narrow terminal may lose.
+func joinStatus(kept, droppable []string) string {
+	parts := make([]string, 0, len(kept)+len(droppable))
+	parts = append(parts, kept...)
+	parts = append(parts, droppable...)
+
+	return strings.Join(parts, sepDot)
+}
+
+// generatingSummary is the status-bar form of a tool call the model is still
+// writing: what it is, and how much of it has arrived.
+func generatingSummary(data protocol.ToolCallDeltaData) string {
+	name := data.Name
+	if name == "" {
+		name = "tool call"
+	}
+
+	return fmt.Sprintf("%s %s, %d %s",
+		name, humanBytes(data.Bytes), data.Lines, pluralize(data.Lines, "line"))
+}
+
+// usageSummary is the last token and cache counts.
+func usageSummary(usage provider.Usage) string {
+	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 &&
+		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
+		return ""
+	}
+
+	return fmt.Sprintf("in %d out %d cache r%d/w%d",
+		usage.PromptTokens, usage.CompletionTokens, usage.CacheReadTokens, usage.CacheWriteTokens)
+}
+
+// renderReport is the inspector report for the TUI.
+func renderReport(report analysis.Report) string {
+	return formatReport(report, true)
+}
+
+// renderReportPlain is the same report without colors, for line mode.
+func renderReportPlain(report analysis.Report) string {
+	return formatReport(report, false)
+}
+
+// formatReport renders the pre-flight analytics: every section with its share
+// of the prompt, the cache identity, the signals with their fixes, and the
+// verdict. Nothing is recomputed here, the report is rendered as the core sent
+// it.
+func formatReport(report analysis.Report, styled bool) string {
+	var b strings.Builder
+
+	b.WriteString("\n" + paint(styled, headStyle(), fmt.Sprintf("inspector: model %s", report.ModelID)) + "\n")
+
+	b.WriteString("  sections\n")
+	for _, section := range report.Sections {
+		label := section.Slot
+		if section.Scope != "" {
+			label += "/" + section.Scope
+		}
+		cache := "volatile"
+		if section.Cacheable {
+			cache = "cacheable"
+		}
+		fmt.Fprintf(&b, "    %-22s %8d tok %6.1f%%  %-9s %s\n",
+			clipped(label, 22), section.Tokens, section.Share*100, cache, shortHash(section.Hash))
+	}
+
+	fmt.Fprintf(&b, "  tools      %8d tok %6.1f%%  %d schemas\n",
+		report.Tools.Tokens, report.Tools.Share*100, report.Tools.Count)
+	for _, tool := range report.Tools.Top {
+		fmt.Fprintf(&b, "    %-22s %8d tok\n", clipped(tool.Name, 22), tool.Tokens)
+	}
+
+	fmt.Fprintf(&b, "  history    %8d tok %6.1f%%  %d messages\n",
+		report.History.Tokens, report.History.Share*100, report.History.Messages)
+
+	fmt.Fprintf(&b, "  cache      prefix %s prev %s hit=%v cacheable %d tok format %s est saved %.4f USD\n",
+		shortHash(report.Cache.PrefixHash), shortHash(report.Cache.PrevPrefixHash),
+		report.Cache.Hit, report.Cache.CacheableTokens, report.Cache.Format, report.Cache.EstSavedUSD)
+
+	b.WriteString(paint(styled, headStyle(), "  signals") + "\n")
+	if len(report.Signals) == 0 {
+		b.WriteString("    none\n")
+	}
+	for _, signal := range report.Signals {
+		line := fmt.Sprintf("    [%s] %s %s: %s", signal.Severity, signal.Code, signal.Section, signal.Message)
+		b.WriteString(paint(styled, severityStyle(signal.Severity), line) + "\n")
+		if signal.Fix != "" {
+			fmt.Fprintf(&b, "           fix: %s\n", signal.Fix)
+		}
+	}
+
+	fmt.Fprintf(&b, "  totals     prompt %d system %d tools %d history %d tail %d window %d used %.1f%%\n",
+		report.Totals.PromptTokens, report.Totals.SystemTokens, report.Totals.ToolsTokens,
+		report.Totals.HistoryTokens, report.Totals.TailTokens, report.Totals.ContextWindow,
+		report.Totals.WindowUsed*100)
+
+	verdict := "  verdict    " + report.Verdict + "\n"
+	b.WriteString(paint(styled, severityStyle(report.Verdict), verdict))
+	return b.String()
+}
+
+// renderModels lists the catalog models.
+func renderModels(models []provider.Model) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n  models (%d)\n", len(models))
+	for _, model := range models {
+		fmt.Fprintf(&b, "    %-24s provider %-10s context %d cache %s\n",
+			clipped(model.ID, 24), clipped(model.Provider, 10), model.ContextWindow, model.CacheFormat)
+	}
+	return b.String()
+}
+
+// renderSessions lists the sessions of this project as a numbered picker: the
+// number is what "/resume <number>" takes, newest session first.
+func renderSessions(sessions []session.Summary) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n  sessions (%d)\n", len(sessions))
+	for i, sess := range sessions {
+		active := ""
+		if sess.Active {
+			active = "  (active)"
+		}
+		fmt.Fprintf(&b, "    %2d  %s  %5d msg  %-22s %s%s\n",
+			i+1, sess.ModifiedAt.Local().Format("2006-01-02 15:04"), sess.Messages,
+			clipped(sess.Model, 22), clipped(sess.FirstText, 44), active)
+	}
+	if len(sessions) > 0 {
+		b.WriteString("    /resume <number> opens one\n")
+	}
+
+	return b.String()
+}
+
+// trimmedLines renders output as at most n lines and marks what is cut, the way
+// a tool card previews it.
+func trimmedLines(content string, n int) string {
+	lines := contentLines(content)
+	if len(lines) <= n {
+		return strings.Join(lines, "\n")
+	}
+
+	hidden := len(lines) - n
+	return strings.Join(lines[:n], "\n") +
+		fmt.Sprintf("\n%s %d more %s", glyphEllipsis, hidden, pluralize(hidden, "line"))
+}
+
+// firstLine returns the first line of text, cut to n runes.
+func firstLine(text string, n int) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return clipped(line, n)
+}
+
+// clipped shortens s to n runes, marking the cut.
+func clipped(s string, n int) string {
+	runes := []rune(s)
+	if len(runes) <= n {
+		return s
+	}
+	if n <= 2 {
+		return string(runes[:n])
+	}
+	return string(runes[:n-2]) + ".."
+}
+
+// shortHash keeps the leading part of a digest readable.
+func shortHash(hash string) string {
+	if len(hash) <= 12 {
+		return hash
+	}
+	return hash[:12]
+}
+
+// paint applies a style only where colors are wanted.
+func paint(styled bool, style lipgloss.Style, text string) string {
+	if !styled {
+		return text
+	}
+	return style.Render(text)
+}
+
+// Styles are built per call: lipgloss styles are values, so this keeps the
+// package free of package-level state.
+
+func noticeStyle() lipgloss.Style {
+	return colorStyle(colorWarning)
+}
+
+func headStyle() lipgloss.Style {
+	return colorStyle(colorHeading).Bold(true)
+}
+
+func severityStyle(severity string) lipgloss.Style {
+	switch severity {
+	case analysis.SeverityBlock:
+		return colorStyle(colorError).Bold(true)
+	case analysis.SeverityWarn:
+		return colorStyle(colorWarning)
+	case analysis.SeverityInfo:
+		return colorStyle(colorLink)
+	default:
+		return colorStyle(colorSuccess)
+	}
+}

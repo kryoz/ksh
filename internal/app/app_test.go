@@ -1,0 +1,280 @@
+package app_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kryoz/ksh/internal/app"
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
+)
+
+func TestAppRunsWithFakeModel(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	if application.Model.ID != "demo" {
+		t.Fatalf("Model.ID = %q, want demo", application.Model.ID)
+	}
+	// The page reader is always on; the search tool needs a configured
+	// backend, which the isolated test home does not provide.
+	if got := application.Agent.Tools().Names(); len(got) != 10 {
+		t.Fatalf("Tools().Names() = %v, want ten tools", got)
+	}
+
+	if err := application.Agent.Prompt(context.Background(), "hello"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	settled := false
+	for event := range application.Agent.Events() {
+		if event.Type == protocol.EventAgentSettled {
+			settled = true
+			break
+		}
+	}
+	if !settled {
+		t.Fatal("agent never settled")
+	}
+
+	messages := application.Agent.Messages()
+	if len(messages) != 2 || messages[0].Content != "hello" {
+		t.Fatalf("messages = %+v", messages)
+	}
+}
+
+func TestAppAnalyticsBlocksBadTemplate(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "broken")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	if _, _, err := application.Agent.Preview(); err == nil {
+		t.Fatal("Preview() expected a template error")
+	}
+}
+
+func TestAppRejectsUnknownModel(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	if _, err := app.New(app.Options{Root: root, ModelID: "nope"}); err == nil {
+		t.Fatal("New() expected an error for an unknown model")
+	}
+}
+
+func TestAppSessionSelection(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the tests isolate the global config.
+	cases := []struct {
+		name string
+		run  func(t *testing.T, root string) *app.App
+		// keep says the run must reopen the previous file instead of starting
+		// a fresh one.
+		keep bool
+	}{
+		{
+			name: "plain run starts a new session",
+			run: func(t *testing.T, root string) *app.App {
+				opened, err := app.New(app.Options{Root: root})
+				if err != nil {
+					t.Fatalf("New() error = %v", err)
+				}
+
+				return opened
+			},
+		},
+		{
+			name: "continue opens the most recent session",
+			run: func(t *testing.T, root string) *app.App {
+				opened, err := app.New(app.Options{Root: root, Continue: true})
+				if err != nil {
+					t.Fatalf("New() error = %v", err)
+				}
+
+				return opened
+			},
+			keep: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			isolateGlobalConfig(t)
+			writeProject(t, root, "demo")
+
+			first, err := app.New(app.Options{Root: root})
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			if _, err := first.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "kept"}); err != nil {
+				t.Fatalf("AppendMessage() error = %v", err)
+			}
+			firstPath := first.Session().Path()
+			_ = first.Close()
+
+			second := tc.run(t, root)
+			defer func() { _ = second.Close() }()
+
+			reopened := second.Session().Path() == firstPath
+			if reopened != tc.keep {
+				t.Fatalf("session path = %s, reopened = %v, want reopened = %v",
+					second.Session().Path(), reopened, tc.keep)
+			}
+			messages := second.Session().Messages()
+			if !tc.keep && len(messages) != 0 {
+				t.Fatalf("messages = %d, want a fresh session", len(messages))
+			}
+			if tc.keep && (len(messages) != 1 || messages[0].Content != "kept") {
+				t.Fatalf("messages = %+v, want the previous conversation", messages)
+			}
+		})
+	}
+}
+
+func TestAppNewSessionRotatesInPlace(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	if _, err := application.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "first"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	previous := application.Session().Path()
+
+	path, err := application.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+	if path == previous {
+		t.Fatalf("NewSession() path = %s, want a new file", path)
+	}
+	if application.Session().Path() != path {
+		t.Fatalf("Session().Path() = %s, want the new file", application.Session().Path())
+	}
+	if len(application.Agent.Messages()) != 0 {
+		t.Fatalf("messages = %+v, want an empty conversation", application.Agent.Messages())
+	}
+}
+
+// isolateGlobalConfig points the home directory at an empty directory, so the
+// tests read only the project they built. Without it a developer's own
+// ~/.ksh joins every configuration merge.
+func isolateGlobalConfig(t *testing.T) {
+	t.Helper()
+
+	t.Setenv("HOME", t.TempDir())
+}
+
+func writeProject(t *testing.T, root, modelID string) {
+	t.Helper()
+
+	dir := filepath.Join(root, ".ksh")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+
+	catalog := `{"default":"demo","models":[{"id":"demo","provider":"fake","contextWindow":4096,"maxOutput":64}]}`
+	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(catalog), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SYSTEM.md"), []byte("Be terse.\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	system := "Head for {{ cwd }}."
+	if modelID == "broken" {
+		system = "Head for {{ missing_variable }}."
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SYSTEM_HEAD.md"), []byte(system+"\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	agents := "# project rules\nUse the tools.\n"
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(agents), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if !strings.Contains(agents, "tools") {
+		t.Fatal("fixture is broken")
+	}
+}
+
+// TestAppPromptCarriesRootContextAndEnvironment checks the two built-in pieces of
+// the prompt end to end: AGENTS.md is read from the project root, and the
+// environment layer names the project and the clock without tripping the
+// volatile-prefix rule that would block the request.
+func TestAppPromptCarriesRootContextAndEnvironment(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("Keep diffs small.\n"), 0o600); err != nil {
+		t.Fatalf("writing AGENTS.md: %v", err)
+	}
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	raw, verdict, err := application.Agent.Preview()
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	if verdict == "block" {
+		t.Fatalf("verdict = block, want the pinned environment layer to pass analytics: %s", raw)
+	}
+
+	var report struct {
+		Sections []struct {
+			Slot string `json:"slot"`
+			Path string `json:"path"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("decoding the report: %v", err)
+	}
+
+	var contextLayer, environment bool
+	for _, section := range report.Sections {
+		switch {
+		case section.Slot == "context" && strings.HasSuffix(section.Path, "AGENTS.md"):
+			contextLayer = true
+		case section.Slot == "system_head" && section.Path == "builtin://environment":
+			environment = true
+		}
+	}
+	if !contextLayer {
+		t.Fatalf("sections = %s, want the project root AGENTS.md as a context layer", raw)
+	}
+	if !environment {
+		t.Fatalf("sections = %s, want the built-in environment layer", raw)
+	}
+}
