@@ -24,6 +24,9 @@ type Tool interface {
 type Result struct {
 	Content string
 	IsError bool
+	// Images are attachments the result carries to a vision model. A tool that
+	// produces pixels sets them, and the agent puts them on the tool message.
+	Images []provider.Image
 	// Path is the project-relative file a tool changed. The agent uses it to
 	// run the post-edit checks; tools that change nothing leave it empty.
 	Path string

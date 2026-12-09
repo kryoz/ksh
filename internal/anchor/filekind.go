@@ -50,8 +50,8 @@ func Classify(path string, size int64, head []byte) error {
 		return &KindError{Code: "E_NOT_TEXT", Message: fmt.Sprintf("Path %s is UTF-16 encoded text, which the tools do not decode. Convert it with iconv first.", path)}
 	}
 
-	if isImage(head) {
-		return &KindError{Code: "E_NOT_TEXT", Message: fmt.Sprintf("Path %s is an image file; it has no text lines to anchor.", path)}
+	if mime := ImageMIME(head); mime != "" {
+		return &KindError{Code: "E_NOT_TEXT", Message: fmt.Sprintf("Path %s is an image file (%s); it has no text lines to anchor.", path, mime)}
 	}
 
 	if strings.IndexByte(string(head), 0) >= 0 {
@@ -61,21 +61,23 @@ func Classify(path string, size int64, head []byte) error {
 	return nil
 }
 
-// isImage recognises the raster formats by their magic bytes.
-func isImage(head []byte) bool {
+// ImageMIME names the raster format of a file from its magic bytes, or "" when
+// the bytes are not a recognized image. Detection is by content, never by
+// extension: an image saved as .txt is still an image.
+func ImageMIME(head []byte) string {
 	switch {
 	case hasPrefix(head, []byte("BM")):
-		return true
+		return "image/bmp"
 	case hasPrefix(head, []byte("GIF8")):
-		return true
+		return "image/gif"
 	case hasPrefix(head, []byte{0xFF, 0xD8, 0xFF}):
-		return true
+		return "image/jpeg"
 	case hasPrefix(head, []byte{0x89, 'P', 'N', 'G'}):
-		return true
+		return "image/png"
 	case len(head) >= 12 && hasPrefix(head, []byte("RIFF")) && string(head[8:12]) == "WEBP":
-		return true
+		return "image/webp"
 	default:
-		return false
+		return ""
 	}
 }
 

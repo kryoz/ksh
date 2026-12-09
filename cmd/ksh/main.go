@@ -273,8 +273,8 @@ func (c *cli) modelsCommand() *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			for _, model := range application.Catalog.List() {
-				_, _ = fmt.Fprintf(out, "%s\t%s\twindow=%d\tcache=%s\n",
-					model.ID, model.Provider, model.ContextWindow, model.CacheFormat)
+				_, _ = fmt.Fprintf(out, "%s\t%s\twindow=%d\tcache=%s\tvision=%t\n",
+					model.ID, model.Provider, model.ContextWindow, model.CacheFormat, model.Vision)
 			}
 			return nil
 		},

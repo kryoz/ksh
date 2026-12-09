@@ -4,6 +4,7 @@ package transport
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,14 +13,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kryoz/ksh/internal/anchor"
 	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/session"
 )
 
 // bashTimeout bounds one direct bash command from the client.
 const bashTimeout = 60 * time.Second
+
+// maxPromptImageBytes bounds one attachment of a prompt: the record limit is
+// 32 MB, and a client that sends more than this is sending a file, not a
+// picture.
+const maxPromptImageBytes = 8 << 20
 
 // SessionRotator manages the session file of a running agent: it starts a
 // fresh session in place, lists the sessions of the project, and switches to an
@@ -183,21 +191,61 @@ func (s *Server) prompt(ctx context.Context, cmd protocol.Command) (any, string,
 		return nil, "bad_params", "message is required"
 	}
 
+	images, code, message := wireImages(params.Images)
+	if code != "" {
+		return nil, code, message
+	}
+
 	if params.Mode == protocol.ModeSteer {
-		s.agent.Steer(params.Message)
+		s.agent.SteerImages(params.Message, images)
 		return nil, "", ""
 	}
 	// A follow-up only has a queue to join while a run is in progress: the core
 	// drains it at the end of that run. On an idle agent it would sit there
 	// forever, so the message goes straight into a run instead.
 	if params.Mode == protocol.ModeFollowUp && s.agent.State().Running {
-		s.agent.FollowUp(params.Message)
+		s.agent.FollowUpImages(params.Message, images)
 		return nil, "", ""
 	}
-	if err := s.agent.Prompt(ctx, params.Message); err != nil {
+	if err := s.agent.PromptImages(ctx, params.Message, images); err != nil {
 		return nil, "prompt_failed", err.Error()
 	}
 	return map[string]any{"accepted": true}, "", ""
+}
+
+// wireImages validates prompt attachments and turns them into provider images.
+// A payload that is not base64, not an image, or too large is refused here, at
+// the trust boundary: it must not reach the session file, where every later
+// turn of the conversation would carry the broken bytes.
+func wireImages(items []protocol.ImagePayload) ([]provider.Image, string, string) {
+	if len(items) == 0 {
+		return nil, "", ""
+	}
+
+	images := make([]provider.Image, 0, len(items))
+	for _, item := range items {
+		raw, err := base64.StdEncoding.DecodeString(item.DataB64)
+		if err != nil {
+			return nil, "bad_params", fmt.Sprintf("image %s is not base64: %v", item.Filename, err)
+		}
+		if len(raw) > maxPromptImageBytes {
+			return nil, "bad_params", fmt.Sprintf("image %s is %d bytes, over the %d byte limit",
+				item.Filename, len(raw), maxPromptImageBytes)
+		}
+		mime := anchor.ImageMIME(raw)
+		if mime == "" {
+			return nil, "bad_params", fmt.Sprintf("image %s is not a recognized image format", item.Filename)
+		}
+		// The sniffed type is the one shipped: a client that names a payload
+		// wrongly would hand the endpoint bytes it does not decode.
+		images = append(images, provider.Image{
+			MIME:     mime,
+			DataB64:  item.DataB64,
+			Filename: item.Filename,
+		})
+	}
+
+	return images, "", ""
 }
 
 func (s *Server) steer(cmd protocol.Command) (any, string, string) {
@@ -205,7 +253,11 @@ func (s *Server) steer(cmd protocol.Command) (any, string, string) {
 	if err := json.Unmarshal(cmd.Params, &params); err != nil {
 		return nil, "bad_params", err.Error()
 	}
-	s.agent.Steer(params.Message)
+	images, code, message := wireImages(params.Images)
+	if code != "" {
+		return nil, code, message
+	}
+	s.agent.SteerImages(params.Message, images)
 	return nil, "", ""
 }
 

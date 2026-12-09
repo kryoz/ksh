@@ -97,6 +97,17 @@ type Event struct {
 type PromptParams struct {
 	Message string `json:"message"`
 	Mode    string `json:"mode,omitempty"`
+	// Images attach pixels to the message. The client sends the base64 it read
+	// from disk; the harness validates it and ships it to a vision model.
+	Images []ImagePayload `json:"images,omitempty"`
+}
+
+// ImagePayload is one image attachment of a prompt: a base64 payload with its
+// MIME type, the pair the provider wire needs.
+type ImagePayload struct {
+	MIME     string `json:"mime"`
+	DataB64  string `json:"data_b64"`
+	Filename string `json:"filename,omitempty"`
 }
 
 // SetModelParams is the payload of CmdSetModel.
@@ -180,6 +191,18 @@ type ToolEndData struct {
 	Name    string `json:"name"`
 	Content string `json:"content"`
 	IsError bool   `json:"is_error,omitempty"`
+	// Images describes the attachments a result carried, without their bytes: a
+	// client shows what was attached, the payload stays in the session.
+	Images []ImageRef `json:"images,omitempty"`
+}
+
+// ImageRef describes one image attachment: what it is, not the payload. Bytes
+// is the size of the base64 payload as it travels, which a client shows without
+// decoding the image.
+type ImageRef struct {
+	Filename string `json:"filename,omitempty"`
+	MIME     string `json:"mime"`
+	Bytes    int    `json:"bytes"`
 }
 
 // TurnEndData is the payload of EventTurnEnd.

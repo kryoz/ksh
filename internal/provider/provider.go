@@ -15,6 +15,17 @@ const (
 	RoleTool      = "tool"
 )
 
+// NonVisionImagePlaceholder stands in for an image the active model cannot see.
+// The text is model-facing and stable: the conversation keeps the fact that an
+// image was there, and the endpoint never receives bytes it would reject.
+const NonVisionImagePlaceholder = "[image omitted: model does not support vision]"
+
+// ImageTokenCost is the token count an image adds to a prompt. What a vision
+// endpoint charges for one image is not a function of the text length, so the
+// byte-based estimator cannot see it; this is the flat figure the analytics
+// price an image with.
+const ImageTokenCost = 1000
+
 // Stream event types.
 const (
 	EventDelta    = "delta"
@@ -33,10 +44,20 @@ type ToolCall struct {
 	Args json.RawMessage `json:"args"`
 }
 
-// Message is one entry of a chat conversation.
+// Image is one image attachment: a base64 payload with its MIME type, the pair
+// every OpenAI-compatible endpoint takes as a data URL.
+type Image struct {
+	MIME     string `json:"mime"`
+	DataB64  string `json:"data_b64"`
+	Filename string `json:"filename,omitempty"`
+}
+
+// Message is one entry of a chat conversation. Images ride on user and tool
+// messages: the two places an image enters a conversation.
 type Message struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
+	Images     []Image    `json:"images,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	Name       string     `json:"name,omitempty"`
@@ -61,6 +82,11 @@ type Model struct {
 	CacheFormat   string  `json:"cache_format"`
 	PromptCacheID string  `json:"prompt_cache_id"`
 	Temperature   float64 `json:"temperature"`
+	// Vision says the model takes image input. It is a declared capability from
+	// the catalog, off by default: an endpoint that receives image parts it does
+	// not support answers with a 400, so the flag has to be a fact the user
+	// states, never a guess.
+	Vision bool `json:"vision"`
 }
 
 // Request is a single completion call.
@@ -104,4 +130,11 @@ type Event struct {
 type Provider interface {
 	ID() string
 	Stream(ctx context.Context, req Request) (<-chan Event, error)
+}
+
+// SupportsVision reports whether a model sees image input. It is the single
+// reader of the capability: every place that ships, gates or reports images
+// asks it, so a model entry cannot be half-supported.
+func SupportsVision(model Model) bool {
+	return model.Vision
 }

@@ -270,7 +270,10 @@ func (r *Runner) readOnlyTool(name string) (tools.Tool, bool) {
 
 	switch name {
 	case "read":
-		return tools.NewRead(r.opts.Root, r.opts.Anchors), true
+		// The child reads images with the parent's capability: the run shares the
+		// parent's model, so the same vision flag decides.
+		return tools.NewRead(r.opts.Root, r.opts.Anchors).
+			WithVision(func() bool { return provider.SupportsVision(r.parent.Model()) }), true
 	case "grep":
 		return tools.NewGrep(r.opts.Root, "", r.opts.Anchors), true
 	case "find":

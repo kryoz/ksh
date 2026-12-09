@@ -77,6 +77,17 @@ Go 1.27 (`go.mod` требует `go 1.27.0`, инструмент `go 1.27.4`).
 `strata`, `gufo` (все идут через OpenAI-совместимый chat/completions), `fake` для
 офлайн-прогона.
 
+`vision: true` в записи модели объявляет, что она принимает изображения. По
+умолчанию `false`: эндпоинт, получивший картинку там, где её не ждут, отвечает
+400, поэтому флаг — факт, который называет пользователь, а не догадка харнеса.
+Смотрят на него три места: `read` image-файла (на vision-модели файл уходит
+вложением, на любой другой — остаётся отказ `E_NOT_TEXT`), ядро (вложения
+кладутся на сообщение) и провайдер (кодирует их `image_url` с data URL).
+Модель без vision байт не видит: вложения заменяются текстом
+`[image omitted: model does not support vision]`. Картинки лежат в сессии, так
+что переключение модели посреди разговора их то возвращает, то убирает с провода,
+не переписывая историю.
+
 `strata`, `gufo` и `llama.cpp` отдают ещё и метрики скорости: ядро во время хода
 читает `/metrics` (у Strata — JSON, у gufo и llama.cpp — текст Prometheus) и шлёт
 `speed_report` со скоростями префила и декода. Статус-строка показывает их как
@@ -445,11 +456,16 @@ ksh analyze | jq '.signals[] | {code, severity, fix}'
 `abort`, `get_state`, `get_messages`, `set_model`, `list_models`,
 `analyze_request`, `get_commands`, `bash`, `rtk`, `research`, `detect_lang`,
 `new_session`, `list_sessions`, `resume_session`. Ответ коррелирует по `id`;
-стриминг идёт событиями `text_delta`, `thinking_delta`, `toolcall_delta`
-(размер аргументов вызова и сами аргументы, которые модель ещё пишет — частичный
-JSON текстом), `tool_start`,
+`prompt` и `steer` принимают `images: [{mime, data_b64, filename}]` — вложения
+сообщения, во всех режимах, включая `follow_up`: base64 и magic bytes
+проверяются на границе протокола, и в историю попадает только то, что является
+картинкой. Модель получает их, если у неё `vision: true`. Стриминг идёт
+событиями `text_delta`, `thinking_delta`,
+`toolcall_delta` (размер аргументов вызова и сами аргументы, которые модель ещё
+пишет — частичный JSON текстом), `tool_start`,
 `tool_update` (последняя строка вывода идущего вызова; у прямого `bash` это
-id команды), `tool_end`, `turn_end`, `request_report`, `cache_report`,
+id команды), `tool_end` (несёт `images` — имена, MIME и размеры вложений, без
+самих байт), `turn_end`, `request_report`, `cache_report`,
 `speed_report` (скорости префила и декода, которые отдал эндпоинт модели),
 `agent_settled`.
 

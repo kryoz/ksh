@@ -165,8 +165,11 @@ func New(opts Options) (*App, error) {
 	anchors := anchor.NewRegistry()
 	checks := &languageChecks{servers: servers}
 
+	// The read tool is built out of the registry list because its vision reader
+	// points at the agent, which is wired after the registry exists.
+	reader := tools.NewRead(absRoot, anchors)
 	registry := tools.NewRegistry(
-		tools.NewRead(absRoot, anchors),
+		reader,
 		tools.NewGrep(absRoot, "", anchors),
 		tools.NewFind(absRoot, ""),
 		tools.NewReplace(absRoot, anchors),
@@ -205,6 +208,9 @@ func New(opts Options) (*App, error) {
 		Speed:    provider.ProbeSpeed,
 	})
 
+	// The read tool ships an image only when the running model sees images, and
+	// the model is switched mid-session, so the flag is read through the agent.
+	reader.WithVision(func() bool { return provider.SupportsVision(agent.Model()) })
 	// The research tool rides on the agent it investigates with, so it is built
 	// after the wiring and added to the registry the agent already holds.
 	runner := research.New(agent, researchConfig, research.Options{

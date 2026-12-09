@@ -19,7 +19,7 @@ import (
 var modelKeyNames = []string{
 	"default", "models", "id", "provider", "baseURL", "apiKey", "apiKeyEnv",
 	"contextWindow", "maxOutput", "cacheFormat", "promptCacheId", "temperature",
-	"isDefault",
+	"isDefault", "vision",
 }
 
 // strictModelFile decodes a catalog file and refuses keys it does not know.
@@ -89,6 +89,8 @@ type ModelEntry struct {
 	PromptCacheID string  `json:"promptCacheId"`
 	Temperature   float64 `json:"temperature"`
 	IsDefault     bool    `json:"isDefault"`
+	// Vision declares the model takes image input. Off when the key is absent.
+	Vision bool `json:"vision"`
 }
 
 // LoadCatalog reads catalog files in order; later files override by model id.
@@ -169,6 +171,7 @@ func (c *Catalog) put(entry ModelEntry) {
 		CacheFormat:   entry.CacheFormat,
 		PromptCacheID: entry.PromptCacheID,
 		Temperature:   entry.Temperature,
+		Vision:        entry.Vision,
 	}
 	if model.ID == "" {
 		return

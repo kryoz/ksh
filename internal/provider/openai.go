@@ -234,25 +234,29 @@ func buildBody(req Request) ([]byte, error) {
 	if req.System != "" {
 		messages = append(messages, wireMessage{Role: RoleSystem, Content: req.System})
 	}
-	for _, msg := range req.Messages {
-		wm := wireMessage{
-			Role:       msg.Role,
-			Content:    msg.Content,
-			ToolCallID: msg.ToolCallID,
-			Name:       msg.Name,
+	// The pixels of a tool result travel in one user message that closes the run
+	// of tool messages: an endpoint matches every tool call of the previous turn
+	// against a contiguous block of tool messages, and an image message inside
+	// that block breaks the match.
+	var deferred []Image
+	flushImages := func() {
+		if len(deferred) == 0 {
+			return
 		}
-		for _, call := range msg.ToolCalls {
-			wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
-				ID:   call.ID,
-				Type: "function",
-				Function: wireFunction{
-					Name:      call.Name,
-					Arguments: string(call.Args),
-				},
-			})
+		messages = append(messages, wireMessage{Role: RoleUser, Content: imageParts(nil, deferred)})
+		deferred = nil
+	}
+	for _, msg := range req.Messages {
+		wm, images := toWire(msg, req.Model)
+		if msg.Role != RoleTool {
+			flushImages()
 		}
 		messages = append(messages, wm)
+		if len(images) > 0 {
+			deferred = append(deferred, images...)
+		}
 	}
+	flushImages()
 
 	body := map[string]any{
 		"model":          req.Model.ID,
@@ -296,6 +300,87 @@ func buildBody(req Request) ([]byte, error) {
 		body["tools"] = tools
 	}
 	return json.Marshal(body)
+}
+
+// toWire turns one conversation message into its wire form and reports the
+// images that must travel in a later user message. A message without images
+// keeps the plain string content every endpoint accepts. A user message with
+// images goes out as content parts, the multimodal shape. A tool result takes a
+// string content on this wire, so its pixels are handed back for the caller to
+// ship after the block of tool messages. On a model without the vision
+// capability no pixels leave, and the text says one was dropped.
+func toWire(msg Message, model Model) (wireMessage, []Image) {
+	base := wireMessage{
+		Role:       msg.Role,
+		Content:    msg.Content,
+		ToolCallID: msg.ToolCallID,
+		Name:       msg.Name,
+	}
+	for _, call := range msg.ToolCalls {
+		base.ToolCalls = append(base.ToolCalls, wireToolCall{
+			ID:   call.ID,
+			Type: "function",
+			Function: wireFunction{
+				Name:      call.Name,
+				Arguments: string(call.Args),
+			},
+		})
+	}
+
+	if len(msg.Images) == 0 {
+		return base, nil
+	}
+	if !SupportsVision(model) {
+		base.Content = joinImagePlaceholder(msg.Content)
+
+		return base, nil
+	}
+	if msg.Role == RoleTool {
+		if base.Content == "" {
+			base.Content = "see attached image"
+		}
+
+		return base, msg.Images
+	}
+
+	base.Content = imageParts(textParts(msg.Content), msg.Images)
+
+	return base, nil
+}
+
+// textParts is the text block of a multimodal content array.
+func textParts(text string) []wireContentPart {
+	if text == "" {
+		return nil
+	}
+
+	return []wireContentPart{{Type: "text", Text: text}}
+}
+
+// imageParts assembles the content array: text first, then one image_url block
+// per attachment, encoded as a data URL.
+func imageParts(parts []wireContentPart, images []Image) []wireContentPart {
+	for _, image := range images {
+		parts = append(parts, wireContentPart{
+			Type: "image_url",
+			ImageURL: &wireImageURL{
+				URL: "data:" + image.MIME + ";base64," + image.DataB64,
+			},
+		})
+	}
+
+	return parts
+}
+
+// joinImagePlaceholder appends the placeholder note to text the way a
+// multimodal message would, so a text-only model reads the same sentence for a
+// dropped image.
+func joinImagePlaceholder(text string) string {
+	if text == "" {
+		return NonVisionImagePlaceholder
+	}
+
+	return text + "\n" + NonVisionImagePlaceholder
 }
 
 func newSSEScanner(body io.Reader) *sseScanner {
@@ -347,12 +432,29 @@ func previewBody(body []byte) string {
 	return text
 }
 
+// wireMessage is one message on the chat-completions wire. Content is a plain
+// string for a text message and a content-part array for a multimodal one, so
+// it carries either shape.
 type wireMessage struct {
 	Role       string         `json:"role"`
-	Content    string         `json:"content"`
+	Content    any            `json:"content"`
 	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
 	Name       string         `json:"name,omitempty"`
+}
+
+// wireContentPart is one block of a multimodal content array: a text block or
+// an image block.
+type wireContentPart struct {
+	Type     string        `json:"type"`
+	Text     string        `json:"text,omitempty"`
+	ImageURL *wireImageURL `json:"image_url,omitempty"`
+}
+
+// wireImageURL is the image block of the chat-completions wire: a data URL
+// carrying the base64 payload and its MIME type.
+type wireImageURL struct {
+	URL string `json:"url"`
 }
 
 type wireToolCall struct {

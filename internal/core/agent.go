@@ -91,6 +91,12 @@ type State struct {
 	Speed       provider.Speed `json:"speed"`
 }
 
+// queued is one pending user message: its text and the images attached to it.
+type queued struct {
+	Text   string
+	Images []provider.Image
+}
+
 // toolCallProgress is what the model has written of one tool call so far: the
 // arguments as they have arrived, plus the counts of that payload.
 type toolCallProgress struct {
@@ -106,8 +112,8 @@ type Agent struct {
 	mu        sync.Mutex
 	running   bool
 	cancel    context.CancelFunc
-	steers    []string
-	followUps []string
+	steers    []queued
+	followUps []queued
 	usage     provider.Usage
 	speed     provider.Speed
 }
@@ -142,9 +148,16 @@ func (a *Agent) State() State {
 
 // Prompt starts a run, or steers the running one.
 func (a *Agent) Prompt(ctx context.Context, text string) error {
+	return a.PromptImages(ctx, text, nil)
+}
+
+// PromptImages starts a run with image attachments on the first user message.
+// The images ride the run's queue as part of the message, so a steer that
+// carries pixels is queued with them.
+func (a *Agent) PromptImages(ctx context.Context, text string, images []provider.Image) error {
 	a.mu.Lock()
 	if a.running {
-		a.steers = append(a.steers, text)
+		a.steers = append(a.steers, queued{Text: text, Images: images})
 		a.mu.Unlock()
 		a.emitQueue()
 		return nil
@@ -155,22 +168,33 @@ func (a *Agent) Prompt(ctx context.Context, text string) error {
 	a.mu.Unlock()
 
 	a.emitQueue()
-	go a.run(runCtx, cancel, text)
+	go a.run(runCtx, cancel, queued{Text: text, Images: images})
 	return nil
 }
 
 // Steer queues a mid-run instruction for the next turn boundary.
 func (a *Agent) Steer(text string) {
+	a.SteerImages(text, nil)
+}
+
+// SteerImages queues a mid-run instruction with image attachments.
+func (a *Agent) SteerImages(text string, images []provider.Image) {
 	a.mu.Lock()
-	a.steers = append(a.steers, text)
+	a.steers = append(a.steers, queued{Text: text, Images: images})
 	a.mu.Unlock()
 	a.emitQueue()
 }
 
 // FollowUp queues a message to run after the current run settles.
 func (a *Agent) FollowUp(text string) {
+	a.FollowUpImages(text, nil)
+}
+
+// FollowUpImages queues a message with image attachments to run after the
+// current run settles.
+func (a *Agent) FollowUpImages(text string, images []provider.Image) {
 	a.mu.Lock()
-	a.followUps = append(a.followUps, text)
+	a.followUps = append(a.followUps, queued{Text: text, Images: images})
 	a.mu.Unlock()
 	a.emitQueue()
 }
@@ -281,10 +305,10 @@ func (a *Agent) Messages() []provider.Message {
 	return a.session().Messages()
 }
 
-func (a *Agent) run(ctx context.Context, cancel context.CancelFunc, initial string) {
+func (a *Agent) run(ctx context.Context, cancel context.CancelFunc, initial queued) {
 	defer cancel()
 
-	text := initial
+	next := initial
 	for {
 		if ctx.Err() != nil {
 			a.emit(protocol.EventAgentEnd, nil)
@@ -292,31 +316,35 @@ func (a *Agent) run(ctx context.Context, cancel context.CancelFunc, initial stri
 			a.finishRun()
 			return
 		}
-		if !a.runOnce(ctx, text) {
+		if !a.runOnce(ctx, next) {
 			a.finishRun()
 			return
 		}
 
 		a.mu.Lock()
-		next := a.followUps
+		followUps := a.followUps
 		a.followUps = nil
 		a.mu.Unlock()
-		if len(next) == 0 {
+		if len(followUps) == 0 {
 			a.finishRun()
 			return
 		}
 		a.emitQueue()
-		text = strings.Join(next, "\n")
+		next = joinQueued(followUps)
 	}
 }
 
 // runOnce runs one prompt to completion. It returns false when the context
 // was cancelled and the agent should stop.
-func (a *Agent) runOnce(ctx context.Context, text string) bool {
+func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 	a.emit(protocol.EventAgentStart, nil)
 
-	if text != "" {
-		if err := a.appendMessage(provider.Message{Role: provider.RoleUser, Content: text}); err != nil {
+	if initial.Text != "" || len(initial.Images) > 0 {
+		if err := a.appendMessage(provider.Message{
+			Role:    provider.RoleUser,
+			Content: initial.Text,
+			Images:  initial.Images,
+		}); err != nil {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
 			a.emit(protocol.EventAgentEnd, nil)
 			a.emit(protocol.EventAgentSettled, nil)
@@ -560,6 +588,7 @@ func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall) {
 			ToolCallID: call.ID,
 			Name:       call.Name,
 			Content:    result.Content,
+			Images:     result.Images,
 		}); err != nil {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
 		}
@@ -568,6 +597,7 @@ func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall) {
 			Name:    call.Name,
 			Content: result.Content,
 			IsError: result.IsError,
+			Images:  imageRefs(result.Images),
 		})
 	}
 }
@@ -650,8 +680,12 @@ func (a *Agent) drainSteers() {
 	}
 	a.emitQueue()
 
-	for _, text := range steers {
-		if err := a.appendMessage(provider.Message{Role: provider.RoleUser, Content: text}); err != nil {
+	for _, item := range steers {
+		if err := a.appendMessage(provider.Message{
+			Role:    provider.RoleUser,
+			Content: item.Text,
+			Images:  item.Images,
+		}); err != nil {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
 		}
 	}
@@ -704,6 +738,38 @@ func (a *Agent) emitCtx(ctx context.Context, typ string, data any) {
 	case <-ctx.Done():
 	case a.events <- *event:
 	}
+}
+
+// imageRefs describes attachments for a client: names, types and payload sizes,
+// never the bytes, which the session file already carries.
+func imageRefs(images []provider.Image) []protocol.ImageRef {
+	if len(images) == 0 {
+		return nil
+	}
+
+	refs := make([]protocol.ImageRef, 0, len(images))
+	for _, image := range images {
+		refs = append(refs, protocol.ImageRef{
+			Filename: image.Filename,
+			MIME:     image.MIME,
+			Bytes:    len(image.DataB64),
+		})
+	}
+
+	return refs
+}
+
+// joinQueued folds the follow-up messages drained after a run into the one
+// message that starts the next: their texts in order, their attachments kept.
+func joinQueued(items []queued) queued {
+	texts := make([]string, 0, len(items))
+	var images []provider.Image
+	for _, item := range items {
+		texts = append(texts, item.Text)
+		images = append(images, item.Images...)
+	}
+
+	return queued{Text: strings.Join(texts, "\n"), Images: images}
 }
 
 func stopReason(calls []provider.ToolCall) string {

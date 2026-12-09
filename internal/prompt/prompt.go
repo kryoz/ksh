@@ -529,11 +529,12 @@ func EstimateTokens(text string) int {
 }
 
 // EstimateHistoryTokens approximates the cost of a message list, including
-// per-message framing overhead.
+// per-message framing overhead. An image is priced at the flat figure an
+// endpoint charges for one, because its bytes are not text the estimator sees.
 func EstimateHistoryTokens(messages []provider.Message) int {
 	total := 0
 	for _, msg := range messages {
-		total += EstimateTokens(msg.Content) + 4
+		total += EstimateTokens(msg.Content) + 4 + len(msg.Images)*provider.ImageTokenCost
 		for _, call := range msg.ToolCalls {
 			total += EstimateTokens(call.Name+string(call.Args)) + 4
 		}
