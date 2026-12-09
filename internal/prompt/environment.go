@@ -22,7 +22,7 @@ func (c *Compiler) environment(now time.Time) string {
 
 	return strings.Join([]string{
 		"Environment:",
-		"- Project root: " + root + ". Relative paths resolve from it, and the file tools refuse anything outside it.",
+		"- Project root: " + root + ". Relative paths resolve from it, and bash starts in it, so a command needs no cd to the project. Reading reaches any path on disk; the write tools edit only inside the root.",
 		"- Local date and time at the start of this session: " + stamp.Format("2006-01-02 15:04:05 MST -0700") + ".",
 		"The clock is frozen for the session, which is what keeps the prompt cache stable. Run the bash command \"date\" for the exact current time.",
 	}, "\n")

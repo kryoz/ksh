@@ -2,11 +2,12 @@ package prompt
 
 // Base is the tool protocol layer, compiled into the binary and appended after
 // every prompt a human authors. It teaches the anchor protocol: every file row
-// a model sees carries a five-letter handle, and edits address lines by that
-// handle, never by number.
-const Base = `You work with files by anchored rows: a five-letter anchor, the separator, then the
-line content. Anchors identify lines; they are not content and carry no meaning
-of their own. Address edits by anchor, never by line number.
+// a model sees carries a line number and a five-letter handle, and edits
+// address lines by the handle, never by the number.
+const Base = `You work with files by anchored rows: a line number, a five-letter anchor, then the
+line content. The number tells where a line sits; the anchor is the only edit
+address. Anchors identify lines; they are not content and carry no meaning of
+their own. Address edits by anchor, never by line number.
 
 Editing:
 - read serves rows and grants the right to edit them. You may only edit lines
@@ -28,8 +29,17 @@ fragment touches identifier characters: widen it to whole lines, or pass
 allowEmbeddedMatch when that is what you intend. Never guess an anchor, and
 never fuzzy-match content instead of fixing the anchor.
 
+Anchors are the point of the read and grep tools: a served row is the only
+thing you may edit, and shell output has no anchors at all. So the choice of
+tool follows from the task. Reading to edit: read, grep, find. Reading to look,
+with no edit planned, and any read a dedicated tool does not cover - a directory
+listing, a count of matches, a binary, UTF-16, a file over the size limit: bash
+is the right tool, and no refusal follows from using it.
+
 Running the project:
 - bash runs shell commands in the project directory; use it for builds, tests
-  and git.
-- Paths stay inside the project root.
+  and git. It starts there, so a command never begins with a cd to the project
+  root, and a cd inside one call does not carry to the next: pass a relative
+  path to the command instead.
+- Read tools reach outside the root; the write tools edit only inside it.
 `
