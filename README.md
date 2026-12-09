@@ -297,6 +297,16 @@ ksh models               list the catalog
 через `up`), на пустом вводе прерывает ход агента, а на пустом и незанятом —
 выходит. `ctrl+g` открывает черновик во внешнем редакторе: `editor.command` из
 `config.json`, иначе `$VISUAL`/`$EDITOR`, иначе `nano`.
+Перевод строки в черновике ставят `shift+enter`, `alt+enter` и `ctrl+j`, `enter`
+отправляет. Терминал сообщает `shift+enter` только по протоколу, который
+различает клавиши с модификаторами, поэтому ksh просит у терминала сразу два:
+kitty keyboard (Kitty, Ghostty, WezTerm, iTerm2, Windows Terminal) и xterm
+modifyOtherKeys mode 2. Терминал отвечает на тот, который понимает; запрос
+снимается на выходе. Где не понятен ни один, остаются `alt+enter` и `ctrl+j`.
+В iTerm2 ключ с модификатором приходит только при включённых Settings →
+Profiles → Keys → «Apps can change how keys are reported» и «Report keys using
+CSI u»; без них терминал отдаёт на `shift+enter` тот же байт, что и на `enter`,
+и перевод строки там физически неотличим от отправки.
 
 Транскрипт скроллится колесом мыши и клавишами: `pgup`/`pgdown` — страница,
 `ctrl+up`/`ctrl+down` — строка, `alt+pgup`/`alt+pgdown` — прыжок к предыдущему

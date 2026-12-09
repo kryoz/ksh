@@ -103,6 +103,26 @@ func TestComposerGrowsWithTheDraft(t *testing.T) {
 	}
 }
 
+// TestNewlineKeyGrowsTheDraft pins the key the composer inserts a newline on:
+// shift+enter reaches the input as ctrl+j, the byte the binding listens for.
+func TestNewlineKeyGrowsTheDraft(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.input.SetValue("one")
+	before := m.composerHeight()
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlJ})
+	got := updated.(Model)
+	if got.input.Value() != "one\n" {
+		t.Fatalf("draft = %q, want a newline appended", got.input.Value())
+	}
+	if got.composerHeight() != before+1 {
+		t.Fatalf("composer rows = %d, want %d", got.composerHeight(), before+1)
+	}
+}
+
 // TestHintLineStaysOneLine keeps the hint strip from wrapping: a second row
 // would make the form taller than the layout paid for.
 func TestHintLineStaysOneLine(t *testing.T) {

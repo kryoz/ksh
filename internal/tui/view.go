@@ -33,7 +33,7 @@ func helpText() string {
 	}
 	b.WriteString(`
 Keys:
-  enter             submit (alt+enter inserts a newline)
+  enter             submit (shift+enter, alt+enter or ctrl+j inserts a newline)
   tab               complete a slash command, @ a file, cycle the candidates
   shift+tab         cycle the candidates back
   up / down         prompt history (the completion selection while the menu is open)
@@ -132,7 +132,7 @@ func (m Model) hintLine() string {
 		return "history · up and down walk it · enter edits it"
 	}
 
-	return "enter sends · alt+enter newline · tab completes · @ files · ! shell · => queue · up history · ctrl+g editor"
+	return "enter sends · shift+enter newline · tab completes · @ files · ! shell · => queue · up history · ctrl+g editor"
 }
 
 // composerHeight is how many terminal lines the composer takes, its frame and

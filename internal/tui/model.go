@@ -627,13 +627,15 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.submit()
 	}
 
-	before := m.inputLines()
+	beforeLines, beforeRows := m.input.LineCount(), m.inputLines()
 
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	m.syncMode()
-	if m.inputLines() != before {
-		// A newline in the draft grows the form, and the transcript pays for it.
+	// A newline in the draft grows the form, and the transcript pays for it. The
+	// draft's own lines report it: the rows it renders are clamped to the height
+	// the last layout gave the form, so they stay put on the very key that grows it.
+	if m.input.LineCount() != beforeLines || m.inputLines() != beforeRows {
 		m.layout()
 	}
 
@@ -1594,10 +1596,16 @@ func Run(ctx context.Context, opts Options) (err error) {
 
 // runProgram runs the interactive bubbletea program.
 func runProgram(ctx context.Context, client *Client, opts Options) error {
+	// A terminal reports Shift+Enter only under a keyboard protocol that
+	// disambiguates keys, so the request goes out before the program takes the
+	// screen and is taken back when it leaves.
+	popKeys := pushKeyReporting(opts.Stdout)
+	defer popKeys()
+
 	program := tea.NewProgram(
 		newModel(client, opts.Title, opts.Root, opts.Editor),
 		tea.WithContext(ctx),
-		tea.WithInput(opts.Stdin),
+		tea.WithInput(terminalInput(opts.Stdin)),
 		tea.WithOutput(opts.Stdout),
 		tea.WithAltScreen(),
 	)
