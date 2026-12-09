@@ -70,6 +70,11 @@ type Request struct {
 	Messages  []Message
 	Tools     []ToolSpec
 	MaxTokens int
+	// PrefixMessages pins the shared prefix boundary at the provider: the
+	// number of leading messages every sibling request shares, 0 means "do not
+	// pin". A pinned boundary is not evicted, so a child run that reuses the
+	// parent prefix pays one read for it.
+	PrefixMessages int
 }
 
 // Usage reports token counts of one call. CacheReadTokens are tokens served

@@ -35,6 +35,9 @@ const (
 	CodeDuplicateText   = "K010"
 	CodeEmptyPrefix     = "K011"
 	CodeNoContextWindow = "K012"
+	// CodePrefixUnpinned flags a research run whose shared boundary the engine
+	// did not confirm: the run paid a full re-read of the prefix.
+	CodePrefixUnpinned = "K014"
 )
 
 // Detection sizes.
@@ -84,6 +87,7 @@ func ruleSet() []Rule {
 		{Code: CodeDuplicateText, Check: duplicateText},
 		{Code: CodeEmptyPrefix, Check: emptyPrefix},
 		{Code: CodeNoContextWindow, Check: noContextWindow},
+		{Code: CodePrefixUnpinned, Check: prefixUnpinned},
 	}
 }
 
@@ -366,6 +370,29 @@ func noContextWindow(in ruleInput) []Signal {
 		Message:  fmt.Sprintf("model %s has no declared context window", in.Plan.Model.ID),
 		Fix:      "set context_window in models.json",
 		Tokens:   0,
+	}}
+}
+
+// prefixUnpinned flags a research request whose shared boundary the engine did
+// not confirm. The mode is paid for by the prefix it re-reads, and an engine
+// that ignores the pin field says nothing: silence is not a cache hit.
+func prefixUnpinned(in ruleInput) []Signal {
+	prefix := in.Plan.Prefix
+	if !prefix.Research || prefix.Confirmed {
+		return nil
+	}
+	message := "research request sent without a confirmed shared-prefix boundary"
+	if reason := strings.TrimSpace(prefix.Reason); reason != "" {
+		message = fmt.Sprintf("research request sent without a confirmed shared-prefix boundary: %s", reason)
+	}
+
+	return []Signal{{
+		Code:     CodePrefixUnpinned,
+		Severity: SeverityInfo,
+		Section:  "prefix",
+		Message:  message,
+		Fix:      "research mode paid for by a full re-read of the prefix",
+		Tokens:   in.Plan.CacheableTokens,
 	}}
 }
 

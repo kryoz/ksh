@@ -110,6 +110,55 @@ func TestAgentToolRun(t *testing.T) {
 	}
 }
 
+// TestAgentCompactsToolResult pins the optimizer hook: what the model reads is
+// what the optimizer returned, and the tool result in the session is that same
+// text, not the raw output.
+func TestAgentCompactsToolResult(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "a.txt", "file body\n")
+
+	call := provider.ToolCall{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}
+	optimizer := &stubOptimizer{}
+	agent, sess, _ := newAgentWith(t, dir, []([]provider.Event){
+		provider.ToolTurn("reading", call, provider.Usage{}),
+		provider.TextTurn("done", provider.Usage{}),
+	}, nil, optimizer)
+
+	if err := agent.Prompt(context.Background(), "read a.txt"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	collect(t, agent, protocol.EventAgentSettled)
+
+	messages := sess.Messages()
+	if len(messages) != 4 {
+		t.Fatalf("session messages = %d, want 4", len(messages))
+	}
+	toolMsg := messages[2]
+	if !strings.HasPrefix(toolMsg.Content, "[compacted read] ") {
+		t.Fatalf("tool content = %q, want the compacted result", toolMsg.Content)
+	}
+	if !strings.Contains(toolMsg.Content, "file body") {
+		t.Fatalf("tool content = %q, want the body kept inside the compacted result", toolMsg.Content)
+	}
+	if len(optimizer.seen) != 1 || optimizer.seen[0] != "read" {
+		t.Fatalf("optimizer saw %v, want one read call", optimizer.seen)
+	}
+}
+
+// stubOptimizer marks the results it compacts, so the test can see which tools
+// the hook ran on.
+type stubOptimizer struct {
+	seen []string
+}
+
+func (s *stubOptimizer) Compact(tool string, args json.RawMessage, content string) string {
+	s.seen = append(s.seen, tool)
+
+	return "[compacted " + tool + "] " + content
+}
+
 // TestAgentToolCallProgress checks that argument fragments reach the client as
 // the growing size of one call: without it a long write is a minute of silence.
 func TestAgentToolCallProgress(t *testing.T) {
@@ -151,12 +200,13 @@ func TestAgentToolCallProgress(t *testing.T) {
 		got = append(got, data)
 	}
 
-	// The counts accumulate over fragments, and a JSON payload newline is the
-	// escape \n, so one escape makes two lines.
+	// The counts and the arguments accumulate over fragments, and a JSON payload
+	// newline is the escape \n, so one escape makes two lines.
 	want := []protocol.ToolCallDeltaData{
-		{ID: "c1", Name: "read", Bytes: len(first), Lines: 1},
-		{ID: "c1", Name: "read", Bytes: len(first) + len(second), Lines: 2},
-		{ID: "c1", Name: "read", Bytes: len(first) + len(second) + len(third), Lines: 2},
+		{ID: "c1", Name: "read", Bytes: len(first), Lines: 1, Args: string(first)},
+		{ID: "c1", Name: "read", Bytes: len(first) + len(second), Lines: 2, Args: string(first) + string(second)},
+		{ID: "c1", Name: "read", Bytes: len(first) + len(second) + len(third), Lines: 2,
+			Args: string(first) + string(second) + string(third)},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("deltas = %+v, want %d", got, len(want))
@@ -323,6 +373,14 @@ func newAgent(t *testing.T, turns []([]provider.Event), analyze core.Analyzer) (
 // files under test, so a test can name the path the model edits.
 func newAgentWithFile(t *testing.T, dir string, turns []([]provider.Event), analyze core.Analyzer) (*core.Agent, *session.Session, *provider.Fake) {
 	t.Helper()
+
+	return newAgentWith(t, dir, turns, analyze, nil)
+}
+
+// newAgentWith is the full wiring: a test that needs the optimizer hook passes
+// one, every other test leaves it nil.
+func newAgentWith(t *testing.T, dir string, turns []([]provider.Event), analyze core.Analyzer, optimize core.Optimizer) (*core.Agent, *session.Session, *provider.Fake) {
+	t.Helper()
 	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
@@ -350,6 +408,7 @@ func newAgentWithFile(t *testing.T, dir string, turns []([]provider.Event), anal
 		Tools:    registry,
 		Compiler: compiler,
 		Analyze:  analyze,
+		Optimize: optimize,
 	})
 	return agent, sess, fake
 }

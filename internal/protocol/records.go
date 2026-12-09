@@ -19,6 +19,10 @@ const (
 	CmdResumeSession  = "resume_session"
 	CmdCompact        = "compact"
 	CmdBash           = "bash"
+	// CmdRTK asks the output optimizer: show, path, verify, stats, reset.
+	CmdRTK = "rtk"
+	// CmdResearch starts one research run: a child agent on the parent's prefix.
+	CmdResearch = "research"
 )
 
 // Event types emitted by the core.
@@ -39,9 +43,13 @@ const (
 	EventAgentSettled  = "agent_settled"
 	EventRequestReport = "request_report"
 	EventCacheReport   = "cache_report"
-	EventQueueUpdate   = "queue_update"
-	EventModelChange   = "model_change"
-	EventLog           = "log"
+	// EventSpeedReport carries the prefill and decode rates the endpoint of the
+	// model reported for the turn that just finished. A provider type with no
+	// speed endpoint sends no event of this kind.
+	EventSpeedReport = "speed_report"
+	EventQueueUpdate = "queue_update"
+	EventModelChange = "model_change"
+	EventLog         = "log"
 )
 
 // ResponseType is the discriminator value of a response record.
@@ -114,6 +122,19 @@ type BashParams struct {
 	Command string `json:"command"`
 }
 
+// RTKParams is the payload of CmdRTK. An empty action means "show".
+type RTKParams struct {
+	Action string `json:"action,omitempty"`
+}
+
+// ResearchParams is the payload of CmdResearch. Goal is required; scope and
+// report shape what the child run investigates and how it answers.
+type ResearchParams struct {
+	Goal   string `json:"goal"`
+	Scope  string `json:"scope,omitempty"`
+	Report string `json:"report,omitempty"`
+}
+
 // TextDeltaData is the payload of EventTextDelta.
 type TextDeltaData struct {
 	Text string `json:"text"`
@@ -125,13 +146,16 @@ type ThinkingDeltaData struct {
 }
 
 // ToolCallDeltaData is the payload of EventToolCallDelta: how much of a tool
-// call the model has written so far. The counts are of the arguments, not of
-// the file a call will produce, which is what a client shows while it waits.
+// call the model has written so far, and the arguments as far as they have
+// arrived. Args is a partial JSON document carried as text, so a client renders
+// the call growing and parses it tolerantly. The counts are of the arguments,
+// not of the file a call will produce.
 type ToolCallDeltaData struct {
 	ID    string `json:"id,omitempty"`
 	Name  string `json:"name"`
 	Bytes int    `json:"bytes"`
 	Lines int    `json:"lines"`
+	Args  string `json:"args,omitempty"`
 }
 
 // ToolStartData is the payload of EventToolStart.
@@ -169,6 +193,16 @@ type RequestReportData struct {
 // CacheReportData is the payload of EventCacheReport.
 type CacheReportData struct {
 	Usage json.RawMessage `json:"usage"`
+}
+
+// SpeedReportData is the payload of EventSpeedReport. A rate of zero means the
+// endpoint did not report it, and Reason says why.
+type SpeedReportData struct {
+	Model       string  `json:"model"`
+	PrefillTokS float64 `json:"prefill_tok_s"`
+	DecodeTokS  float64 `json:"decode_tok_s"`
+	Source      string  `json:"source,omitempty"`
+	Reason      string  `json:"reason,omitempty"`
 }
 
 // QueueUpdateData is the payload of EventQueueUpdate.

@@ -269,6 +269,11 @@ func buildBody(req Request) ([]byte, error) {
 	if req.Model.PromptCacheID != "" {
 		body["prompt_cache_key"] = req.Model.PromptCacheID
 	}
+	// The shared-prefix boundary is a Strata field: an OpenAI-compatible
+	// backend that is not Strata ignores it, so no separate transport is needed.
+	if req.PrefixMessages > 0 {
+		body["strata_prefix"] = map[string]any{"messages": req.PrefixMessages}
+	}
 	if len(req.Tools) > 0 {
 		tools := make([]wireTool, 0, len(req.Tools))
 		for _, spec := range req.Tools {

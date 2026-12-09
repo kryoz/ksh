@@ -3,11 +3,13 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kryoz/ksh/internal/prompt"
 	"github.com/kryoz/ksh/internal/protocol"
@@ -18,6 +20,11 @@ import (
 
 // eventBuffer bounds the event channel; the transport drains it continuously.
 const eventBuffer = 256
+
+// speedPollInterval is how often the endpoint is asked for its rates while a
+// turn runs: the engines average their numbers over a window of seconds, so a
+// faster read buys nothing and costs one request per turn per second.
+const speedPollInterval = time.Second
 
 // Notifier is the post-edit hook: the agent calls it with the project-relative
 // path a tool just changed and appends what comes back to the tool result, so
@@ -32,6 +39,17 @@ type Notifier interface {
 // core independent of the analytics package.
 type Analyzer func(plan prompt.Plan) (json.RawMessage, string)
 
+// Optimizer compacts a tool result on its way into the conversation. It runs
+// on results the tool marked as failed too: a failing test log is the output
+// that costs the most context.
+type Optimizer interface {
+	Compact(tool string, args json.RawMessage, content string) string
+}
+
+// SpeedProbe reads the prefill and decode rates of an endpoint. It is a field
+// so a test can script the answer; the app wires the provider probe.
+type SpeedProbe func(context.Context, provider.Model) (provider.Speed, error)
+
 // Config wires one agent.
 type Config struct {
 	Model    provider.Model
@@ -41,7 +59,25 @@ type Config struct {
 	Compiler *prompt.Compiler
 	Analyze  Analyzer
 	Notify   Notifier
+	// Optimize compacts tool results before they enter the history. Nil
+	// leaves every result as the tool wrote it.
+	Optimize Optimizer
 	Tail     func() string
+	// Budget bounds the model calls of this run. It travels in the context the
+	// run was started with; the field is here so the loop can read the counter
+	// it shares with whoever built the run. Nil means no bound.
+	Budget *Budget
+	// PrefixMessages pins the shared prefix boundary at the provider: the
+	// number of leading messages this run shares with its parent. 0 means the
+	// request asks for nothing.
+	PrefixMessages int
+	// Prefix is the pinning state the analytics read from the plan. The runner
+	// that knows it fills it; the provider never does.
+	Prefix prompt.PrefixPin
+	// Speed reads the endpoint's throughput rates after a turn ends, so a client
+	// can show them. Nil, or a provider type with no speed endpoint, means the
+	// agent sends no speed report.
+	Speed SpeedProbe
 }
 
 // State is the snapshot clients poll with get_state.
@@ -52,11 +88,13 @@ type State struct {
 	Steer       int            `json:"steer"`
 	FollowUp    int            `json:"follow_up"`
 	Usage       provider.Usage `json:"usage"`
+	Speed       provider.Speed `json:"speed"`
 }
 
-// toolCallProgress is how much of a tool call the model has written so far.
+// toolCallProgress is what the model has written of one tool call so far: the
+// arguments as they have arrived, plus the counts of that payload.
 type toolCallProgress struct {
-	bytes int
+	args  bytes.Buffer
 	lines int
 }
 
@@ -71,6 +109,7 @@ type Agent struct {
 	steers    []string
 	followUps []string
 	usage     provider.Usage
+	speed     provider.Speed
 }
 
 // New returns an agent bound to the given session.
@@ -97,6 +136,7 @@ func (a *Agent) State() State {
 		Steer:       len(a.steers),
 		FollowUp:    len(a.followUps),
 		Usage:       a.usage,
+		Speed:       a.speed,
 	}
 }
 
@@ -157,12 +197,43 @@ func (a *Agent) SetModel(model provider.Model) {
 	if _, err := a.session().Append(session.EntryModelChange, session.ModelChange{Model: model.ID}); err != nil {
 		a.emit(protocol.EventLog, protocol.LogData{Level: "warn", Message: err.Error()})
 	}
+	// Rates describe the engine that produced them, so a switched model starts
+	// without a reading: the next turn fills it from the new endpoint.
+	a.mu.Lock()
+	a.speed = provider.Speed{}
+	a.mu.Unlock()
+	a.emit(protocol.EventSpeedReport, protocol.SpeedReportData{
+		Model:  model.ID,
+		Reason: "the model was switched; the next turn reads the new endpoint",
+	})
 	a.emit(protocol.EventModelChange, protocol.ModelChangeData{Model: model.ID})
 }
 
 // Tools returns the active tool registry.
 func (a *Agent) Tools() *tools.Registry {
 	return a.cfg.Tools
+}
+
+// Model returns the model the agent runs on.
+func (a *Agent) Model() provider.Model {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.cfg.Model
+}
+
+// Provider returns the backend the agent calls.
+func (a *Agent) Provider() provider.Provider {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.cfg.Provider
+}
+
+// Compiler returns the prompt compiler of the session. A child run reads the
+// session stamp from it, so the shared prefix stays byte-identical.
+func (a *Agent) Compiler() *prompt.Compiler {
+	return a.cfg.Compiler
 }
 
 // Session returns the session the agent writes to.
@@ -181,6 +252,7 @@ func (a *Agent) SetSession(sess *session.Session) {
 	a.mu.Lock()
 	a.cfg.Session = sess
 	a.usage = provider.Usage{}
+	a.speed = provider.Speed{}
 	a.mu.Unlock()
 }
 
@@ -254,7 +326,11 @@ func (a *Agent) runOnce(ctx context.Context, text string) bool {
 
 	for ctx.Err() == nil {
 		a.drainSteers()
-
+		// A run carrying a spent budget stops here: the loop keeps what the
+		// turns already collected instead of asking the model again.
+		if a.budget(ctx).Exhausted() {
+			break
+		}
 		plan, err := a.buildPlan()
 		if err != nil {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: fmt.Sprintf("compiling request: %v", err)})
@@ -303,18 +379,26 @@ func (a *Agent) finishRun() {
 	a.emitQueue()
 }
 
-// streamTurn performs one model call and streams its events.
+// streamTurn performs one model call and streams its events. The endpoint is
+// asked for its rates while the call runs, so a client shows the speed of the
+// request in flight, and once more when it ends: the engine writes the rates of
+// a request into its gauges as the request finishes.
 func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Message, []provider.ToolCall, provider.Usage, error) {
+	stopPolling := a.pollSpeed(ctx, plan.Model)
+	defer stopPolling()
+
 	stream, err := a.cfg.Provider.Stream(ctx, provider.Request{
-		Model:     plan.Model,
-		System:    plan.System,
-		Messages:  plan.History,
-		Tools:     a.cfg.Tools.Specs(),
-		MaxTokens: plan.Model.MaxOutput,
+		Model:          plan.Model,
+		System:         plan.System,
+		Messages:       plan.History,
+		Tools:          a.cfg.Tools.Specs(),
+		MaxTokens:      plan.Model.MaxOutput,
+		PrefixMessages: a.cfg.PrefixMessages,
 	})
 	if err != nil {
 		return provider.Message{}, nil, provider.Usage{}, err
 	}
+	a.budget(ctx).add()
 
 	var (
 		text     strings.Builder
@@ -355,12 +439,89 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 		ToolCalls: calls,
 	}
 	a.emit(protocol.EventMessageEnd, nil)
+	a.reportSpeed(ctx, plan.Model)
+
 	return assistant, calls, usage, nil
 }
 
-// reportToolCallProgress forwards one argument fragment as the running size of
-// its call. Arguments arrive as JSON, where a payload newline is the escape \n,
-// so the line count reads the escape; a payload of N breaks is N+1 lines.
+// pollSpeed reads the endpoint rates on a ticker for as long as a turn runs,
+// and returns the function that stops the reader. A provider type with no
+// speed endpoint starts nothing: the status line keeps what it already has.
+func (a *Agent) pollSpeed(ctx context.Context, model provider.Model) func() {
+	if a.speedProbe(model) == nil {
+		return func() {}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(speedPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				a.reportSpeed(ctx, model)
+			}
+		}
+	}()
+
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// reportSpeed reads the rates once and emits them when the endpoint answered
+// with numbers. A reading that produced none leaves the last one on screen: a
+// metrics endpoint that is briefly unreachable must not blank the status line.
+func (a *Agent) reportSpeed(ctx context.Context, model provider.Model) {
+	probe := a.speedProbe(model)
+	if probe == nil {
+		return
+	}
+	speed, err := probe(ctx, model)
+	if err != nil {
+		a.emitCtx(ctx, protocol.EventLog, protocol.LogData{
+			Level:   "warn",
+			Message: fmt.Sprintf("reading endpoint speeds: %v", err),
+		})
+		return
+	}
+	if speed.PrefillTokS == 0 && speed.DecodeTokS == 0 {
+		return
+	}
+
+	a.mu.Lock()
+	a.speed = speed
+	a.mu.Unlock()
+	a.emitCtx(ctx, protocol.EventSpeedReport, protocol.SpeedReportData{
+		Model:       model.ID,
+		PrefillTokS: speed.PrefillTokS,
+		DecodeTokS:  speed.DecodeTokS,
+		Source:      speed.Source,
+	})
+}
+
+// speedProbe returns the reader for a model, or nil when the agent cannot read
+// rates: the probe has to be wired and the provider type has to have an
+// endpoint ksh knows.
+func (a *Agent) speedProbe(model provider.Model) SpeedProbe {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.cfg.Speed == nil || !provider.SupportsSpeed(model) {
+		return nil
+	}
+
+	return a.cfg.Speed
+}
+
+// reportToolCallProgress forwards one argument fragment as the call growing:
+// payload newline is the escape \n, so the line count reads the escape; a
+// payload of N breaks is N+1 lines.
 func (a *Agent) reportToolCallProgress(progress map[string]*toolCallProgress, call provider.ToolCall) {
 	key := call.ID
 	if key == "" {
@@ -373,14 +534,15 @@ func (a *Agent) reportToolCallProgress(progress map[string]*toolCallProgress, ca
 	}
 
 	raw := string(call.Args)
-	seen.bytes += len(raw)
+	seen.args.WriteString(raw)
 	seen.lines += strings.Count(raw, `\n`)
 
 	a.emit(protocol.EventToolCallDelta, protocol.ToolCallDeltaData{
 		ID:    call.ID,
 		Name:  call.Name,
-		Bytes: seen.bytes,
+		Bytes: seen.args.Len(),
 		Lines: seen.lines + 1,
+		Args:  seen.args.String(),
 	})
 }
 
@@ -430,6 +592,11 @@ func (a *Agent) runTool(ctx context.Context, call provider.ToolCall) tools.Resul
 			result.Content += "\n\n" + report
 		}
 	}
+	// Compaction runs on the finished result, checks included: the model must
+	// see one text, not a compacted body with a report bolted on after it.
+	if a.cfg.Optimize != nil {
+		result.Content = a.cfg.Optimize.Compact(call.Name, call.Args, result.Content)
+	}
 
 	return result
 }
@@ -439,7 +606,13 @@ func (a *Agent) buildPlan() (prompt.Plan, error) {
 	if a.cfg.Tail != nil {
 		tail = a.cfg.Tail()
 	}
-	return a.cfg.Compiler.Compile(a.cfg.Tools.Specs(), a.session().Messages(), tail)
+	plan, err := a.cfg.Compiler.Compile(a.cfg.Tools.Specs(), a.session().Messages(), tail)
+	if err != nil {
+		return prompt.Plan{}, err
+	}
+	plan.Prefix = a.cfg.Prefix
+
+	return plan, nil
 }
 
 func (a *Agent) analyze(plan prompt.Plan) (json.RawMessage, string) {
@@ -447,6 +620,16 @@ func (a *Agent) analyze(plan prompt.Plan) (json.RawMessage, string) {
 		return nil, "ok"
 	}
 	return a.cfg.Analyze(plan)
+}
+
+// budget returns the model-call budget of a run: the one the context carries
+// wins, so a child run shares the counter its parent built.
+func (a *Agent) budget(ctx context.Context) *Budget {
+	if budget := BudgetFrom(ctx); budget != nil {
+		return budget
+	}
+
+	return a.cfg.Budget
 }
 
 func (a *Agent) appendMessage(msg provider.Message) error {
@@ -495,6 +678,21 @@ func (a *Agent) emit(typ string, data any) {
 		return
 	}
 	a.events <- *event
+}
+
+// emitCtx emits from a goroutine that can be cancelled: a writer that blocks on
+// a full event channel would otherwise keep the goroutine alive past the turn
+// that started it.
+func (a *Agent) emitCtx(ctx context.Context, typ string, data any) {
+	event, err := protocol.NewEvent(typ, data)
+	if err != nil {
+		return
+	}
+
+	select {
+	case <-ctx.Done():
+	case a.events <- *event:
+	}
 }
 
 func stopReason(calls []provider.ToolCall) string {

@@ -70,6 +70,22 @@ type Plan struct {
 	CacheableTokens int                 `json:"cacheable_tokens"`
 	PromptTokens    int                 `json:"prompt_tokens"`
 	WindowUsed      float64             `json:"window_used"`
+	// Prefix carries the shared-prefix pinning state. The runner that knows it
+	// fills it; the provider never does, so the analytics stay free of HTTP.
+	Prefix PrefixPin `json:"prefix"`
+}
+
+// PrefixPin is the shared-prefix pinning state of a request: which run asked
+// for the boundary to be held, and whether the engine confirmed it.
+type PrefixPin struct {
+	// Research marks a research child run: the only request whose cost depends
+	// on a pinned boundary.
+	Research bool `json:"research,omitempty"`
+	// Confirmed marks an engine that advertised shared-prefix support and
+	// accepted the boundary. Without it the prefix is re-read in full.
+	Confirmed bool `json:"confirmed,omitempty"`
+	// Reason says why the boundary is not held, in words.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Options configures a Compiler.
@@ -83,10 +99,19 @@ type Options struct {
 	LenientVars  bool
 	ContextFiles []string
 	Model        provider.Model
+	// ToolingNote is optional built-in guidance glued to the tool protocol,
+	// used when a harness feature changes what a tool returns. It is fixed
+	// for the session, so it cannot move the cached prefix.
+	ToolingNote string
 	// Now supplies the clock stamped into the environment layer. It is read
 	// once per compiler, so a session carries one timestamp and the cached
 	// prefix stays stable. Nil means time.Now.
 	Now func() time.Time
+	// Stamp freezes the session clock outright, so a child compiler built for a
+	// research run shares the parent's environment layer byte for byte. A new
+	// time.Now there would move the layer and void the provider cache. When set
+	// it wins over Now.
+	Stamp time.Time
 }
 
 // Compiler turns prompt files, tools and history into a Plan.
@@ -116,6 +141,9 @@ type Compiler struct {
 	// systemRead says the files have been read, so a failed read is replayed
 	// from memory instead of opening them again.
 	systemRead bool
+	// stamp is the session clock the environment layer and the variables were
+	// built from, kept so a child compiler can be built on the same one.
+	stamp time.Time
 }
 
 // New returns a compiler for the given layout.
@@ -133,7 +161,11 @@ func New(opts Options) *Compiler {
 	// One stamp for the session: the environment layer and the template
 	// variables must agree, and neither may move between requests.
 	compiler := &Compiler{opts: opts}
-	stamp := opts.Now()
+	stamp := opts.Stamp
+	if stamp.IsZero() {
+		stamp = opts.Now()
+	}
+	compiler.stamp = stamp
 	compiler.env = compiler.environment(stamp)
 	compiler.vars = sessionVars(opts.Root, stamp)
 
@@ -145,6 +177,19 @@ func (c *Compiler) SetModel(model provider.Model) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.opts.Model = model
+}
+
+// ChildOptions returns the options of this compiler with the session clock
+// frozen, so a child research compiler reads the same prompt files and stamps
+// the same environment layer byte for byte as the parent.
+func (c *Compiler) ChildOptions() Options {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	out := c.opts
+	out.Stamp = c.stamp
+
+	return out
 }
 
 // Compile builds the plan for one request and records the previous prefix
@@ -270,6 +315,12 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 	// The tool protocol is appended after every prompt a human authors, so the
 	// files fully own the system prompt and the contract of the tools that
 	// edit files stays the harness's own.
+	// Feature guidance rides with the tool protocol and never after it: the
+	// protocol stays the layer that closes the cached prefix.
+	if note := strings.TrimSpace(c.opts.ToolingNote); note != "" {
+		layers = append(layers, newPinnedLayer(SlotTooling, ScopeBuiltin, "builtin://tooling_note", note))
+	}
+
 	layers = append(layers, newLayer(SlotTooling, ScopeBuiltin, "builtin://tooling", Base))
 
 	parts := make([]string, 0, len(layers))

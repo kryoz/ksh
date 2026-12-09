@@ -137,6 +137,42 @@ func TestCompileLayerOrder(t *testing.T) {
 	}
 }
 
+// TestCompileToolingNote keeps the tool protocol as the layer that closes the
+// prefix: feature guidance rides with it, never after it.
+func TestCompileToolingNote(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   project,
+		ContextFiles: []string{},
+		ToolingNote:  "read compaction is on and lossy.",
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	if !strings.HasSuffix(plan.System, prompt.Base) {
+		t.Fatalf("System = %q, want it to end with the tool protocol", plan.System)
+	}
+	noteAt := strings.Index(plan.System, "read compaction is on and lossy.")
+	if noteAt < 0 {
+		t.Fatalf("System = %q, want the feature note", plan.System)
+	}
+	if noteAt > len(plan.System)-len(prompt.Base) {
+		t.Fatal("the feature note must sit before the tool protocol, not after it")
+	}
+
+	var layers []string
+	for _, layer := range plan.Layers {
+		layers = append(layers, layer.Path)
+	}
+	if !strings.Contains(strings.Join(layers, ","), "builtin://tooling_note") {
+		t.Fatalf("layers = %v, want a tooling_note layer", layers)
+	}
+}
+
 func TestCompileContextFiles(t *testing.T) {
 	t.Parallel()
 
@@ -465,6 +501,11 @@ func TestEnvironmentLayer(t *testing.T) {
 	if !strings.Contains(env.Text, "Project root: "+root) {
 		t.Fatalf("environment = %q, want the absolute project root", env.Text)
 	}
+	// The root is stated as the shell's starting directory: a model that learns
+	// only the path prefixes every command with a cd to it.
+	if !strings.Contains(env.Text, "bash starts in it") {
+		t.Fatalf("environment = %q, want the root named as the bash starting directory", env.Text)
+	}
 	stamp := fixedClock().In(time.Local).Format("2006-01-02 15:04:05 MST -0700")
 	if !strings.Contains(env.Text, stamp) {
 		t.Fatalf("environment = %q, want the local clock %q", env.Text, stamp)
@@ -660,4 +701,50 @@ func headLayer(t *testing.T, plan prompt.Plan) prompt.Layer {
 	t.Fatal("the plan has no head layer")
 
 	return prompt.Layer{}
+}
+
+// TestChildCompilerSharesThePrefix pins the invariant the research mode is built
+// on: a child compiler with the parent's frozen stamp yields the same system
+// prompt byte for byte, while a compiler built with a fresh clock does not.
+func TestChildCompilerSharesThePrefix(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePromptFile(t, dir, "SYSTEM.md", "guidelines for {{ cwd }}")
+
+	stamp := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	parent := prompt.New(prompt.Options{
+		ProjectDir:   dir,
+		ContextFiles: []string{},
+		Now:          func() time.Time { return stamp },
+	})
+	parentPlan, err := parent.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	child := prompt.New(parent.ChildOptions())
+	childPlan, err := child.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if childPlan.System != parentPlan.System {
+		t.Fatalf("child system prompt differs from the parent's")
+	}
+	if childPlan.PrefixHash != parentPlan.PrefixHash {
+		t.Fatalf("child prefix hash = %s, want the parent's %s", childPlan.PrefixHash, parentPlan.PrefixHash)
+	}
+
+	later := prompt.New(prompt.Options{
+		ProjectDir:   dir,
+		ContextFiles: []string{},
+		Now:          func() time.Time { return stamp.Add(2 * time.Hour) },
+	})
+	laterPlan, err := later.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if laterPlan.System == parentPlan.System {
+		t.Fatal("a fresh clock left the environment layer unchanged, so the test proves nothing")
+	}
 }
