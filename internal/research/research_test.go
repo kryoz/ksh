@@ -1,0 +1,397 @@
+package research_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kryoz/ksh/internal/anchor"
+	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/prompt"
+	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/research"
+	"github.com/kryoz/ksh/internal/session"
+	"github.com/kryoz/ksh/internal/tools"
+)
+
+// TestRunBuildsAChildRequestOnTheParentPrefix is the acceptance test of the
+// mode: the child system prompt is the parent's byte for byte, the researcher
+// role rides in the first user message, the tool schema is the parent's, the
+// history is empty, and the pinned boundary is the system message.
+func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	turns := []([]provider.Event){
+		provider.TextTurn("FINDINGS\na.txt:1", provider.Usage{PromptTokens: 40, CompletionTokens: 5}),
+	}
+	parent, fake := newParent(t, root, turns)
+	runner := research.New(parent, testConfig(), testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "how is a.txt built?", "internal/tools", "short lines")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	calls := fake.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("provider calls = %d, want the child run only", len(calls))
+	}
+	child := calls[0]
+
+	if want := parentSystem(t, parent); child.System != want {
+		t.Fatalf("child system prompt differs from the parent's:\n%q\n%q", child.System, want)
+	}
+	if !strings.HasPrefix(child.Messages[0].Content, prompt.ResearchHead) {
+		t.Fatal("the researcher role is not the first thing the child is told")
+	}
+	if !strings.Contains(child.Messages[0].Content, "how is a.txt built?") {
+		t.Fatalf("goal missing from the first message: %q", child.Messages[0].Content)
+	}
+	if !strings.Contains(child.Messages[0].Content, "internal/tools") ||
+		!strings.Contains(child.Messages[0].Content, "short lines") {
+		t.Fatalf("scope and report form missing: %q", child.Messages[0].Content)
+	}
+	if len(child.Messages) != 1 {
+		t.Fatalf("child history = %d messages, want the goal alone", len(child.Messages))
+	}
+	if !equalSpecs(child.Tools, parent.Tools().Specs()) {
+		t.Fatalf("child tool schema differs from the parent's")
+	}
+	if child.PrefixMessages != 1 {
+		t.Fatalf("PrefixMessages = %d, want the system message pinned", child.PrefixMessages)
+	}
+
+	if result.Mode != research.ModeFresh {
+		t.Fatalf("Mode = %q, want %q", result.Mode, research.ModeFresh)
+	}
+	if result.Report == "" || !strings.Contains(result.Report, "a.txt:1") {
+		t.Fatalf("Report = %q", result.Report)
+	}
+	if result.Requests != 1 {
+		t.Fatalf("Requests = %d, want 1", result.Requests)
+	}
+	if result.PromptTokens != 40 || result.CompletionTokens != 5 {
+		t.Fatalf("tokens = %d/%d", result.PromptTokens, result.CompletionTokens)
+	}
+	if result.PrefixPinned {
+		t.Fatal("PrefixPinned = true, want the fake provider to report no pin")
+	}
+	if !strings.Contains(result.PrefixReason, "fake") {
+		t.Fatalf("PrefixReason = %q, want the reason in words", result.PrefixReason)
+	}
+}
+
+// TestRunKeepsTheParentSessionClean pins the boundary of the result: the
+// transcript of the child lives in its own file, and the parent history is
+// untouched.
+func TestRunKeepsTheParentSessionClean(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	turns := []([]provider.Event){
+		provider.TextTurn("report", provider.Usage{}),
+	}
+	parent, _ := newParent(t, root, turns)
+	runner := research.New(parent, testConfig(), testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "goal", "", "")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if len(parent.Messages()) != 0 {
+		t.Fatalf("parent messages = %+v, want the transcript kept out of it", parent.Messages())
+	}
+	if _, err := os.Stat(result.SessionPath); err != nil {
+		t.Fatalf("child transcript %s: %v", result.SessionPath, err)
+	}
+	if filepath.Base(filepath.Dir(result.SessionPath)) != "research" {
+		t.Fatalf("transcript dir = %s, want a research directory", result.SessionPath)
+	}
+}
+
+// TestWriteRefusesToExecute pins the limit of the mode: the tool stays in the
+// schema, and the refusal is the tool result.
+func TestWriteRefusesToExecute(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	call := provider.ToolCall{
+		ID:   "c1",
+		Name: "write",
+		Args: json.RawMessage(`{"path":"a.txt","content":"overwritten\n"}`),
+	}
+	turns := []([]provider.Event){
+		provider.ToolTurn("writing", call, provider.Usage{}),
+		provider.TextTurn("done", provider.Usage{}),
+	}
+	parent, _ := newParent(t, root, turns)
+	runner := research.New(parent, testConfig(), testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "goal", "", "")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	body, readErr := os.ReadFile(filepath.Join(root, "a.txt"))
+	if readErr != nil {
+		t.Fatalf("reading a.txt: %v", readErr)
+	}
+	if string(body) != "one\n" {
+		t.Fatalf("a.txt = %q, want the file untouched", body)
+	}
+	if !strings.Contains(result.Report, "done") {
+		t.Fatalf("Report = %q, want the run to finish after the refusal", result.Report)
+	}
+}
+
+// TestBudgetStopsTheRun pins the budget: the run stops on its limit and hands
+// back what it collected, marked as partial.
+func TestBudgetStopsTheRun(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	call := provider.ToolCall{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}
+	turns := []([]provider.Event){
+		provider.ToolTurn("reading", call, provider.Usage{PromptTokens: 10}),
+		provider.ToolTurn("reading again", call, provider.Usage{PromptTokens: 10}),
+		provider.ToolTurn("and again", call, provider.Usage{PromptTokens: 10}),
+	}
+	parent, fake := newParent(t, root, turns)
+
+	cfg := testConfig()
+	cfg.BudgetRequests = 1
+	runner := research.New(parent, cfg, testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "goal", "", "")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if !result.BudgetExhausted {
+		t.Fatal("BudgetExhausted = false, want the run to report a spent budget")
+	}
+	if result.Requests != 1 {
+		t.Fatalf("Requests = %d, want 1", result.Requests)
+	}
+	if len(fake.Calls()) != 1 {
+		t.Fatalf("provider calls = %d, want the run to stop at its budget", len(fake.Calls()))
+	}
+}
+
+// TestRunCancelsWithTheParent pins ctx: a parent that goes away kills the child.
+func TestRunCancelsWithTheParent(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	call := provider.ToolCall{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}
+	turns := []([]provider.Event){
+		provider.ToolTurn("reading", call, provider.Usage{}),
+		provider.ToolTurn("reading again", call, provider.Usage{}),
+	}
+	parent, fake := newParent(t, root, turns)
+
+	runner := research.New(parent, testConfig(), testOptions(root, parent), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+
+	result, err := runner.Run(ctx, "goal", "", "")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.Report == "" {
+		t.Fatal("Report is empty, want the partial text of the cancelled run")
+	}
+	if calls := len(fake.Calls()); calls > 2 {
+		t.Fatalf("provider calls = %d, want the cancelled run to stop", calls)
+	}
+}
+
+// TestCloneModeIsNotOffered pins the declared boundary of the mode.
+func TestCloneModeIsNotOffered(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	parent, _ := newParent(t, root, nil)
+
+	cfg := testConfig()
+	cfg.Mode = research.ModeClone
+	runner := research.New(parent, cfg, testOptions(root, parent), nil)
+
+	if _, err := runner.Run(context.Background(), "goal", "", ""); err == nil {
+		t.Fatal("Run() accepted the clone mode, want an explicit refusal")
+	}
+}
+
+// TestResearchRoleFileIsReplacedByAuthoredText pins the slot pattern: a
+// RESEARCH.md replaces the built-in role whole.
+func TestResearchRoleFileIsReplacedByAuthoredText(t *testing.T) {
+	t.Parallel()
+
+	global := t.TempDir()
+	writeFile(t, global, "RESEARCH.md", "authored role")
+
+	role, err := prompt.ResearchRole(global, "")
+	if err != nil {
+		t.Fatalf("ResearchRole() error = %v", err)
+	}
+	if role != "authored role" {
+		t.Fatalf("role = %q, want the authored text", role)
+	}
+
+	fallback, err := prompt.ResearchRole(t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("ResearchRole() error = %v", err)
+	}
+	if fallback != prompt.ResearchHead {
+		t.Fatal("role = the authored text, want the built-in role without a file")
+	}
+}
+
+// TestRunCutsTheReport pins the report budget.
+func TestRunCutsTheReport(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	long := strings.Repeat("line of report text\n", 40)
+	turns := []([]provider.Event){
+		provider.TextTurn(long, provider.Usage{}),
+	}
+	parent, _ := newParent(t, root, turns)
+
+	cfg := testConfig()
+	cfg.ReportMaxChars = 500
+	runner := research.New(parent, cfg, testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "goal", "", "")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !strings.Contains(result.Report, "[report cut to the configured limit]") {
+		t.Fatalf("Report = %q, want the cut notice", result.Report)
+	}
+	// 500 is the clamp floor of the budget, so the cut lands there plus the notice.
+	if len([]rune(result.Report)) > 560 {
+		t.Fatalf("Report is %d runes, want it near the budget", len([]rune(result.Report)))
+	}
+}
+
+func testConfig() research.Config {
+	cfg := research.DefaultConfig()
+	cfg.Enabled = true
+
+	return cfg
+}
+
+func testOptions(root string, parent *core.Agent) research.Options {
+	return research.Options{
+		Root:        root,
+		SessionsDir: filepath.Dir(parent.Session().Path()),
+		Anchors:     anchor.NewRegistry(),
+	}
+}
+
+// newParent builds a parent agent with the tools a research child inherits, and
+// the fake provider the child run replays its turns from.
+func newParent(t *testing.T, root string, turns []([]provider.Event)) (*core.Agent, *provider.Fake) {
+	t.Helper()
+
+	writeFile(t, root, "SYSTEM.md", "project system prompt")
+
+	sess, err := session.Open(filepath.Join(t.TempDir(), "sessions", "parent.jsonl"))
+	if err != nil {
+		t.Fatalf("session.Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+
+	model := provider.Model{ID: "test-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256}
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   root,
+		ContextFiles: []string{},
+		Model:        model,
+	})
+	anchors := anchor.NewRegistry()
+	registry := tools.NewRegistry(
+		tools.NewRead(root, anchors),
+		tools.NewGrep(root, "", anchors),
+		tools.NewFind(root, ""),
+		tools.NewWrite(root, anchors),
+		tools.NewBash(root, "", 0),
+		tools.NewResearch(stubSource{}),
+	)
+	fake := provider.NewFake(turns...)
+
+	return core.New(core.Config{
+		Model:    model,
+		Provider: fake,
+		Session:  sess,
+		Tools:    registry,
+		Compiler: compiler,
+	}), fake
+}
+
+// parentSystem compiles the system prompt the parent sends, which is what the
+// child must match byte for byte.
+func parentSystem(t *testing.T, parent *core.Agent) string {
+	t.Helper()
+
+	plan, err := parent.Compiler().Compile(parent.Tools().Specs(), nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	return plan.System
+}
+
+func equalSpecs(a, b []provider.ToolSpec) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].Description != b[i].Description ||
+			string(a[i].Parameters) != string(b[i].Parameters) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// stubSource stands in for the research tool of the parent, which the child must
+// see in its schema and refuse to run.
+type stubSource struct{}
+
+func (stubSource) Run(ctx context.Context, goal, scope, report string) (tools.ResearchReport, error) {
+	return tools.ResearchReport{}, nil
+}
+
+func writeFile(t *testing.T, dir, name, text string) {
+	t.Helper()
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}

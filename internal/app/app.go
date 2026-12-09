@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +22,8 @@ import (
 	"github.com/kryoz/ksh/internal/lsp"
 	"github.com/kryoz/ksh/internal/prompt"
 	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/research"
+	"github.com/kryoz/ksh/internal/rtk"
 	"github.com/kryoz/ksh/internal/session"
 	"github.com/kryoz/ksh/internal/tools"
 	"github.com/kryoz/ksh/internal/web"
@@ -54,6 +57,11 @@ type App struct {
 
 	// servers holds the language servers of this project, if any are running.
 	servers *lsp.Manager
+	// optimizer is the rtk feature: command rewriting and output compaction.
+	optimizer *rtk.Optimizer
+	// runner is the research mode: the child agent builder the /research command
+	// and the research tool share.
+	runner *research.Runner
 }
 
 // Session returns the session the agent is writing to. It is a method, not a
@@ -88,12 +96,25 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
+	// The optimizer is built before the prompt: its guidance rides in the
+	// tooling layer, so the prompt has to know what the feature will do.
+	rtkConfig, err := config.LoadRTK(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	optimizer := rtk.New(rtkConfig)
+	optimizer.SetConfigPaths(existingConfigPaths(globalDir, projectDir)...)
+
 	compiler := prompt.New(prompt.Options{
 		GlobalDir:   globalDir,
 		ProjectDir:  projectDir,
 		Root:        absRoot,
 		LenientVars: opts.LenientVars,
 		Model:       model,
+		ToolingNote: optimizer.Note(),
 	})
 
 	sess, err := openSession(globalDir, absRoot, opts)
@@ -130,7 +151,7 @@ func New(opts Options) (*App, error) {
 		tools.NewInsert(absRoot, anchors),
 		tools.NewUndo(absRoot, anchors),
 		tools.NewWrite(absRoot, anchors),
-		tools.NewBash(absRoot, "", 0),
+		tools.NewBash(absRoot, "", 0).WithRewriter(optimizer.Rewriter()),
 	)
 	if servers.Enabled() {
 		registry.Add(tools.NewDiagnostics(absRoot, checks))
@@ -157,15 +178,44 @@ func New(opts Options) (*App, error) {
 		Compiler: compiler,
 		Analyze:  analyzer,
 		Notify:   checks,
+		Optimize: optimizer,
+		Speed:    provider.ProbeSpeed,
 	})
+
+	// The research tool rides on the agent it investigates with, so it is built
+	// after the wiring and added to the registry the agent already holds.
+	researchConfig, err := config.LoadResearch(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		_ = sess.Close()
+
+		return nil, err
+	}
+	runner := research.New(agent, researchConfig, research.Options{
+		Root:        absRoot,
+		GlobalDir:   globalDir,
+		ProjectDir:  projectDir,
+		SessionsDir: sessionsDir(globalDir),
+		Anchors:     anchor.NewRegistry(),
+		Diagnostics: checks,
+		Web:         webSource(pages),
+		Analyze:     analyzer,
+	}, nil)
+	if researchConfig.Enabled {
+		registry.Add(tools.NewResearch(researchSource{runner: runner}))
+	}
 
 	return &App{
 		Agent:     agent,
 		Catalog:   catalog,
 		Model:     model,
+		runner:    runner,
 		root:      absRoot,
 		globalDir: globalDir,
 		servers:   servers,
+		optimizer: optimizer,
 	}, nil
 }
 
@@ -182,6 +232,39 @@ func (a *App) Close() error {
 	}
 
 	return serverErr
+}
+
+// RTK answers the /rtk command. The report is pre-rendered text: the feature
+// explains switches and savings in words, and every client shows the same
+// lines without knowing the shape of a config struct.
+func (a *App) RTK(ctx context.Context, action string) (json.RawMessage, error) {
+	var text string
+
+	switch action {
+	case "", "show":
+		text = a.optimizer.Status(ctx)
+	case "path":
+		text = strings.Join(a.optimizer.ConfigPaths(), "\n")
+	case "verify":
+		text = a.optimizer.Verify(ctx)
+	case "stats":
+		text = a.optimizer.Stats()
+	case "clear-stats":
+		text = a.optimizer.ClearStats()
+	case "reset":
+		text = a.optimizer.Reset()
+	case "help":
+		text = rtk.Usage()
+	default:
+		return nil, fmt.Errorf("unknown rtk action %q", action)
+	}
+
+	raw, err := json.Marshal(map[string]string{"action": action, "text": text})
+	if err != nil {
+		return nil, fmt.Errorf("encoding rtk report: %w", err)
+	}
+
+	return raw, nil
 }
 
 // newWeb builds the web layer for the project: the search backend and the page
@@ -407,4 +490,20 @@ func newSessionPath(dir, prefix string) string {
 	stamp := time.Now().UTC().Format("20060102-150405.000")
 
 	return filepath.Join(dir, prefix+"-"+stamp+sessionExt)
+}
+
+// existingConfigPaths names the config files that are on disk, so /rtk path
+// lists the files a project really has.
+func existingConfigPaths(globalDir, projectDir string) []string {
+	var out []string
+	for _, path := range []string{
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	} {
+		if _, err := os.Stat(path); err == nil {
+			out = append(out, path)
+		}
+	}
+
+	return out
 }

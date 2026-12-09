@@ -55,6 +55,50 @@ func TestAppRunsWithFakeModel(t *testing.T) {
 	}
 }
 
+// TestAppRTKReportsOptimizer covers the wiring of the feature into the app:
+// the /rtk report is text the server renders, and an unknown action fails.
+func TestAppRTKReportsOptimizer(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	tests := []struct {
+		action string
+		want   string
+	}{
+		{action: "show", want: "read compaction=off"},
+		{action: "stats", want: "no data yet"},
+		{action: "help", want: "usage: /rtk"},
+	}
+
+	for _, test := range tests {
+		report, err := application.RTK(context.Background(), test.action)
+		if err != nil {
+			t.Fatalf("RTK(%q) error = %v", test.action, err)
+		}
+		var payload struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(report, &payload); err != nil {
+			t.Fatalf("RTK(%q) report is not the expected shape: %v", test.action, err)
+		}
+		if !strings.Contains(payload.Text, test.want) {
+			t.Fatalf("RTK(%q) = %q, want it to contain %q", test.action, payload.Text, test.want)
+		}
+	}
+
+	if _, err := application.RTK(context.Background(), "teleport"); err == nil {
+		t.Fatal("RTK accepted an unknown action")
+	}
+}
+
 func TestAppAnalyticsBlocksBadTemplate(t *testing.T) {
 	// t.Setenv forbids t.Parallel: the test isolates the global config.
 	root := t.TempDir()
@@ -277,5 +321,77 @@ func TestAppPromptCarriesRootContextAndEnvironment(t *testing.T) {
 	}
 	if !environment {
 		t.Fatalf("sections = %s, want the built-in environment layer", raw)
+	}
+}
+
+// TestAppResearchWiring covers the mode switched on: the tool joins the
+// registry, and the /research command answers with a rendered report.
+func TestAppResearchWiring(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	enableResearch(t, root)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	if got := application.Agent.Tools().Names(); len(got) != 12 {
+		t.Fatalf("Tools().Names() = %v, want the research tool added", got)
+	}
+
+	report, err := application.Research(context.Background(), "what is here?", "", "")
+	if err != nil {
+		t.Fatalf("Research() error = %v", err)
+	}
+	var payload struct {
+		Mode string `json:"mode"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(report, &payload); err != nil {
+		t.Fatalf("Research() report is not the expected shape: %v", err)
+	}
+	if payload.Mode != "fresh" {
+		t.Fatalf("mode = %q, want fresh", payload.Mode)
+	}
+	if !strings.Contains(payload.Text, "research mode: fresh") {
+		t.Fatalf("report = %q, want the mode declared in words", payload.Text)
+	}
+}
+
+// TestAppResearchRefusedWhenOff pins the default: a plain run has no research
+// tool and says so on the command.
+func TestAppResearchRefusedWhenOff(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	for _, name := range application.Agent.Tools().Names() {
+		if name == "research" {
+			t.Fatal("the research tool is registered while the mode is off")
+		}
+	}
+	if _, err := application.Research(context.Background(), "goal", "", ""); err == nil {
+		t.Fatal("Research() accepted a run while the mode is off")
+	}
+}
+
+// enableResearch writes the project config section that switches the mode on.
+func enableResearch(t *testing.T, root string) {
+	t.Helper()
+
+	body := `{"research":{"enabled":true,"budgetRequests":2}}`
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
+		t.Fatalf("writing the research config: %v", err)
 	}
 }
