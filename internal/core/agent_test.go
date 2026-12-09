@@ -400,6 +400,187 @@ func TestAgentAbort(t *testing.T) {
 	}
 }
 
+// scriptedProvider streams one turn exactly as given, done event included,
+// so a test can cut the answer the way an endpoint does.
+type scriptedProvider struct {
+	turn  []provider.Event
+	calls int
+}
+
+func (p *scriptedProvider) ID() string { return "scripted" }
+
+func (p *scriptedProvider) Stream(ctx context.Context, _ provider.Request) (<-chan provider.Event, error) {
+	p.calls++
+	out := make(chan provider.Event, len(p.turn)+1)
+	for _, ev := range p.turn {
+		out <- ev
+	}
+	close(out)
+	return out, nil
+}
+
+// gatingProvider holds its first stream open until released, so a test can
+// queue a steer while the model is writing its final answer.
+type gatingProvider struct {
+	started chan struct{}
+	release chan struct{}
+	calls   int
+}
+
+func (p *gatingProvider) ID() string { return "gating" }
+
+func (p *gatingProvider) Stream(ctx context.Context, _ provider.Request) (<-chan provider.Event, error) {
+	p.calls++
+	out := make(chan provider.Event, 3)
+	go func() {
+		defer close(out)
+		if p.calls == 1 {
+			close(p.started)
+			<-p.release
+		}
+		out <- provider.Event{Type: provider.EventDelta, Text: "answer"}
+		out <- provider.Event{Type: provider.EventDone, FinishReason: "stop"}
+	}()
+	return out, nil
+}
+
+// cancelTool cancels the run from inside a tool, the way a user's abort
+// lands in the middle of a tool turn.
+type cancelTool struct{ cancel context.CancelFunc }
+
+func (t cancelTool) Name() string { return "cancel_run" }
+
+func (t cancelTool) Description() string { return "cancel the running turn" }
+
+func (t cancelTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{}}`)
+}
+
+func (t cancelTool) Execute(context.Context, json.RawMessage, func(string)) (tools.Result, error) {
+	t.cancel()
+	return tools.Result{Content: "cancelled"}, nil
+}
+
+func TestAgentUnrunToolCallsGetResults(t *testing.T) {
+	t.Parallel()
+
+	read := provider.ToolCall{ID: "call_read", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}
+	cancelCall := provider.ToolCall{ID: "call_cancel", Name: "cancel_run", Args: json.RawMessage(`{}`)}
+	cases := []struct {
+		name     string
+		turn     []provider.Event
+		abort    bool
+		wantStop string
+		want     []string
+	}{
+		{
+			name:     "max_tokens cut the arguments",
+			turn:     []provider.Event{{Type: provider.EventToolCall, ToolCall: read}, {Type: provider.EventDone, FinishReason: "length"}},
+			wantStop: "length",
+			want:     []string{"[error: this call did not run: the answer hit max_tokens"},
+		},
+		{
+			name:     "stream broke",
+			turn:     []provider.Event{{Type: provider.EventToolCall, ToolCall: read}, {Type: provider.EventDone, Error: "the stream broke before the endpoint finished: unexpected EOF"}},
+			wantStop: "error",
+			want:     []string{"[error: this call did not run. the stream broke"},
+		},
+		{
+			name:     "abort during the tool turn",
+			turn:     []provider.Event{{Type: provider.EventToolCall, ToolCall: cancelCall}, {Type: provider.EventToolCall, ToolCall: read}, {Type: provider.EventDone, FinishReason: "stop"}},
+			abort:    true,
+			wantStop: "tool_calls",
+			want:     []string{"cancelled", "[aborted: the run was cancelled before this call ran.]"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "SYSTEM.md", "project system prompt")
+			writeFile(t, dir, "a.txt", "file body\n")
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var extra []tools.Tool
+			if tc.abort {
+				extra = append(extra, cancelTool{cancel: cancel})
+			}
+			backend := &scriptedProvider{turn: tc.turn}
+			agent, sess := wireAgent(t, dir, backend, nil, nil, extra...)
+			if err := agent.Prompt(ctx, "hi"); err != nil {
+				t.Fatalf("Prompt() error = %v", err)
+			}
+			events := collect(t, agent, protocol.EventAgentSettled)
+
+			if backend.calls != 1 {
+				t.Fatalf("model calls = %d, want 1: a cut turn must not ask for another", backend.calls)
+			}
+			messages := sess.Messages()
+			if len(messages) != 2+len(tc.want) {
+				t.Fatalf("session messages = %+v, want user, assistant and %d results", messages, len(tc.want))
+			}
+			for i, prefix := range tc.want {
+				if messages[2+i].Role != provider.RoleTool || !strings.HasPrefix(messages[2+i].Content, prefix) {
+					t.Fatalf("result[%d] = %+v, want prefix %q", i, messages[2+i], prefix)
+				}
+			}
+			if strings.Contains(strings.Join(messageTexts(messages), "\n"), "file body") {
+				t.Fatal("the read tool ran although its call was not meant to run")
+			}
+			if stop := turnStop(events); stop != tc.wantStop {
+				t.Fatalf("turn stop reason = %q, want %q", stop, tc.wantStop)
+			}
+		})
+	}
+}
+
+func TestAgentSteerDuringFinalAnswerStartsNextTurn(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "SYSTEM.md", "project system prompt")
+	backend := &gatingProvider{started: make(chan struct{}), release: make(chan struct{})}
+	agent, sess := wireAgent(t, dir, backend, nil, nil)
+
+	if err := agent.Prompt(context.Background(), "hi"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	<-backend.started
+	agent.Steer("and then some")
+	close(backend.release)
+	collect(t, agent, protocol.EventAgentSettled)
+
+	if backend.calls != 2 {
+		t.Fatalf("model calls = %d, want 2: the steer starts the next turn", backend.calls)
+	}
+	texts := messageTexts(sess.Messages())
+	want := []string{"hi", "answer", "and then some", "answer"}
+	if strings.Join(texts, "|") != strings.Join(want, "|") {
+		t.Fatalf("session texts = %q, want %q", texts, want)
+	}
+}
+
+func messageTexts(messages []provider.Message) []string {
+	texts := make([]string, 0, len(messages))
+	for _, msg := range messages {
+		texts = append(texts, msg.Content)
+	}
+	return texts
+}
+
+func turnStop(events []protocol.Event) string {
+	for _, ev := range events {
+		if ev.Type != protocol.EventTurnEnd {
+			continue
+		}
+		var data protocol.TurnEndData
+		if err := json.Unmarshal(ev.Data, &data); err != nil {
+			return ""
+		}
+		return data.StopReason
+	}
+	return ""
+}
 func newAgent(t *testing.T, turns []([]provider.Event), analyze core.Analyzer) (*core.Agent, *session.Session, *provider.Fake) {
 	t.Helper()
 
@@ -422,6 +603,16 @@ func newAgentWithFile(t *testing.T, dir string, turns []([]provider.Event), anal
 // one, every other test leaves it nil.
 func newAgentWith(t *testing.T, dir string, turns []([]provider.Event), analyze core.Analyzer, optimize core.Optimizer) (*core.Agent, *session.Session, *provider.Fake) {
 	t.Helper()
+
+	fake := provider.NewFake(turns...)
+	agent, sess := wireAgent(t, dir, fake, analyze, optimize)
+	return agent, sess, fake
+}
+
+// wireAgent is the full wiring over a given backend and extra tools: a test
+// that scripts the done event or cancels from inside a tool passes its own.
+func wireAgent(t *testing.T, dir string, backend provider.Provider, analyze core.Analyzer, optimize core.Optimizer, extra ...tools.Tool) (*core.Agent, *session.Session) {
+	t.Helper()
 	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
@@ -440,18 +631,20 @@ func newAgentWith(t *testing.T, dir string, turns []([]provider.Event), analyze 
 		tools.NewReplace(dir, anchors),
 		tools.NewGrep(dir, "", anchors),
 	)
-	fake := provider.NewFake(turns...)
+	for _, tool := range extra {
+		registry.Add(tool)
+	}
 
 	agent := core.New(core.Config{
 		Model:    model,
-		Provider: fake,
+		Provider: backend,
 		Session:  sess,
 		Tools:    registry,
 		Compiler: compiler,
 		Analyze:  analyze,
 		Optimize: optimize,
 	})
-	return agent, sess, fake
+	return agent, sess
 }
 
 func writeFile(t *testing.T, dir, name, content string) {

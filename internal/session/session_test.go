@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -150,6 +151,172 @@ func TestSessionOpenRejectsCorruptFile(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "line 2") {
 		t.Fatalf("error = %v, want it to name line 2", err)
+	}
+}
+
+func TestSessionOpenRepairsTornTail(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	good := `{"id":"a","ts":"2026-01-01T00:00:00Z","type":"message","payload":{"role":"user","content":"kept"}}` + "\n"
+	cases := []struct {
+		name string
+		tail string
+		want []string
+	}{
+		{name: "torn fragment is cut", tail: `{"id":"b","type":"message","payload":{"role":"user","content":"tor`, want: []string{"kept"}},
+		{name: "complete line without terminator is kept", tail: `{"id":"b","parent":"a","ts":"2026-01-01T00:00:00Z","type":"message","payload":{"role":"user","content":"last"}}`, want: []string{"kept", "last"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(good+tc.tail), 0o600); err != nil {
+				t.Fatalf("WriteFile() error = %v", err)
+			}
+
+			sess, err := session.Open(path)
+			if err != nil {
+				t.Fatalf("Open() error = %v", err)
+			}
+			defer func() { _ = sess.Close() }()
+
+			messages := sess.Messages()
+			if len(messages) != len(tc.want) {
+				t.Fatalf("Messages() = %+v, want %v", messages, tc.want)
+			}
+			for i, text := range tc.want {
+				if messages[i].Content != text {
+					t.Fatalf("Messages()[%d] = %q, want %q", i, messages[i].Content, text)
+				}
+			}
+
+			if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "after"}); err != nil {
+				t.Fatalf("AppendMessage() error = %v", err)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("ReadFile() error = %v", err)
+			}
+			if lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(lines) != len(tc.want)+1 {
+				t.Fatalf("file has %d lines, want %d:\n%s", len(lines), len(tc.want)+1, raw)
+			}
+		})
+	}
+}
+
+func TestSessionMessagesCompleteToolCalls(t *testing.T) {
+	t.Parallel()
+
+	assistant := provider.Message{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{
+		{ID: "a", Name: "read"}, {ID: "b", Name: "grep"},
+	}}
+	cases := []struct {
+		name string
+		in   []provider.Message
+		want []string
+	}{
+		{name: "answered calls pass through", in: []provider.Message{
+			assistant,
+			{Role: provider.RoleTool, ToolCallID: "a", Name: "read", Content: "ok-a"},
+			{Role: provider.RoleTool, ToolCallID: "b", Name: "grep", Content: "ok-b"},
+		}, want: []string{"", "ok-a", "ok-b"}},
+		{name: "unanswered call gets a stand-in result", in: []provider.Message{
+			assistant,
+			{Role: provider.RoleTool, ToolCallID: "a", Name: "read", Content: "ok-a"},
+		}, want: []string{"", "ok-a", "[interrupted: no result was recorded for this call]"}},
+		{name: "orphan tool result is dropped", in: []provider.Message{
+			{Role: provider.RoleUser, Content: "hi"},
+			{Role: provider.RoleTool, ToolCallID: "zz", Name: "read", Content: "stray"},
+			{Role: provider.RoleAssistant, Content: "done"},
+		}, want: []string{"hi", "done"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := openTemp(t)
+			defer func() { _ = sess.Close() }()
+			for _, msg := range tc.in {
+				if _, err := sess.AppendMessage(msg); err != nil {
+					t.Fatalf("AppendMessage() error = %v", err)
+				}
+			}
+
+			got := sess.Messages()
+			if len(got) != len(tc.want) {
+				t.Fatalf("Messages() = %+v, want %d entries", got, len(tc.want))
+			}
+			for i, content := range tc.want {
+				if got[i].Content != content {
+					t.Fatalf("Messages()[%d] = %+v, want content %q", i, got[i], content)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionConcurrentAppendsStayOnOneBranch(t *testing.T) {
+	t.Parallel()
+
+	sess := openTemp(t)
+	defer func() { _ = sess.Close() }()
+
+	const writers, each = 4, 25
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				if w%2 == 0 {
+					_, _ = sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "m"})
+					continue
+				}
+				_ = sess.Messages()
+				_, _ = sess.Append(session.EntryModelChange, session.ModelChange{Model: "x"})
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	if got := len(sess.Branch()); got != writers*each {
+		t.Fatalf("Branch() = %d entries, want %d", got, writers*each)
+	}
+}
+
+func TestSessionTwoHandlesAppendWithoutOverwriting(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	first, err := session.Open(path)
+	if err != nil {
+		t.Fatalf("Open() first error = %v", err)
+	}
+	defer func() { _ = first.Close() }()
+	if _, err := first.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "one"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+
+	second, err := session.Open(path)
+	if err != nil {
+		t.Fatalf("Open() second error = %v", err)
+	}
+	if _, err := second.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "two"}); err != nil {
+		t.Fatalf("AppendMessage() second error = %v", err)
+	}
+	if _, err := first.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "three"}); err != nil {
+		t.Fatalf("AppendMessage() third error = %v", err)
+	}
+	_ = second.Close()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	for _, text := range []string{"one", "two", "three"} {
+		if !strings.Contains(string(raw), text) {
+			t.Fatalf("file lost %q:\n%s", text, raw)
+		}
+	}
+	if lines := strings.Count(string(raw), "\n"); lines != 3 {
+		t.Fatalf("file has %d lines, want 3:\n%s", lines, raw)
 	}
 }
 

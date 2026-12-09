@@ -117,6 +117,12 @@ func (r *Registry) Insert(path, anchor, direction, text string) (*Result, error)
 	if direction != "before" && direction != "after" {
 		return nil, protocolError("E_BAD_SHAPE", "direction must be \"before\" or \"after\", got %q.", direction)
 	}
+	// The same right to edit as replace: the anchor line must have been shown
+	// with the content it has now, or an anchor that moved after an external
+	// edit would insert next to the wrong line.
+	if err := r.checkServed(current, path, line, line, false); err != nil {
+		return nil, err
+	}
 
 	payload, err := parsePayload(text)
 	if err != nil {

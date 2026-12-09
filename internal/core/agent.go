@@ -26,6 +26,15 @@ const eventBuffer = 256
 // faster read buys nothing and costs one request per turn per second.
 const speedPollInterval = time.Second
 
+// abortedResult answers a tool call the user's abort kept from running.
+const abortedResult = "[aborted: the run was cancelled before this call ran.]"
+
+// finish reasons an endpoint gives when it stopped the answer itself.
+const (
+	finishLength        = "length"
+	finishContentFilter = "content_filter"
+)
+
 // Notifier is the post-edit hook: the agent calls it with the project-relative
 // path a tool just changed and appends what comes back to the tool result, so
 // the model sees the consequences of its edit in the same turn. An empty
@@ -372,7 +381,7 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 		}
 
 		a.emit(protocol.EventTurnStart, nil)
-		assistant, calls, usage, err := a.streamTurn(ctx, plan)
+		assistant, calls, usage, done, err := a.streamTurn(ctx, plan)
 		if err != nil {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: fmt.Sprintf("model call: %v", err)})
 			break
@@ -381,17 +390,36 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
 			break
 		}
-		if len(calls) > 0 {
+		stop := stopReason(calls)
+		reason, cut := cutTurn(done)
+		if cut {
+			// A stream that broke off or hit its token ceiling leaves tool
+			// calls half-written: none runs, each one gets its result, and
+			// the turn ends here rather than asking a cut answer for more.
+			a.answerUnrun(calls, reason)
+			stop = done.FinishReason
+			if stop == "" {
+				stop = "error"
+			}
+		} else if len(calls) > 0 {
 			a.executeTools(ctx, calls)
 		}
 
 		a.addUsage(usage)
 		a.calibrate(plan, usage)
-		a.emit(protocol.EventTurnEnd, protocol.TurnEndData{StopReason: stopReason(calls), Usage: usagePayload(usage)})
+		a.emit(protocol.EventTurnEnd, protocol.TurnEndData{StopReason: stop, Usage: usagePayload(usage)})
 		a.emit(protocol.EventCacheReport, protocol.CacheReportData{Usage: usagePayload(usage)})
 
-		if len(calls) == 0 {
+		if cut {
 			break
+		}
+		if len(calls) == 0 {
+			// A steer that landed while the model wrote its final answer is
+			// still the user's instruction: it starts the next turn instead
+			// of waiting for a prompt that may never come.
+			if !a.pendingSteers() {
+				break
+			}
 		}
 	}
 
@@ -412,7 +440,7 @@ func (a *Agent) finishRun() {
 // asked for its rates while the call runs, so a client shows the speed of the
 // request in flight, and once more when it ends: the engine writes the rates of
 // a request into its gauges as the request finishes.
-func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Message, []provider.ToolCall, provider.Usage, error) {
+func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Message, []provider.ToolCall, provider.Usage, provider.Event, error) {
 	stopPolling := a.pollSpeed(ctx, plan.Model)
 	defer stopPolling()
 
@@ -425,7 +453,7 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 		PrefixMessages: a.cfg.PrefixMessages,
 	})
 	if err != nil {
-		return provider.Message{}, nil, provider.Usage{}, err
+		return provider.Message{}, nil, provider.Usage{}, provider.Event{}, err
 	}
 	a.budget(ctx).add()
 
@@ -434,6 +462,7 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 		thinking strings.Builder
 		calls    []provider.ToolCall
 		usage    provider.Usage
+		done     provider.Event
 	)
 	// progress counts the arguments of each call the model is writing, keyed
 	// by call id, so a client can watch a long call grow.
@@ -459,18 +488,21 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 			calls = append(calls, ev.ToolCall)
 		case provider.EventUsage:
 			usage = ev.Usage
+		case provider.EventDone:
+			done = ev
 		}
 	}
 
 	assistant := provider.Message{
 		Role:      provider.RoleAssistant,
 		Content:   text.String(),
+		Thinking:  thinking.String(),
 		ToolCalls: calls,
 	}
 	a.emit(protocol.EventMessageEnd, nil)
 	a.reportSpeed(ctx, plan.Model)
 
-	return assistant, calls, usage, nil
+	return assistant, calls, usage, done, nil
 }
 
 // pollSpeed reads the endpoint rates on a ticker for as long as a turn runs,
@@ -576,8 +608,12 @@ func (a *Agent) reportToolCallProgress(progress map[string]*toolCallProgress, ca
 }
 
 func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall) {
-	for _, call := range calls {
+	for i, call := range calls {
 		if ctx.Err() != nil {
+			// Every call the model asked for gets a result, aborted ones too:
+			// an assistant message with unanswered calls makes the endpoint
+			// reject every later request of the session.
+			a.answerUnrun(calls[i:], abortedResult)
 			return
 		}
 		a.emit(protocol.EventToolStart, protocol.ToolStartData{ID: call.ID, Name: call.Name, Args: call.Args})
@@ -599,6 +635,24 @@ func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall) {
 			IsError: result.IsError,
 			Images:  imageRefs(result.Images),
 		})
+	}
+}
+
+// answerUnrun records a result for tool calls that were not run, so the
+// history stays one the endpoint accepts, and says why on the log.
+func (a *Agent) answerUnrun(calls []provider.ToolCall, reason string) {
+	for _, call := range calls {
+		if err := a.appendMessage(provider.Message{
+			Role:       provider.RoleTool,
+			ToolCallID: call.ID,
+			Name:       call.Name,
+			Content:    reason,
+		}); err != nil {
+			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
+		}
+	}
+	if len(calls) > 0 {
+		a.emit(protocol.EventLog, protocol.LogData{Level: "warn", Message: reason})
 	}
 }
 
@@ -691,6 +745,14 @@ func (a *Agent) drainSteers() {
 	}
 }
 
+// pendingSteers reports whether a steer is waiting for the next turn.
+func (a *Agent) pendingSteers() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return len(a.steers) > 0
+}
+
 // calibrate folds the measured prompt size of a finished request into the
 // compiler's token factor. The engine counted the tokens of this exact request,
 // so the pair (estimate, measurement) is the only calibration available offline.
@@ -770,6 +832,22 @@ func joinQueued(items []queued) queued {
 	}
 
 	return queued{Text: strings.Join(texts, "\n"), Images: images}
+}
+
+// cutTurn reports whether the model's stream ended before the answer was
+// complete, with the result every requested call gets in that case. Tool
+// calls from a cut stream carry half-written arguments, and running them
+// would hand a tool malformed input the model never sent.
+func cutTurn(done provider.Event) (string, bool) {
+	switch {
+	case done.Error != "":
+		return "[error: this call did not run. " + done.Error + " The partial answer above is all the model produced.]", true
+	case done.FinishReason == finishLength:
+		return "[error: this call did not run: the answer hit max_tokens before the arguments were complete. Write less text before the calls, or send one call at a time.]", true
+	case done.FinishReason == finishContentFilter:
+		return "[error: this call did not run: the endpoint stopped the answer with finish_reason " + finishContentFilter + ".]", true
+	}
+	return "", false
 }
 
 func stopReason(calls []provider.ToolCall) string {

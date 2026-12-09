@@ -235,10 +235,10 @@ func (r *Registry) Resolve(current *state, reference string) (int, error) {
 	if ok {
 		return line, nil
 	}
-
-	lines := current.alloc.Lines()
-	context := current.alloc.Rows(max(line-2, 1), min(line+2, len(lines)))
-	return 0, &StaleError{Anchors: []string{anchor}, Path: "", Context: context}
+	// No context rows here: the allocation that knew the anchor's line is
+	// gone, and rows from another spot of the file would read as its
+	// surroundings.
+	return 0, &StaleError{Anchors: []string{anchor}}
 }
 
 // StripRowPrefix tolerates the ways a model echoes a row back: a bare

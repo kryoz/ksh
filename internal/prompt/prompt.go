@@ -534,7 +534,7 @@ func EstimateTokens(text string) int {
 func EstimateHistoryTokens(messages []provider.Message) int {
 	total := 0
 	for _, msg := range messages {
-		total += EstimateTokens(msg.Content) + 4 + len(msg.Images)*provider.ImageTokenCost
+		total += EstimateTokens(msg.Content) + EstimateTokens(msg.Thinking) + 4 + len(msg.Images)*provider.ImageTokenCost
 		for _, call := range msg.ToolCalls {
 			total += EstimateTokens(call.Name+string(call.Args)) + 4
 		}

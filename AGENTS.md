@@ -59,10 +59,15 @@ cmd/ksh              CLI: tui | serve | print | analyze | models
    APPEND_SYSTEM, context files, tooling protocol, history, tail. The tooling
    protocol closes the prefix.
 3. Session history is append-only. Compaction appends a summary record and marks
-   the replaced range; it never rewrites records.
+   the replaced range; it never rewrites records. A turn cut short (abort, broken
+   stream, `finish_reason: length`) still records a result for every tool call the
+   model asked for; `Session.Messages()` repairs the model-visible copy of files
+   written before that rule (stand-in results, orphan results dropped). The file is
+   opened for append, and a torn last line is cut at open. `Session` is
+   mutex-guarded: the transport loop and the run goroutine both use it.
 4. Anchor edits are exact-address only: no fuzzy matching anywhere. A stale anchor
    is `E_STALE_ANCHOR`, an unshown range is `E_RANGE_STALE`. Served text is the
-   right to edit.
+   right to edit, and `insert` enforces it like `replace` does.
 5. stdout is reserved for the JSONL protocol. Diagnostics and logs go to stderr.
    Framing is LF only.
 6. Tool JSON schemas serialize canonically (sorted keys, stable order), otherwise

@@ -142,6 +142,7 @@ func (t *Bash) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 
 	cmd := exec.CommandContext(runCtx, t.shell, "-c", command)
 	cmd.Dir = t.root
+	ownProcessGroup(cmd)
 
 	// One pipe carries stdout and stderr as a single ordered stream, so a long
 	// run can report its progress while it writes and the whole output is still

@@ -121,6 +121,10 @@ func (o *OpenAI) consume(ctx context.Context, body io.Reader, out chan<- Event) 
 			break
 		}
 	}
+	// A body read that failed is a turn that did not finish: the error rides
+	// on the done event, so the caller can tell a complete answer from a cut
+	// one and refuse the tool calls the cut left half-written.
+	streamErr := scanner.Err()
 
 	for _, idx := range order {
 		call := calls[idx]
@@ -137,7 +141,11 @@ func (o *OpenAI) consume(ctx context.Context, body io.Reader, out chan<- Event) 
 			return
 		}
 	}
-	emit(ctx, out, Event{Type: EventDone, FinishReason: finish})
+	done := Event{Type: EventDone, FinishReason: finish}
+	if streamErr != nil {
+		done.Error = fmt.Sprintf("the stream broke before the endpoint finished: %v", streamErr)
+	}
+	emit(ctx, out, done)
 }
 
 // handleResult tells consume how to treat the line that was parsed.
@@ -326,7 +334,12 @@ func toWire(msg Message, model Model) (wireMessage, []Image) {
 			},
 		})
 	}
-
+	// Thinking-mode endpoints read the reasoning back with the tool calls it
+	// preceded; the finished turns of a conversation do not carry it, so it
+	// does not grow with every turn.
+	if len(msg.ToolCalls) > 0 && msg.Thinking != "" {
+		base.ReasoningContent = msg.Thinking
+	}
 	if len(msg.Images) == 0 {
 		return base, nil
 	}
@@ -409,6 +422,11 @@ func (s *sseScanner) Next() (string, bool) {
 	return "", false
 }
 
+// Err reports why the stream stopped early, nil when it ran to its end.
+func (s *sseScanner) Err() error {
+	return s.scanner.Err()
+}
+
 func sseData(line string) (string, bool) {
 	trimmed := strings.TrimSpace(line)
 	if !strings.HasPrefix(trimmed, "data:") {
@@ -435,12 +453,18 @@ func previewBody(body []byte) string {
 // wireMessage is one message on the chat-completions wire. Content is a plain
 // string for a text message and a content-part array for a multimodal one, so
 // it carries either shape.
+// wireMessage is one message on the chat-completions wire. Content is a plain
+// string for a text message and a content-part array for a multimodal one, so
+// it carries either shape.
 type wireMessage struct {
 	Role       string         `json:"role"`
 	Content    any            `json:"content"`
 	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
 	Name       string         `json:"name,omitempty"`
+	// ReasoningContent goes back only where an endpoint expects it: the
+	// assistant messages of the tool loop it is still inside.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 // wireContentPart is one block of a multimodal content array: a text block or

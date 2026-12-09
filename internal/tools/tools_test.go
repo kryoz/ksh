@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -429,6 +430,33 @@ func TestBashTimeoutAboveDefault(t *testing.T) {
 	}
 	if !strings.Contains(result.Content, "done\n") {
 		t.Fatalf("content = %q, want the whole output", result.Content)
+	}
+}
+
+// TestBashTimeoutKillsTheWholeGroup pins the process-group kill: a
+// background child the shell started must not outlive the timeout.
+func TestBashTimeoutKillsTheWholeGroup(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	bash := tools.NewBash(root, "/bin/sh", time.Second)
+	result, err := bash.Execute(context.Background(),
+		json.RawMessage(`{"command":"sleep 30 & echo $! > child.pid; sleep 30"}`), nil)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if !result.IsError || !strings.Contains(result.Content, "timed out") {
+		t.Fatalf("result = %+v, want a timeout", result)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(root, "child.pid"))
+	if err != nil {
+		t.Fatalf("the shell did not record its child: %v", err)
+	}
+	pid := strings.TrimSpace(string(raw))
+	state, _ := exec.Command("ps", "-o", "stat=", "-p", pid).Output()
+	if stat := strings.TrimSpace(string(state)); stat != "" && !strings.HasPrefix(stat, "Z") {
+		t.Fatalf("background child %s survived the timeout (state %q)", pid, stat)
 	}
 }
 

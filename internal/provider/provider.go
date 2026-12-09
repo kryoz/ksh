@@ -61,6 +61,10 @@ type Message struct {
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	Name       string     `json:"name,omitempty"`
+	// Thinking is the reasoning an endpoint streamed before the answer. It
+	// is kept so a thinking-mode endpoint gets it back for the tool loop
+	// of its own turn, which is where one asks for it.
+	Thinking string `json:"thinking,omitempty"`
 }
 
 // ToolSpec describes one callable tool. Parameters holds a canonical JSON

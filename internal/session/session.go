@@ -4,15 +4,16 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kryoz/ksh/internal/provider"
@@ -26,6 +27,16 @@ const (
 	EntrySessionInfo = "session_info"
 	EntryCustom      = "entry"
 )
+
+// maxLineBytes bounds one line of a session file. A message carries its
+// images base64-encoded, so the bound sits above the protocol record limit
+// that caps what a client can put into one message.
+const maxLineBytes = 64 << 20
+
+// interruptedResult stands in for a tool call whose result was never
+// recorded, which is what a run cut short after the model asked for tools
+// leaves behind.
+const interruptedResult = "[interrupted: no result was recorded for this call]"
 
 // Entry is one line of a session file.
 type Entry struct {
@@ -49,21 +60,28 @@ type ModelChange struct {
 	Model string `json:"model"`
 }
 
-// Session is an open session file with its in-memory tree index.
+// Session is an open session file with its in-memory tree index. Every
+// method takes mu: the agent loop appends on its own goroutine while the
+// transport loop switches models or reads the history on another, and two
+// appends racing on current would split the tree.
 type Session struct {
 	path    string
 	entries []*Entry
 	byID    map[string]*Entry
 	current *Entry
 	file    *os.File
+
+	mu sync.Mutex
 }
 
-// Open loads the session at path, creating the file when it is absent.
+// Open loads the session at path, creating the file when it is absent. The
+// file is opened for appending: a second process on the same file then adds
+// lines instead of writing over them at an offset it read a moment ago.
 func Open(path string) (*Session, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("creating session directory: %w", err)
 	}
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening session file: %w", err)
 	}
@@ -77,10 +95,6 @@ func Open(path string) (*Session, error) {
 	if err := sess.load(); err != nil {
 		_ = file.Close()
 		return nil, err
-	}
-	if _, err := file.Seek(0, io.SeekEnd); err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("seeking session file: %w", err)
 	}
 	return sess, nil
 }
@@ -232,6 +246,9 @@ func sameFile(a, b string) bool {
 
 // Close flushes and closes the backing file.
 func (s *Session) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if err := s.file.Close(); err != nil {
 		return fmt.Errorf("closing session file: %w", err)
 	}
@@ -240,6 +257,9 @@ func (s *Session) Close() error {
 
 // Current returns the deepest entry of the active branch, or nil when empty.
 func (s *Session) Current() *Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	return s.current
 }
 
@@ -255,10 +275,12 @@ func (s *Session) Append(typ string, payload any) (*Entry, error) {
 		Type:    typ,
 		Payload: raw,
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if s.current != nil {
 		entry.Parent = s.current.ID
 	}
-
 	line, err := json.Marshal(entry)
 	if err != nil {
 		return nil, fmt.Errorf("encoding session entry: %w", err)
@@ -282,6 +304,14 @@ func (s *Session) AppendMessage(msg provider.Message) (*Entry, error) {
 
 // Branch returns the active branch from root to current, oldest first.
 func (s *Session) Branch() []*Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.branch()
+}
+
+// branch is Branch without the lock, for the methods that already hold it.
+func (s *Session) branch() []*Entry {
 	var reversed []*Entry
 	for node := s.current; node != nil; {
 		reversed = append(reversed, node)
@@ -298,7 +328,10 @@ func (s *Session) Branch() []*Entry {
 // compaction entry truncates history: its summary is returned in place of
 // everything before its boundary.
 func (s *Session) Messages() []provider.Message {
-	branch := s.Branch()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	branch := s.branch()
 
 	start := 0
 	var summary provider.Message
@@ -332,13 +365,16 @@ func (s *Session) Messages() []provider.Message {
 		}
 		messages = append(messages, msg)
 	}
-	return messages
+	return completeToolCalls(messages)
 }
 
 // Model returns the most recent model id on the active branch.
 func (s *Session) Model() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	model := ""
-	for _, entry := range s.Branch() {
+	for _, entry := range s.branch() {
 		if entry.Type != EntryModelChange {
 			continue
 		}
@@ -352,6 +388,9 @@ func (s *Session) Model() string {
 
 // Navigate moves the active branch to the given entry and returns it.
 func (s *Session) Navigate(id string) (*Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	entry, ok := s.byID[id]
 	if !ok {
 		return nil, fmt.Errorf("session entry %q not found", id)
@@ -360,6 +399,11 @@ func (s *Session) Navigate(id string) (*Entry, error) {
 	return entry, nil
 }
 
+// load indexes every line of the file. A crash between a write and its sync
+// can leave a torn line at the very end; it is cut off, because a session
+// that cannot be opened loses everything before that line as well. A final
+// line that is complete but lacks its terminator is kept and terminated, so
+// the next append does not glue itself onto it.
 func (s *Session) load() error {
 	file, err := os.Open(s.path)
 	if err != nil {
@@ -368,25 +412,49 @@ func (s *Session) load() error {
 	defer func() { _ = file.Close() }()
 
 	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 32<<20)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
+	scanner.Split(splitLines)
 	line := 0
+	var offset int64
 	for scanner.Scan() {
+		raw := scanner.Bytes()
 		line++
-		trimmed := scanner.Bytes()
-		if len(trimmed) == 0 {
+		offset += int64(len(raw))
+		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
+
 		var entry Entry
-		if err := json.Unmarshal(trimmed, &entry); err != nil {
-			return fmt.Errorf("parsing session file line %d: %w", line, err)
-		}
-		if entry.ID == "" {
+		if err := json.Unmarshal(raw, &entry); err != nil || entry.ID == "" {
+			if !bytes.HasSuffix(raw, []byte("\n")) {
+				return s.cutTail(offset - int64(len(raw)))
+			}
+			if err != nil {
+				return fmt.Errorf("parsing session file line %d: %w", line, err)
+			}
 			return fmt.Errorf("parsing session file line %d: entry has no id", line)
 		}
 		s.index(&entry)
+		if !bytes.HasSuffix(raw, []byte("\n")) {
+			if _, err := s.file.WriteString("\n"); err != nil {
+				return fmt.Errorf("terminating session file: %w", err)
+			}
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("reading session file: %w", err)
+	}
+	return nil
+}
+
+// cutTail removes the torn last line, so the next append starts on a fresh
+// line instead of extending the fragment.
+func (s *Session) cutTail(offset int64) error {
+	if err := s.file.Truncate(offset); err != nil {
+		return fmt.Errorf("cutting the torn tail of session file: %w", err)
+	}
+	if err := s.file.Sync(); err != nil {
+		return fmt.Errorf("syncing session file: %w", err)
 	}
 	return nil
 }
@@ -405,6 +473,67 @@ func indexOfEntry(branch []*Entry, id string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// completeToolCalls makes the history one an endpoint accepts: every tool
+// call is answered and no tool result is orphaned. A run cut short after
+// the model asked for tools leaves calls without results, and an endpoint
+// rejects the whole request for them. The file is not touched: the repair
+// is on the model-visible copy only.
+func completeToolCalls(messages []provider.Message) []provider.Message {
+	out := make([]provider.Message, 0, len(messages))
+	for i := 0; i < len(messages); i++ {
+		msg := messages[i]
+		if len(msg.ToolCalls) == 0 {
+			if msg.Role != provider.RoleTool {
+				out = append(out, msg)
+			}
+			continue
+		}
+
+		wanted := make(map[string]bool, len(msg.ToolCalls))
+		for _, call := range msg.ToolCalls {
+			wanted[call.ID] = true
+		}
+		answered := make(map[string]bool, len(msg.ToolCalls))
+		var results []provider.Message
+		j := i + 1
+		for ; j < len(messages) && messages[j].Role == provider.RoleTool; j++ {
+			id := messages[j].ToolCallID
+			if !wanted[id] || answered[id] {
+				continue
+			}
+			answered[id] = true
+			results = append(results, messages[j])
+		}
+
+		out = append(out, msg)
+		out = append(out, results...)
+		for _, call := range msg.ToolCalls {
+			if !answered[call.ID] {
+				out = append(out, provider.Message{
+					Role:       provider.RoleTool,
+					ToolCallID: call.ID,
+					Name:       call.Name,
+					Content:    interruptedResult,
+				})
+			}
+		}
+		i = j - 1
+	}
+	return out
+}
+
+// splitLines yields lines with their terminator, so the byte offset of
+// every line is exact and a final line without one is recognizable.
+func splitLines(data []byte, atEOF bool) (int, []byte, error) {
+	if atEOF && len(data) > 0 {
+		return len(data), data, nil
+	}
+	if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		return i + 1, data[:i+1], nil
+	}
+	return 0, nil, nil
 }
 
 func encodePayload(payload any) (json.RawMessage, error) {

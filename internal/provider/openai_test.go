@@ -259,6 +259,83 @@ func TestOpenAIStreamError(t *testing.T) {
 	}
 }
 
+func TestOpenAIStreamCutMidBodyReportsIt(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"pa\"}}]}}]}\n\n")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer srv.Close()
+
+	events := stream(t, srv.URL)
+	if len(events) < 2 || events[len(events)-2].Type != provider.EventToolCall || events[len(events)-1].Type != provider.EventDone {
+		t.Fatalf("events = %+v, want the assembled call and a done event", events)
+	}
+	done := events[len(events)-1]
+	if !strings.Contains(done.Error, "the stream broke before the endpoint finished") || done.FinishReason != "" {
+		t.Fatalf("done = %+v, want the transport error and no finish reason", done)
+	}
+}
+
+func TestOpenAIThinkingReplayedOnlyInsideToolLoop(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		message provider.Message
+		want    bool
+	}{
+		{
+			name: "assistant with tool calls sends the reasoning back",
+			message: provider.Message{Role: provider.RoleAssistant, Thinking: "plan", ToolCalls: []provider.ToolCall{
+				{ID: "c1", Name: "read", Args: json.RawMessage(`{}`)},
+			}},
+			want: true,
+		},
+		{
+			name:    "finished assistant turn leaves it out",
+			message: provider.Message{Role: provider.RoleAssistant, Content: "done", Thinking: "plan"},
+			want:    false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Errorf("Decode() error = %v", err)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, sseBody(`{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`))
+			}))
+			defer srv.Close()
+
+			p := provider.NewOpenAI("openai")
+			ch, err := p.Stream(context.Background(), provider.Request{
+				Model:    provider.Model{ID: "m", BaseURL: srv.URL},
+				Messages: []provider.Message{tc.message},
+			})
+			if err != nil {
+				t.Fatalf("Stream() error = %v", err)
+			}
+			for range ch {
+			}
+
+			messages, _ := got["messages"].([]any)
+			if len(messages) != 1 {
+				t.Fatalf("messages = %v, want the one sent", got["messages"])
+			}
+			first, _ := messages[0].(map[string]any)
+			if _, has := first["reasoning_content"]; has != tc.want {
+				t.Fatalf("reasoning_content present = %v, want %v (message %v)", has, tc.want, first)
+			}
+		})
+	}
+}
+
 func stream(t *testing.T, baseURL string) []provider.Event {
 	t.Helper()
 

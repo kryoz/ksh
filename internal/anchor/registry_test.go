@@ -352,6 +352,62 @@ func TestInsertRejectsDirection(t *testing.T) {
 	}
 }
 
+func TestInsertRefusesWithoutRightToEdit(t *testing.T) {
+	cases := []struct {
+		name   string
+		served int
+		target int
+		edit   string
+		codes  []string
+	}{
+		{name: "anchor never served", served: 1, target: 3, codes: []string{"E_RANGE_STALE"}},
+		{name: "anchor stale after an external edit", served: 3, target: 2, edit: "one\nTWO\nthree\n", codes: []string{"E_RANGE_STALE", "E_STALE_ANCHOR"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := newFile(t, "one\ntwo\nthree\n")
+			registry := NewRegistry()
+			anchors := anchorsOf(t, registry, path, tc.served)
+			if tc.served < tc.target {
+				raw, _, err := ReadText(path)
+				if err != nil {
+					t.Fatalf("reading: %v", err)
+				}
+				anchors = Allocate(ParseDocument(raw).Lines).Anchors()
+			}
+			if tc.edit != "" {
+				if err := os.WriteFile(path, []byte(tc.edit), 0o644); err != nil {
+					t.Fatalf("external edit: %v", err)
+				}
+			}
+
+			_, err := registry.Insert(path, anchors[tc.target-1], "after", "x\n")
+			if err == nil {
+				t.Fatal("expected the insert to be refused")
+			}
+			if !mentionsAny(err.Error(), tc.codes) {
+				t.Fatalf("error = %v, want one of %v", err, tc.codes)
+			}
+			want := "one\ntwo\nthree\n"
+			if tc.edit != "" {
+				want = tc.edit
+			}
+			if got := readBack(t, path); got != want {
+				t.Fatalf("content = %q, want the file untouched", got)
+			}
+		})
+	}
+}
+
+func mentionsAny(text string, codes []string) bool {
+	for _, code := range codes {
+		if strings.Contains(text, code) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestUndo(t *testing.T) {
 	path := newFile(t, "one\ntwo\n")
 	registry := NewRegistry()
