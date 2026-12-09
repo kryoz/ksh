@@ -65,6 +65,21 @@ func (c Config) Normalized() Config {
 	return out
 }
 
+// Note returns the prompt guidance for the mode, empty when it is off. It rides
+// in the tooling layer: a tool that joins the schema has to be explained to the
+// model, and the schema is the first layer of the cached prefix, so the guidance
+// moves with the switch and never inside a running session.
+func (c Config) Note() string {
+	if !c.Enabled {
+		return ""
+	}
+
+	return "research: the research tool runs one child agent on this session's prompt prefix, " +
+		"on an empty history, with read-only tools. Use it for a question that needs many reads " +
+		"and no edits: the child returns one report, and its transcript stays out of this session. " +
+		"Depth is one: the child has no research tool."
+}
+
 func clamp(value, low, high int) int {
 	if value < low {
 		return low

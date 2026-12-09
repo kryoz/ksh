@@ -360,6 +360,10 @@ func TestAppResearchWiring(t *testing.T) {
 	if !strings.Contains(payload.Text, "research mode: fresh") {
 		t.Fatalf("report = %q, want the mode declared in words", payload.Text)
 	}
+
+	if !hasToolingNote(t, application) {
+		t.Fatal("the tooling note layer is missing, so the model is never told about the research tool")
+	}
 }
 
 // TestAppResearchRefusedWhenOff pins the default: a plain run has no research
@@ -384,6 +388,9 @@ func TestAppResearchRefusedWhenOff(t *testing.T) {
 	if _, err := application.Research(context.Background(), "goal", "", ""); err == nil {
 		t.Fatal("Research() accepted a run while the mode is off")
 	}
+	if hasToolingNote(t, application) {
+		t.Fatal("the tooling note is present while the mode is off, so a plain run pays for a tool it has not")
+	}
 }
 
 // enableResearch writes the project config section that switches the mode on.
@@ -394,4 +401,33 @@ func enableResearch(t *testing.T, root string) {
 	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
 		t.Fatalf("writing the research config: %v", err)
 	}
+}
+
+// hasToolingNote reports whether the compiled prompt carries the feature guidance
+// layer, the place the model is told about a tool the schema just gained.
+func hasToolingNote(t *testing.T, application *app.App) bool {
+	t.Helper()
+
+	raw, _, err := application.Agent.Preview()
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+
+	var report struct {
+		Sections []struct {
+			Slot string `json:"slot"`
+			Path string `json:"path"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("decoding the report: %v", err)
+	}
+
+	for _, section := range report.Sections {
+		if section.Slot == "tooling" && section.Path == "builtin://tooling_note" {
+			return true
+		}
+	}
+
+	return false
 }

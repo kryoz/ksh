@@ -108,13 +108,23 @@ func New(opts Options) (*App, error) {
 	optimizer := rtk.New(rtkConfig)
 	optimizer.SetConfigPaths(existingConfigPaths(globalDir, projectDir)...)
 
+	// The research mode is read here for the same reason: the tool it registers
+	// joins the tool schema, so the prompt names it in the same layer.
+	researchConfig, err := config.LoadResearch(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	compiler := prompt.New(prompt.Options{
 		GlobalDir:   globalDir,
 		ProjectDir:  projectDir,
 		Root:        absRoot,
 		LenientVars: opts.LenientVars,
 		Model:       model,
-		ToolingNote: optimizer.Note(),
+		ToolingNote: joinNotes(optimizer.Note(), researchConfig.Note()),
 	})
 
 	sess, err := openSession(globalDir, absRoot, opts)
@@ -184,15 +194,6 @@ func New(opts Options) (*App, error) {
 
 	// The research tool rides on the agent it investigates with, so it is built
 	// after the wiring and added to the registry the agent already holds.
-	researchConfig, err := config.LoadResearch(
-		filepath.Join(globalDir, "config.json"),
-		filepath.Join(projectDir, "config.json"),
-	)
-	if err != nil {
-		_ = sess.Close()
-
-		return nil, err
-	}
 	runner := research.New(agent, researchConfig, research.Options{
 		Root:        absRoot,
 		GlobalDir:   globalDir,
@@ -506,4 +507,18 @@ func existingConfigPaths(globalDir, projectDir string) []string {
 	}
 
 	return out
+}
+
+// joinNotes glues the feature guidance of the tooling layer into one note. Each
+// feature says nothing when it is off, so a plain run keeps the note empty and
+// the prefix unchanged.
+func joinNotes(notes ...string) string {
+	parts := make([]string, 0, len(notes))
+	for _, note := range notes {
+		if text := strings.TrimSpace(note); text != "" {
+			parts = append(parts, text)
+		}
+	}
+
+	return strings.Join(parts, "\n\n")
 }
