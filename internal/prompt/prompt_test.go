@@ -85,7 +85,7 @@ func TestToolingLayerIsAppended(t *testing.T) {
 	}
 
 	env := plan.Layers[0].Text
-	want := env + "\n\n" + prompt.DefaultSystemHead + "\n\n" + "project rules" + "\n\n" + prompt.Base
+	want := env + "\n\n" + prompt.DefaultSystemHead + "\n\n" + "project rules" + "\n\n" + prompt.DefaultAppendSystem + "\n\n" + prompt.Base
 	if plan.System != want {
 		t.Fatalf("System = %q, want the environment facts, the built-in head, the authored prompt, then the tool protocol", plan.System)
 	}
@@ -856,5 +856,78 @@ func TestChildCompilerInheritsCalibration(t *testing.T) {
 	}
 	if childPlan.TokenFactor != 2 {
 		t.Fatalf("child token factor = %v, want the parent's 2", childPlan.TokenFactor)
+	}
+}
+
+// TestDefaultAppendSystemReplacedByFile pins the append slot: the built-in text
+// is emitted only while no APPEND_SYSTEM.md exists at global or project scope,
+// and it sits after the system slot and before the tooling protocol.
+func TestDefaultAppendSystemReplacedByFile(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		global    string
+		project   string
+		wantText  string
+		wantScope string
+	}{
+		{name: "no file uses the built-in text", wantText: prompt.DefaultAppendSystem, wantScope: prompt.ScopeBuiltin},
+		{name: "a global file replaces it", global: "global append", wantText: "global append", wantScope: prompt.ScopeGlobal},
+		{name: "a project file replaces it", project: "project append", wantText: "project append", wantScope: prompt.ScopeProject},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			global := filepath.Join(root, "global")
+			project := filepath.Join(root, "project")
+			if tc.global != "" {
+				writePromptFile(t, global, "APPEND_SYSTEM.md", tc.global)
+			}
+			if tc.project != "" {
+				writePromptFile(t, project, "APPEND_SYSTEM.md", tc.project)
+			}
+
+			compiler := prompt.New(prompt.Options{
+				GlobalDir:    global,
+				ProjectDir:   project,
+				ContextFiles: []string{},
+			})
+			plan, err := compiler.Compile(nil, nil, "")
+			if err != nil {
+				t.Fatalf("Compile() error = %v", err)
+			}
+
+			var appendLayers []prompt.Layer
+			appendAt, toolingAt := -1, -1
+			for index, layer := range plan.Layers {
+				if layer.Slot == prompt.SlotAppend {
+					appendLayers = append(appendLayers, layer)
+					if appendAt < 0 {
+						appendAt = index
+					}
+				}
+				if layer.Slot == prompt.SlotTooling {
+					toolingAt = index
+				}
+			}
+
+			if len(appendLayers) != 1 {
+				t.Fatalf("append layers = %+v, want one", appendLayers)
+			}
+			layer := appendLayers[0]
+			if layer.Text != tc.wantText {
+				t.Fatalf("append text = %q, want %q", layer.Text, tc.wantText)
+			}
+			if layer.Scope != tc.wantScope {
+				t.Fatalf("append scope = %q, want %q", layer.Scope, tc.wantScope)
+			}
+			if appendAt >= toolingAt {
+				t.Fatalf("append layer at %d is not ahead of the tooling layer at %d", appendAt, toolingAt)
+			}
+		})
 	}
 }

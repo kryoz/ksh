@@ -350,6 +350,13 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 		}
 	}
 
+	// The append slot has a built-in text of its own: an authored
+	// APPEND_SYSTEM.md at any scope replaces it whole, by the same rule the
+	// head slot follows.
+	if !hasSlot(layers, SlotAppend) {
+		layers = append(layers, newLayer(SlotAppend, ScopeBuiltin,
+			"builtin://append_system", DefaultAppendSystem))
+	}
 	// The environment facts open the prompt and are replaced by nothing: a model
 	// needs the project location and the clock whether or not the identity text
 	// is authored. The built-in head follows them and is replaced whole by a
