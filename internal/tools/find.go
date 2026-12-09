@@ -78,7 +78,7 @@ func (t *Find) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 
 	searchPath := t.root
 	if input.Path != "" {
-		resolved, err := SafePath(t.root, input.Path)
+		resolved, err := ResolvePath(t.root, input.Path)
 		if err != nil {
 			return errorResult(err.Error()), nil
 		}

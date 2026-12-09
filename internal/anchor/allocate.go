@@ -70,7 +70,8 @@ func (a *Allocation) Resolve(anchor string) (int, bool) {
 	return line, ok
 }
 
-// Row renders one served row: the anchor, the separator, the content.
+// Row renders one served row: the line number, the number separator, the
+// anchor, the separator, the content.
 func (a *Allocation) Row(line int) string {
 	if line < 1 || line > len(a.anchors) {
 		return ""

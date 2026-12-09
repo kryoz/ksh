@@ -63,11 +63,11 @@ func anchorsOf(t *testing.T, read tools.Tool) []string {
 	lines := strings.Split(body, "\n")
 	anchors := make([]string, 0, len(lines))
 	for _, line := range lines {
-		anchor, _, found := strings.Cut(line, "│")
+		handle, found := anchor.AnchorOf(line)
 		if !found {
 			t.Fatalf("row without an anchor: %q", line)
 		}
-		anchors = append(anchors, anchor)
+		anchors = append(anchors, handle)
 	}
 
 	return anchors
@@ -259,6 +259,24 @@ func TestEditToolsWriteCreates(t *testing.T) {
 	}
 }
 
+func TestWriteRefusesOutsideTheRoot(t *testing.T) {
+	t.Parallel()
+
+	_, _, toolset := editFixture(t, "seed\n")
+	outside := t.TempDir()
+
+	result := call(t, toolset["write"], quoteArgs(map[string]any{
+		"path":    filepath.Join(outside, "victim.txt"),
+		"content": "written\n",
+	}))
+	if !result.IsError || !strings.Contains(result.Content, "outside the project root") {
+		t.Fatalf("write = %+v, want the escape refused", result)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "victim.txt")); !os.IsNotExist(err) {
+		t.Fatalf("file outside the root was written: %v", err)
+	}
+}
+
 func TestEditToolsRejectMissingArguments(t *testing.T) {
 	t.Parallel()
 
@@ -326,15 +344,15 @@ func TestWriteServesAnchorsOfWhatItWrote(t *testing.T) {
 	body := written.Content
 	start := strings.Index(body, "Anchors of the written file:\n") + len("Anchors of the written file:\n")
 	first := strings.Split(body[start:], "\n")[0]
-	anchor, _, found := strings.Cut(first, "│")
+	handle, found := anchor.AnchorOf(first)
 	if !found {
 		t.Fatalf("served row = %q, want an anchor gutter", first)
 	}
 
 	edited := call(t, toolset["replace"], quoteArgs(map[string]any{
 		"path":        "pkg/new.go",
-		"remove_from": anchor,
-		"remove_to":   anchor,
+		"remove_from": handle,
+		"remove_to":   handle,
 		"text":        "package new\n",
 	}))
 	if edited.IsError {
@@ -394,5 +412,60 @@ func TestWriteServesNoAnchorsForAForeignFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "other.go")); err != nil {
 		t.Fatalf("written file: %v", err)
+	}
+}
+
+// TestWriteLimitsTheEchoedRows pins the write echo against the paging tools:
+// a long file comes back with at most the requested rows, and the rest is
+// named so the model reads it instead of guessing.
+func TestWriteLimitsTheEchoedRows(t *testing.T) {
+	t.Parallel()
+
+	root, _, toolset := editFixture(t, "seed\n")
+
+	cases := []struct {
+		name       string
+		args       map[string]any
+		wantRows   int
+		wantHidden string
+	}{
+		{name: "default", args: map[string]any{}, wantRows: 120, wantHidden: "[380 more lines were written;"},
+		{name: "explicit limit", args: map[string]any{"limit": 5}, wantRows: 5, wantHidden: "[495 more lines were written;"},
+		{name: "limit above the cap", args: map[string]any{"limit": 1000}, wantRows: 400, wantHidden: "[100 more lines were written;"},
+	}
+
+	content := strings.Repeat("line\n", 500)
+
+	for _, tc := range cases {
+		fields := map[string]any{"path": "long.go", "content": content}
+		for name, value := range tc.args {
+			fields[name] = value
+		}
+
+		result := call(t, toolset["write"], quoteArgs(fields))
+		if result.IsError {
+			t.Fatalf("%s: write failed: %s", tc.name, result.Content)
+		}
+
+		start := strings.Index(result.Content, "Anchors of the written file:\n")
+		if start < 0 {
+			t.Fatalf("%s: content = %q, want the served anchors", tc.name, result.Content)
+		}
+		rows := strings.Split(result.Content[start+len("Anchors of the written file:\n"):], "\n")
+		if len(rows) != tc.wantRows+1 {
+			t.Fatalf("%s: echoed %d rows, want %d", tc.name, len(rows)-1, tc.wantRows)
+		}
+		if !strings.Contains(rows[len(rows)-1], tc.wantHidden) {
+			t.Fatalf("%s: last row = %q, want the hidden-lines notice %q", tc.name, rows[len(rows)-1], tc.wantHidden)
+		}
+	}
+
+	// The cap serves rows, it does not write fewer: the file is complete.
+	raw, err := os.ReadFile(filepath.Join(root, "long.go"))
+	if err != nil {
+		t.Fatalf("reading back: %v", err)
+	}
+	if string(raw) != content {
+		t.Fatalf("content was cut by the echo limit")
 	}
 }

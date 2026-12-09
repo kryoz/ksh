@@ -182,13 +182,34 @@ func (r *Registry) Undo(path string) (*Result, error) {
 	}, nil
 }
 
-// maxWriteServeLines caps the rows a write echoes back. A file larger than this
-// is served by read, which is the tool that pages.
-const maxWriteServeLines = 400
+// Write row limits, the same shape the paging tools use: a default the model
+// gets when it asks for no limit, and a ceiling no request can raise.
+const (
+	// DefaultWriteServeLines is the number of rows a write echoes back when the
+	// caller asks for no limit. A file larger than this is served by read.
+	DefaultWriteServeLines = 120
+
+	// MaxWriteServeLines is the largest limit a write honours.
+	MaxWriteServeLines = 400
+)
+
+// ServeLimit clamps a requested row limit for a write echo.
+func ServeLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultWriteServeLines
+	}
+	if limit > MaxWriteServeLines {
+		return MaxWriteServeLines
+	}
+
+	return limit
+}
 
 // Write replaces whole file content. Anchors of the previous content die with
 // it, which is why an edit of an existing file should use replace instead.
-func (r *Registry) Write(path, content string) (*Result, error) {
+// limit caps how many written rows come back served; a non-positive value asks
+// for the default.
+func (r *Registry) Write(path, content string, limit int) (*Result, error) {
 	if strings.IndexByte(content, 0) >= 0 {
 		return nil, protocolError("E_BAD_SHAPE", "Content contains a NUL byte (U+0000); a text file cannot contain NUL, and writing it would break further reads and edits. Remove the NUL byte and retry.")
 	}
@@ -198,7 +219,7 @@ func (r *Registry) Write(path, content string) (*Result, error) {
 	// the line, which is the reference harness's write guard.
 	if line, anchor, echoed := r.servedEcho(path, content); echoed {
 		return nil, protocolError("E_WRITE_HASH_ECHO",
-			"Refused write to %s: line %d carries the anchor %q served for this file. Write plain content, without the \"anchor|\" gutter, and retry.",
+			"Refused write to %s: line %d carries the anchor %q served for this file. Write plain content, without the served row gutter, and retry.",
 			path, line, anchor)
 	}
 
@@ -231,9 +252,10 @@ func (r *Registry) Write(path, content string) (*Result, error) {
 	}
 
 	r.mu.Lock()
-	rows := r.serveLocked(current, 1, min(len(document.Lines), maxWriteServeLines))
+	served := ServeLimit(limit)
+	rows := r.serveLocked(current, 1, min(len(document.Lines), served))
 	r.mu.Unlock()
-	if hidden := len(document.Lines) - maxWriteServeLines; hidden > 0 {
+	if hidden := len(document.Lines) - served; hidden > 0 {
 		rows = append(rows, fmt.Sprintf("[%d more lines were written; read the range you want to edit.]", hidden))
 	}
 
@@ -252,7 +274,7 @@ func (r *Registry) servedEcho(path, content string) (int, string, bool) {
 	}
 
 	for index, line := range strings.Split(content, "\n") {
-		anchor, ok := anchorFromRow(line)
+		anchor, ok := AnchorOf(line)
 		if !ok {
 			continue
 		}
@@ -380,7 +402,7 @@ func (r *Registry) serveRegion(current *state, first, last int) []string {
 		if line >= first && line <= last {
 			prefix = "+"
 		}
-		rows = append(rows, prefix+anchor+Sep+lines[line-1])
+		rows = append(rows, prefix+Row(line, anchor, lines[line-1]))
 	}
 
 	if len(rows) > 40 {
@@ -475,8 +497,8 @@ func stripPayloadPrefixes(payload TextLines, warnings []string) (TextLines, []st
 	stripped := false
 	lines := make([]string, len(payload.Lines))
 	for index, line := range payload.Lines {
-		if anchor, ok := anchorFromRow(line); ok && len(line) > len(anchor)+len(Sep) {
-			lines[index] = line[len(anchor)+len(Sep):]
+		if content, ok := RowContent(line); ok && content != "" {
+			lines[index] = content
 			stripped = true
 			continue
 		}
@@ -484,7 +506,7 @@ func stripPayloadPrefixes(payload TextLines, warnings []string) (TextLines, []st
 	}
 
 	if stripped {
-		warnings = append(warnings, "[W_BARE_HASH_PREFIX] Stripped \"anchor|\" prefixes from the text.")
+		warnings = append(warnings, "[W_BARE_HASH_PREFIX] Stripped \"N:anchor|\" prefixes from the text.")
 	}
 
 	return TextLines{Lines: lines, Ending: payload.Ending}, warnings

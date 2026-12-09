@@ -12,6 +12,7 @@ package anchor
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 	"strings"
 )
 
@@ -22,6 +23,9 @@ const (
 
 	// Sep separates an anchor from its line content in served rows.
 	Sep = "│"
+
+	// NumSep separates the line number column from the anchor in served rows.
+	NumSep = ":"
 
 	// MaxHashSourceBytes bounds the part of a line that feeds the hash, so a
 	// megabyte line costs the same as a short one.
@@ -80,6 +84,91 @@ func IndexOfAnchor(anchor string) (int, bool) {
 		index = index*26 + int(letter-'a')
 	}
 	return index, true
+}
+
+// Row is the one definition of a served row: the line number, the number
+// separator, the anchor, the separator, the content. Every tool that shows a
+// line renders it here, so the number column stays the same across read, grep
+// and an edit echo.
+func Row(line int, anchor, content string) string {
+	return RowNumbered(line, NumSep, anchor, content)
+}
+
+// RowNumbered renders a served row with a chosen number separator: ":" for a
+// row shown as a match, "-" for a search context row.
+func RowNumbered(line int, numberSep, anchor, content string) string {
+	return strconv.Itoa(line) + numberSep + anchor + Sep + content
+}
+
+// AnchorOf returns the anchor a served row carries, tolerating the ways a model
+// echoes it back: a leading diff marker, the line number column, the content.
+func AnchorOf(row string) (string, bool) {
+	anchor, _, ok := parseRow(row)
+	return anchor, ok
+}
+
+// RowContent strips the gutter of a served row and returns the line content it
+// carries, so a row echoed back into an edit loses its gutter.
+func RowContent(row string) (string, bool) {
+	_, gutter, ok := parseRow(row)
+	if !ok {
+		return "", false
+	}
+
+	return row[gutter:], true
+}
+
+// parseRow splits a served row into its anchor and the length of the gutter in
+// front of the line content. A row without a gutter is not a served row.
+func parseRow(row string) (anchor string, gutter int, ok bool) {
+	body := row
+
+	// A diff row puts a marker in front of the number column.
+	if len(body) > 0 && (body[0] == '+' || body[0] == '-') {
+		body = body[1:]
+		gutter++
+	}
+
+	// The number column is digits and one separator. A row that carries no
+	// number is the bare anchor form, which a model may also send back.
+	if digits := leadingDigits(body); digits > 0 {
+		rest := body[digits:]
+		if len(rest) == 0 || (rest[0] != ':' && rest[0] != '-') {
+			return "", 0, false
+		}
+		body = rest[1:]
+		gutter += digits + 1
+	}
+
+	if len(body) < AnchorLen {
+		return "", 0, false
+	}
+	candidate := body[:AnchorLen]
+	if _, valid := IndexOfAnchor(candidate); !valid {
+		return "", 0, false
+	}
+	// A row is the anchor alone, or the anchor followed by the separator and
+	// the content: a reference a model sends may be the bare numbered anchor.
+	rest := body[AnchorLen:]
+	if len(rest) > 0 && !strings.HasPrefix(rest, Sep) {
+		return "", 0, false
+	}
+	gutter += AnchorLen
+	if len(rest) > 0 {
+		gutter += len(Sep)
+	}
+
+	return candidate, gutter, true
+}
+
+// leadingDigits counts the ASCII digits at the front of s.
+func leadingDigits(s string) int {
+	count := 0
+	for count < len(s) && s[count] >= '0' && s[count] <= '9' {
+		count++
+	}
+
+	return count
 }
 
 // Canon reduces a line to the bytes that feed its hash: carriage returns go

@@ -36,7 +36,7 @@ func (t *ReadFile) Name() string {
 
 // Description implements Tool.
 func (t *ReadFile) Description() string {
-	return "Read a text file inside the project as anchor-prefixed rows: a five-letter anchor, the separator, then the line. Target edits by anchor, never by line number. Page long files with offset and limit; offset accepts a line number or a served anchor."
+	return "Read a text file as anchored rows: a line number, a five-letter anchor, then the line. The number is for reading only: target edits by anchor, never by line number. Page long files with offset and limit; offset accepts a line number or a served anchor."
 }
 
 // Schema implements Tool.
@@ -74,7 +74,7 @@ func (t *ReadFile) Execute(ctx context.Context, args json.RawMessage, emit func(
 		return errorResult(err.Error()), nil
 	}
 
-	path, err := SafePath(t.root, input.Path)
+	path, err := ResolvePath(t.root, input.Path)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -128,8 +128,10 @@ func (t *ReadFile) startLine(path string, raw json.RawMessage) (int, error) {
 
 // renderRead assembles rows plus the paging note a model needs to continue.
 func renderRead(path string, rows []string, start, total int) string {
-	if len(rows) == 1 && strings.TrimPrefix(rows[0], strings.SplitN(rows[0], anchor.Sep, 2)[0]+anchor.Sep) == "" && total == 1 {
-		return rows[0] + "\n[File is empty. Use replace to insert content.]"
+	if len(rows) == 1 && total == 1 {
+		if content, ok := anchor.RowContent(rows[0]); ok && content == "" {
+			return rows[0] + "\n[File is empty. Use replace to insert content.]"
+		}
 	}
 
 	if start > total {
@@ -155,7 +157,7 @@ func renderRead(path string, rows []string, start, total int) string {
 		return body
 	}
 
-	lastAnchor := strings.SplitN(rows[len(rows)-1], anchor.Sep, 2)[0]
+	lastAnchor, _ := anchor.AnchorOf(rows[len(rows)-1])
 
 	return body + fmt.Sprintf("\n[Showing lines %d-%d of %d. Use offset=%d or offset=%s to continue.]",
 		first, last, total, last+1, strconv.Quote(lastAnchor))

@@ -332,7 +332,7 @@ func (t *Write) Name() string {
 
 // Description implements Tool.
 func (t *Write) Description() string {
-	return "Write content to a file, creating the file and its parent directories when missing. The written rows come back with fresh anchors, so the file is editable in the next call without a read. Content carrying the \"anchor|\" gutter of a row you were shown is refused: write plain text. Editing an existing file uses replace, which keeps the surrounding lines intact."
+	return "Write content to a file, creating the file and its parent directories when missing. The written rows come back with fresh anchors, so the file is editable in the next call without a read; limit caps how many rows are echoed (default 120, max 400), and the rest is read with the read tool. Content carrying the \"N:anchor|\" gutter of a row you were shown is refused: write plain text. Editing an existing file uses replace, which keeps the surrounding lines intact."
 }
 
 // Schema implements Tool.
@@ -346,6 +346,10 @@ func (t *Write) Schema() json.RawMessage {
 			"type":        "string",
 			"description": "Full content to write.",
 		},
+		"limit": map[string]any{
+			"type":        "integer",
+			"description": "Maximum number of written rows to echo with fresh anchors (default 120, max 400).",
+		},
 	}, "path", "content")
 }
 
@@ -354,6 +358,7 @@ func (t *Write) Execute(ctx context.Context, args json.RawMessage, emit func(str
 	var input struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
+		Limit   int    `json:"limit"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return errorResult("malformed arguments: " + err.Error()), nil
@@ -370,7 +375,7 @@ func (t *Write) Execute(ctx context.Context, args json.RawMessage, emit func(str
 		return errorResult(err.Error()), nil
 	}
 
-	result, err := t.registry.Write(path, input.Content)
+	result, err := t.registry.Write(path, input.Content, input.Limit)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}

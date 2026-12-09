@@ -40,7 +40,7 @@ func (t *Grep) Name() string {
 
 // Description implements Tool.
 func (t *Grep) Description() string {
-	return "Search project files with ripgrep. Hits come back as lineNumber, anchor and content, and a row returned here is already served: it can be edited with replace without a separate read. Context lines are served too."
+	return "Search project files with ripgrep. Hits come back as lineNumber, anchor and content, and a row returned here is already served: it can be edited with replace without a separate read. Address edits by the anchor, not by the number. Context lines are served too."
 }
 
 // Schema implements Tool.
@@ -101,7 +101,7 @@ func (t *Grep) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 
 	searchPath := t.root
 	if input.Path != "" {
-		resolved, err := SafePath(t.root, input.Path)
+		resolved, err := ResolvePath(t.root, input.Path)
 		if err != nil {
 			return errorResult(err.Error()), nil
 		}
@@ -202,7 +202,8 @@ func (t *Grep) render(output string) (string, int) {
 			if !entry.matched {
 				separator = "-"
 			}
-			fmt.Fprintf(&out, "%d%s%s\n", entry.line, separator, view.RowAt(entry.line))
+			out.WriteString(view.RowAt(entry.line, separator))
+			out.WriteString("\n")
 		}
 	}
 

@@ -117,7 +117,7 @@ func (r *Registry) serveLocked(current *state, from, to int) []string {
 	for line := from; line <= to; line++ {
 		anchor := current.alloc.Anchors()[line-1]
 		current.served[anchor] = LineChecksum(lines[line-1])
-		rows = append(rows, anchor+Sep+lines[line-1])
+		rows = append(rows, Row(line, anchor, lines[line-1]))
 	}
 
 	return rows
@@ -189,15 +189,16 @@ func (v *FileView) AnchorAt(line int) string {
 	return v.Anchors[line-1]
 }
 
-// RowAt renders one served row, clipped to the search display limit. The
-// anchor covers the whole line, so a clipped line stays editable.
-func (v *FileView) RowAt(line int) string {
+// RowAt renders one served row with the given number separator, clipped to the
+// search display limit. The anchor covers the whole line, so a clipped line
+// stays editable.
+func (v *FileView) RowAt(line int, numberSep string) string {
 	anchor := v.AnchorAt(line)
 	if anchor == "" {
 		return ""
 	}
 
-	return anchor + Sep + Clip(v.Lines[line-1], MaxGrepLineBytes)
+	return RowNumbered(line, numberSep, anchor, Clip(v.Lines[line-1], MaxGrepLineBytes))
 }
 
 // FileView loads a file, marks the given 1-based lines served, and returns its
@@ -254,39 +255,11 @@ func StripRowPrefix(reference string) string {
 		}
 	}
 
-	if candidate, ok := anchorFromRow(trimmed); ok {
+	if candidate, ok := AnchorOf(trimmed); ok {
 		return candidate
 	}
 
 	return trimmed
-}
-
-// anchorFromRow extracts the anchor from a row that carries one.
-func anchorFromRow(row string) (string, bool) {
-	for len(row) > 0 && (row[0] == '+' || row[0] == '-' || isLetter(row[0])) {
-		if row[0] == '+' || row[0] == '-' {
-			row = row[1:]
-			continue
-		}
-		break
-	}
-
-	if len(row) < AnchorLen+len(Sep) {
-		return "", false
-	}
-	candidate := row[:AnchorLen]
-	if _, ok := IndexOfAnchor(candidate); !ok {
-		return "", false
-	}
-	if row[AnchorLen:AnchorLen+len(Sep)] != Sep {
-		return "", false
-	}
-
-	return candidate, true
-}
-
-func isLetter(b byte) bool {
-	return b >= 'a' && b <= 'z'
 }
 
 func trimSpace(s string) string {

@@ -3,6 +3,7 @@ package anchor
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -40,7 +41,7 @@ func anchorsOf(t *testing.T, registry *Registry, path string, count int) []strin
 
 	out := make([]string, len(rows))
 	for index, row := range rows {
-		out[index] = strings.SplitN(row, Sep, 2)[0]
+		out[index], _ = AnchorOf(row)
 	}
 
 	return out
@@ -56,7 +57,14 @@ func TestServeRowsShape(t *testing.T) {
 	}
 
 	for index, row := range rows {
-		anchor, content, found := strings.Cut(row, Sep)
+		number, rest, found := strings.Cut(row, NumSep)
+		if !found {
+			t.Fatalf("row %d has no number separator: %q", index, row)
+		}
+		if number != strconv.Itoa(index+1) {
+			t.Fatalf("row %d number = %q, want %q", index, number, strconv.Itoa(index+1))
+		}
+		anchor, content, found := strings.Cut(rest, Sep)
 		if !found {
 			t.Fatalf("row %d has no separator: %q", index, row)
 		}
@@ -392,14 +400,14 @@ func TestWriteCreatesAndReplaces(t *testing.T) {
 	path := filepath.Join(dir, "new.txt")
 	registry := NewRegistry()
 
-	if _, err := registry.Write(path, "created\n"); err != nil {
+	if _, err := registry.Write(path, "created\n", 0); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := readBack(t, path); got != "created\n" {
 		t.Fatalf("content = %q", got)
 	}
 
-	if _, err := registry.Write(path, "replaced\n"); err != nil {
+	if _, err := registry.Write(path, "replaced\n", 0); err != nil {
 		t.Fatalf("Write over: %v", err)
 	}
 	if got := readBack(t, path); got != "replaced\n" {
@@ -411,7 +419,7 @@ func TestWriteRejectsNUL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "new.txt")
 	registry := NewRegistry()
 
-	_, err := registry.Write(path, "a\x00b\n")
+	_, err := registry.Write(path, "a\x00b\n", 0)
 	if err == nil || !strings.Contains(err.Error(), "E_BAD_SHAPE") {
 		t.Fatalf("error = %v, want E_BAD_SHAPE", err)
 	}
@@ -461,7 +469,10 @@ func TestServeAnchorsMakesLinesEditable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
-	anchor := strings.SplitN(rows[0], Sep, 2)[0]
+	anchor, ok := AnchorOf(rows[0])
+	if !ok {
+		t.Fatalf("served row %q carries no anchor", rows[0])
+	}
 
 	if _, err := registry.Replace(path, anchor, anchor, "THREE\n"); err != nil {
 		t.Fatalf("Replace of a served line: %v", err)
@@ -481,7 +492,8 @@ func TestServedAnchorsSurviveReRead(t *testing.T) {
 		t.Fatalf("second Serve: %v", err)
 	}
 	for index, row := range second {
-		if got := strings.SplitN(row, Sep, 2)[0]; got != anchors[index] {
+		got, _ := AnchorOf(row)
+		if got != anchors[index] {
 			t.Fatalf("anchor changed between reads: %q vs %q", got, anchors[index])
 		}
 	}

@@ -7,8 +7,27 @@ import (
 	"strings"
 )
 
+// ResolvePath resolves path against root and bounds nothing: reading reaches any
+// path on disk. The existing prefix is resolved through symlinks so a root
+// reached by a link (the macOS temp dirs) still names its own children.
+func ResolvePath(root, path string) (string, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("resolving project root: %w", err)
+	}
+
+	candidate := path
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(absRoot, path)
+	}
+
+	return resolveExisting(filepath.Clean(candidate))
+}
+
 // SafePath resolves path inside root and refuses escapes, including the ones
-// that arrive through a symlink pointing outside the project.
+// that arrive through a symlink pointing outside the project. It bounds the
+// write tools only: they are the side that can damage files outside the project,
+// and a shell command has never been bounded at all.
 func SafePath(root, path string) (string, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -19,11 +38,7 @@ func SafePath(root, path string) (string, error) {
 		return "", fmt.Errorf("resolving project root: %w", err)
 	}
 
-	candidate := path
-	if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(absRoot, path)
-	}
-	candidate, err = resolveExisting(filepath.Clean(candidate))
+	candidate, err := ResolvePath(root, path)
 	if err != nil {
 		return "", fmt.Errorf("resolving %s: %w", path, err)
 	}

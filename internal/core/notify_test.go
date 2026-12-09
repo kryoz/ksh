@@ -130,8 +130,13 @@ func anchorOf(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatalf("serving a.txt: %v", err)
 	}
-	// A row is "anchor|content" and an anchor is exactly five letters.
-	return rows[0][:5]
+	// A row is "N:anchor|content" and an anchor is exactly five letters.
+	handle, ok := anchor.AnchorOf(rows[0])
+	if !ok {
+		t.Fatalf("served row %q carries no anchor", rows[0])
+	}
+
+	return handle
 }
 
 // newAgentWithNotifier builds an agent with the same wiring as the harness,

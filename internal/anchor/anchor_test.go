@@ -273,6 +273,49 @@ func TestIsIsolated(t *testing.T) {
 	}
 }
 
+func TestRowFormat(t *testing.T) {
+	cases := []struct {
+		name        string
+		row         string
+		wantAnchor  string
+		wantContent string
+		wantOK      bool
+	}{
+		{"numbered row", "7:abcde│package main", "abcde", "package main", true},
+		{"context row", "7-abcde│package main", "abcde", "package main", true},
+		{"bare anchor row", "abcde│package main", "abcde", "package main", true},
+		{"added diff row", "+7:abcde│package main", "abcde", "package main", true},
+		{"removed diff row", "-12:abcde│package main", "abcde", "package main", true},
+		{"empty content", "1:abcde│", "abcde", "", true},
+		{"anchor alone", "abcde", "abcde", "", true},
+		{"numbered anchor alone", "12:abcde", "abcde", "", true},
+		{"plain text", "x = 1", "", "", false},
+		{"numbered plain text", "1:24", "", "", false},
+		{"malformed anchor", "1:ABCde│x", "", "", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotAnchor, gotOK := AnchorOf(tc.row)
+			if gotAnchor != tc.wantAnchor || gotOK != tc.wantOK {
+				t.Errorf("AnchorOf(%q) = %q, %v, want %q, %v", tc.row, gotAnchor, gotOK, tc.wantAnchor, tc.wantOK)
+			}
+
+			gotContent, gotOK := RowContent(tc.row)
+			if gotContent != tc.wantContent || gotOK != tc.wantOK {
+				t.Errorf("RowContent(%q) = %q, %v, want %q, %v", tc.row, gotContent, gotOK, tc.wantContent, tc.wantOK)
+			}
+		})
+	}
+
+	if got := Row(7, "abcde", "x"); got != "7:abcde│x" {
+		t.Errorf("Row = %q, want %q", got, "7:abcde│x")
+	}
+	if got := RowNumbered(7, "-", "abcde", "x"); got != "7-abcde│x" {
+		t.Errorf("RowNumbered = %q, want %q", got, "7-abcde│x")
+	}
+}
+
 func TestStripRowPrefix(t *testing.T) {
 	cases := []struct {
 		in   string

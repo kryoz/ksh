@@ -3,6 +3,7 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,6 +136,10 @@ func TestReadFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "bin.dat"), []byte{0x00, 0x01, 0x02}, 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "ref.go"), []byte("package ref\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
 
 	read := tools.NewRead(root, anchor.NewRegistry())
 	tests := []struct {
@@ -154,6 +159,11 @@ func TestReadFile(t *testing.T) {
 			want: "│l5",
 		},
 		{
+			name: "row carries the line number column",
+			args: `{"path":"notes.txt"}`,
+			want: "5:",
+		},
+		{
 			name: "offset and limit page",
 			args: `{"path":"notes.txt","offset":2,"limit":2}`,
 			want: "Showing lines 2-3 of 5",
@@ -170,10 +180,9 @@ func TestReadFile(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "path escape rejected",
-			args:    `{"path":"../../etc/passwd"}`,
-			want:    "outside the project root",
-			wantErr: true,
+			name: "path outside the root is readable",
+			args: fmt.Sprintf(`{"path":%q}`, filepath.Join(outside, "ref.go")),
+			want: "│package ref",
 		},
 		{
 			name:    "binary rejected",
@@ -220,6 +229,10 @@ func TestGrep(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "src", "b.txt"), []byte("target word\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "ref.go"), []byte("func Target() {}\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
 
 	grep := tools.NewGrep(root, "", anchor.NewRegistry())
 	tests := []struct {
@@ -239,6 +252,11 @@ func TestGrep(t *testing.T) {
 			want: "│func Target() {}",
 		},
 		{
+			name: "hit row carries the line number",
+			args: `{"pattern":"func Target","glob":"*.go"}`,
+			want: "3:",
+		},
+		{
 			name: "case insensitive",
 			args: `{"pattern":"TARGET","ignoreCase":true,"glob":"*.txt"}`,
 			want: "│target word",
@@ -255,10 +273,9 @@ func TestGrep(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "path escape rejected",
-			args:    `{"pattern":"x","path":"../.."}`,
-			want:    "outside the project root",
-			wantErr: true,
+			name: "path outside the root is searchable",
+			args: fmt.Sprintf(`{"pattern":"func Target","path":%q}`, outside),
+			want: "│func Target() {}",
 		},
 	}
 
