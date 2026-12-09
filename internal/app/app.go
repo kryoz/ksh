@@ -50,10 +50,12 @@ type App struct {
 	Catalog *config.Catalog
 	Model   provider.Model
 
-	// root and globalDir are kept so a new session can name the next file of
-	// the same project family.
-	root      string
-	globalDir string
+	// root, globalDir and projectDir are kept so a new session can name the
+	// next file of the same project family, and so /detect-lang knows which
+	// config file to write.
+	root       string
+	globalDir  string
+	projectDir string
 
 	// servers holds the language servers of this project, if any are running.
 	servers *lsp.Manager
@@ -220,14 +222,15 @@ func New(opts Options) (*App, error) {
 	}
 
 	return &App{
-		Agent:     agent,
-		Catalog:   catalog,
-		Model:     model,
-		runner:    runner,
-		root:      absRoot,
-		globalDir: globalDir,
-		servers:   servers,
-		optimizer: optimizer,
+		Agent:      agent,
+		Catalog:    catalog,
+		Model:      model,
+		runner:     runner,
+		root:       absRoot,
+		globalDir:  globalDir,
+		projectDir: projectDir,
+		servers:    servers,
+		optimizer:  optimizer,
 	}, nil
 }
 

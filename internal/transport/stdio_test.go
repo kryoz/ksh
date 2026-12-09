@@ -163,6 +163,46 @@ func TestServeResearchUnsupported(t *testing.T) {
 	}
 }
 
+// TestServeDetectLangUnsupported covers the command on a server with no
+// detector wired in: the refusal is a protocol error, not a silent no-op.
+func TestServeDetectLangUnsupported(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"detect_lang"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
+			t.Fatalf("detect_lang response = %+v, want an unsupported refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
+// TestServeAdvertisesDetectLang pins the protocol surface: a command clients
+// can send is the one get_commands lists.
+func TestServeAdvertisesDetectLang(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !strings.Contains(string(ev.Response.Data), protocol.CmdDetectLang) {
+			t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, protocol.CmdDetectLang)
+		}
+
+		break
+	}
+}
+
 // TestServeResearchRequiresGoal pins the argument check: a command without a
 // goal never reaches the runner.
 func TestServeResearchRequiresGoal(t *testing.T) {
@@ -457,7 +497,7 @@ func startServerWithResearch(t *testing.T, turns []([]provider.Event), researche
 	})
 
 	sessions := &rotator{agent: agent, dir: dir}
-	server := transport.NewServer(agent, catalog, sessions, nil, researcher, serverIn, serverToClient)
+	server := transport.NewServer(agent, catalog, sessions, nil, researcher, nil, serverIn, serverToClient)
 	go func() { _ = server.Serve(ctx) }()
 
 	records := make(chan decoded, 64)

@@ -62,6 +62,7 @@ navigate {id, entryId}                            get_commands {id}
 bash {id, command}                                extension_ui_response {id, value}
 rtk {id, action: "show"|"path"|"verify"|"stats"|"clear-stats"|"reset"|"help"}
 research {id, goal, scope, report}
+detect_lang {id}
 ```
 
 События MVP:
@@ -100,6 +101,7 @@ internal/protocol/                      записи, JSONL-кодек, id-ко�
 internal/core/                          цикл агента, очереди steer/follow_up, отмена
 internal/session/                       JSONL-дерево, ветки, компрессия
 internal/prompt/                        слои, слоты, {{ var }}, план кеширования
+internal/langdetect/                    основной язык проекта по исходникам
 internal/analysis/                      правила, репорт, вердикт
 internal/provider/                      openai-совместимый, anthropic, llama.cpp, fake
 internal/tools/                         read, grep, find, replace, write, bash, lsp_diagnostics
@@ -618,7 +620,8 @@ type Tool struct {
 ~/.ksh/models.json     каталог и эндпоинты
 ~/.ksh/sessions/       JSONL-сессии
 .ksh/SYSTEM_HEAD.md    SYSTEM.md  APPEND_SYSTEM.md
-.ksh/config.json       vars проекта, узкий набор инструментов для локальной модели
+.ksh/config.json       vars проекта, узкий набор инструментов для локальной модели,
+                       primaryProjectLang (пишет /detect-lang, читает компилятор промпта)
 .ksh/models.json       проектные эндпоинты
 ```
 

@@ -23,6 +23,9 @@ const (
 	CmdRTK = "rtk"
 	// CmdResearch starts one research run: a child agent on the parent's prefix.
 	CmdResearch = "research"
+	// CmdDetectLang scans the project for its primary programming language and
+	// stores it in the project config.
+	CmdDetectLang = "detect_lang"
 )
 
 // Event types emitted by the core.

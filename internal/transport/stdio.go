@@ -44,31 +44,40 @@ type Researcher interface {
 	Research(ctx context.Context, goal, scope, report string) (json.RawMessage, error)
 }
 
+// LangDetector answers the /detect-lang command: scan the project for its
+// primary programming language and store it in the project config. It is the
+// app's method, injected so the transport does not import the app.
+type LangDetector interface {
+	DetectLang(ctx context.Context) (json.RawMessage, error)
+}
+
 // Server answers protocol commands for one agent.
 type Server struct {
-	agent     *core.Agent
-	catalog   *config.Catalog
-	sessions  SessionRotator
-	rtkReport RTKReporter
-	research  Researcher
-	reader    *protocol.Reader
-	writer    *protocol.Writer
+	agent      *core.Agent
+	catalog    *config.Catalog
+	sessions   SessionRotator
+	rtkReport  RTKReporter
+	research   Researcher
+	detectLang LangDetector
+	reader     *protocol.Reader
+	writer     *protocol.Writer
 
 	mu sync.Mutex
 }
 
 // NewServer returns a server speaking JSONL over in/out. sessions, rtkReport
-// and researcher may be nil, which leaves new_session, rtk and research
-// unsupported.
-func NewServer(agent *core.Agent, catalog *config.Catalog, sessions SessionRotator, rtkReport RTKReporter, researcher Researcher, in io.Reader, out io.Writer) *Server {
+// and researcher may be nil, which leaves new_session, rtk, research and
+// detect_lang unsupported.
+func NewServer(agent *core.Agent, catalog *config.Catalog, sessions SessionRotator, rtkReport RTKReporter, researcher Researcher, detector LangDetector, in io.Reader, out io.Writer) *Server {
 	return &Server{
-		agent:     agent,
-		catalog:   catalog,
-		sessions:  sessions,
-		rtkReport: rtkReport,
-		research:  researcher,
-		reader:    protocol.NewReader(in),
-		writer:    protocol.NewWriter(out),
+		agent:      agent,
+		catalog:    catalog,
+		sessions:   sessions,
+		rtkReport:  rtkReport,
+		research:   researcher,
+		detectLang: detector,
+		reader:     protocol.NewReader(in),
+		writer:     protocol.NewWriter(out),
 	}
 }
 
@@ -152,6 +161,8 @@ func (s *Server) dispatch(ctx context.Context, cmd protocol.Command) (any, strin
 		return s.rtk(ctx, cmd)
 	case protocol.CmdResearch:
 		return s.runResearch(ctx, cmd)
+	case protocol.CmdDetectLang:
+		return s.runDetectLang(ctx, cmd)
 	case protocol.CmdNewSession:
 		return s.newSession()
 	case protocol.CmdListSessions:
@@ -229,8 +240,8 @@ func (s *Server) commands() any {
 			protocol.CmdPrompt, protocol.CmdSteer, protocol.CmdAbort,
 			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
-			protocol.CmdBash, protocol.CmdRTK, protocol.CmdResearch, protocol.CmdNewSession,
-			protocol.CmdListSessions, protocol.CmdResumeSession,
+			protocol.CmdBash, protocol.CmdRTK, protocol.CmdResearch, protocol.CmdDetectLang,
+			protocol.CmdNewSession, protocol.CmdListSessions, protocol.CmdResumeSession,
 		},
 		"tools":  s.agent.Tools().Names(),
 		"models": ids,
@@ -314,6 +325,22 @@ func (s *Server) runResearch(ctx context.Context, cmd protocol.Command) (any, st
 	report, err := s.research.Research(ctx, params.Goal, params.Scope, params.Report)
 	if err != nil {
 		return nil, "research_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// runDetectLang answers the language detection command: the app scans the
+// project, stores the language in its config and renders the report, so a
+// client shows the evidence without knowing the scan.
+func (s *Server) runDetectLang(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if s.detectLang == nil {
+		return nil, "unsupported", "language detection is not active in this server"
+	}
+
+	report, err := s.detectLang.DetectLang(ctx)
+	if err != nil {
+		return nil, "detect_lang_failed", err.Error()
 	}
 
 	return json.RawMessage(report), "", ""

@@ -241,6 +241,7 @@ func commandSpecs() []commandSpec {
 		{name: "bash", args: "<command>", help: "run a shell command"},
 		{name: "rtk", args: "[show|verify|stats|clear-stats|reset]", help: "command rewrite and output compaction"},
 		{name: "research", args: "<goal>", help: "investigate on a child agent, read-only"},
+		{name: "detect-lang", help: "detect the project language, save it to .ksh/config.json"},
 		{name: "new", help: "start a fresh session"},
 		{name: "resume", args: "<n>", help: "resume a saved session"},
 		{name: "abort", help: "stop the running turn"},

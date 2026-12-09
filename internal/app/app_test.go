@@ -99,6 +99,113 @@ func TestAppRTKReportsOptimizer(t *testing.T) {
 	}
 }
 
+// TestAppDetectLangStoresTheLanguage covers the /detect-lang command: the scan
+// picks the language that owns the source, the project config carries it, and
+// the report says whether a built-in prompt exists for it.
+func TestAppDetectLangStoresTheLanguage(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	cases := []struct {
+		name        string
+		source      string
+		want        string
+		wantProfile bool
+	}{
+		{name: "a go project gets its profile", source: "main.go", want: "go", wantProfile: true},
+		{name: "a language with no profile is stored too", source: "app.py", want: "python", wantProfile: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			isolateGlobalConfig(t)
+			writeProject(t, root, "demo")
+			writeSource(t, root, tc.source, strings.Repeat("x", 2000))
+			writeSource(t, root, "run.sh", "echo hi\n")
+
+			application, err := app.New(app.Options{Root: root})
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			defer func() { _ = application.Close() }()
+
+			raw, err := application.DetectLang(context.Background())
+			if err != nil {
+				t.Fatalf("DetectLang() error = %v", err)
+			}
+
+			var payload struct {
+				Language string `json:"language"`
+				Config   string `json:"config"`
+				Profile  bool   `json:"profile"`
+				Text     string `json:"text"`
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatalf("DetectLang() report is not the expected shape: %v", err)
+			}
+			if payload.Language != tc.want {
+				t.Fatalf("language = %q, want %q", payload.Language, tc.want)
+			}
+			if payload.Profile != tc.wantProfile {
+				t.Fatalf("profile = %v, want %v", payload.Profile, tc.wantProfile)
+			}
+
+			data, err := os.ReadFile(filepath.Join(root, ".ksh", "config.json"))
+			if err != nil {
+				t.Fatalf("ReadFile() error = %v", err)
+			}
+			if !strings.Contains(string(data), `"primaryProjectLang": "`+tc.want+`"`) {
+				t.Fatalf("the project config = %s, want primaryProjectLang %q", data, tc.want)
+			}
+			if !strings.Contains(payload.Text, "primary language: "+tc.want) {
+				t.Fatalf("report = %q, want it to name the language", payload.Text)
+			}
+		})
+	}
+}
+
+// TestAppPicksUpTheStoredLanguage pins the point of the command: a session
+// started after the language was stored carries the built-in profile in its
+// system prompt, and a session started before it does not.
+func TestAppPicksUpTheStoredLanguage(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	writeSource(t, root, "main.go", strings.Repeat("x", 2000))
+
+	before, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	report, _, err := before.Agent.Preview()
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	if strings.Contains(string(report), "system_lang") {
+		t.Fatalf("the report of a project with no stored language carries a profile: %s", report)
+	}
+	if _, err := before.DetectLang(context.Background()); err != nil {
+		t.Fatalf("DetectLang() error = %v", err)
+	}
+	if err := before.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	after, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = after.Close() }()
+
+	report, _, err = after.Agent.Preview()
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	if !strings.Contains(string(report), "builtin://system_lang/go") {
+		t.Fatalf("the report of a go project carries no go profile: %s", report)
+	}
+}
+
 func TestAppAnalyticsBlocksBadTemplate(t *testing.T) {
 	// t.Setenv forbids t.Parallel: the test isolates the global config.
 	root := t.TempDir()
@@ -267,6 +374,20 @@ func writeProject(t *testing.T, root, modelID string) {
 	}
 	if !strings.Contains(agents, "tools") {
 		t.Fatal("fixture is broken")
+	}
+}
+
+// writeSource lays one source file of the project on disk, creating the
+// directories it needs.
+func writeSource(t *testing.T, root, name, content string) {
+	t.Helper()
+
+	full := filepath.Join(root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s) error = %v", name, err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile(%s) error = %v", name, err)
 	}
 }
 

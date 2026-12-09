@@ -132,7 +132,7 @@ func (c *cli) serveCommand() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			server := transport.NewServer(application.Agent, application.Catalog, application, application, application, os.Stdin, os.Stdout)
+			server := transport.NewServer(application.Agent, application.Catalog, application, application, application, application, os.Stdin, os.Stdout)
 			return server.Serve(ctx)
 		},
 	}

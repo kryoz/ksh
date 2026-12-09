@@ -55,6 +55,7 @@ const (
 	pendingBash          = "bash"
 	pendingRTK           = "rtk"
 	pendingResearch      = "research"
+	pendingDetectLang    = "detect_lang"
 	pendingAbort         = "abort"
 	pendingNewSession    = "new_session"
 	pendingListSessions  = "list_sessions"
@@ -170,6 +171,15 @@ type researchResponse struct {
 	PrefixPinned bool   `json:"prefix_pinned"`
 	Requests     int    `json:"requests"`
 	Text         string `json:"text"`
+}
+
+// detectLangResponse is the data of a detect_lang response: the report is
+// rendered by the server, so the client prints it as it arrives.
+type detectLangResponse struct {
+	Language string `json:"language"`
+	Config   string `json:"config"`
+	Profile  bool   `json:"profile"`
+	Text     string `json:"text"`
 }
 
 // setModelResponse is the data of a set_model response.
@@ -894,6 +904,9 @@ func (m *Model) runSlash(text string) tea.Cmd {
 		}
 		m.notice = "research running: the report arrives when the child run settles"
 		m.send(protocol.CmdResearch, pendingResearch, protocol.ResearchParams{Goal: args})
+	case "detect-lang":
+		m.notice = "scanning the project for its primary language"
+		m.send(protocol.CmdDetectLang, pendingDetectLang, nil)
 	case "new":
 		m.send(protocol.CmdNewSession, pendingNewSession, nil)
 	case "resume":
@@ -1097,6 +1110,12 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		var data researchResponse
 		if decodeData(response.Data, &data) {
 			m.appendRaw(data.Text)
+		}
+	case pendingDetectLang:
+		var data detectLangResponse
+		if decodeData(response.Data, &data) {
+			m.appendRaw(data.Text)
+			m.notice = "primary language: " + data.Language
 		}
 	case pendingListModels:
 		var models []provider.Model
@@ -1749,6 +1768,10 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 		l.setPending(id, pendingResearch)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdResearch,
 			Params: paramsOf(protocol.ResearchParams{Goal: args})})
+	case "detect-lang":
+		l.printf("\n[detect-lang] scanning the project\n")
+		l.setPending(id, pendingDetectLang)
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdDetectLang})
 	default:
 		l.printf("unknown command: /%s\n", name)
 	}
@@ -1877,6 +1900,11 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		}
 	case pendingResearch:
 		var data researchResponse
+		if decodeData(response.Data, &data) {
+			l.print(data.Text + "\n")
+		}
+	case pendingDetectLang:
+		var data detectLangResponse
 		if decodeData(response.Data, &data) {
 			l.print(data.Text + "\n")
 		}
