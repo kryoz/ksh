@@ -34,6 +34,11 @@ const (
 	// bashDrainGrace is how long the reader keeps collecting after the process
 	// exited, bounded so a background child holding the pipe cannot hang the run.
 	bashDrainGrace = 2 * time.Second
+	// bashDefaultTimeout bounds a command the model sent no timeout for.
+	bashDefaultTimeout = 30 * time.Second
+	// bashMaxTimeout is the longest run a model may ask for: a build or a test
+	// suite fits, and a command that hangs is still cut within one turn.
+	bashMaxTimeout = time.Hour
 )
 
 // Bash runs shell commands in the project directory.
@@ -51,13 +56,14 @@ type bashOutput struct {
 	err  error
 }
 
-// NewBash returns a shell tool rooted at dir with a per-command timeout.
+// NewBash returns a shell tool rooted at dir. timeout is the bound of a command
+// the model sent no timeout for; a call may raise it up to bashMaxTimeout.
 func NewBash(root, shell string, timeout time.Duration) *Bash {
 	if shell == "" {
 		shell = "/bin/sh"
 	}
 	if timeout <= 0 {
-		timeout = 30 * time.Second
+		timeout = bashDefaultTimeout
 	}
 	return &Bash{root: root, shell: shell, timeout: timeout}
 }
@@ -88,7 +94,9 @@ func (t *Bash) Description() string {
 
 	return "Run a POSIX shell command in the project directory " + dir + ". The shell starts " +
 		"there, so a command needs no cd to the project, and a cd inside one call does not carry " +
-		"to the next. Returns combined stdout and stderr."
+		"to the next. Returns combined stdout and stderr. A command is killed after " + t.timeout.String() +
+		" unless timeout_seconds (1 to " + fmt.Sprint(int(bashMaxTimeout/time.Second)) +
+		") says otherwise: give a build or a test run the time it needs."
 }
 
 // Schema implements Tool.
@@ -100,7 +108,9 @@ func (t *Bash) Schema() json.RawMessage {
 		},
 		"timeout_seconds": map[string]any{
 			"type":        "integer",
-			"description": "Per-command timeout, capped by the harness default.",
+			"minimum":     1,
+			"maximum":     int(bashMaxTimeout / time.Second),
+			"description": "How long the command may run, in seconds; omit for the default.",
 		},
 	}, "command")
 }
@@ -118,9 +128,9 @@ func (t *Bash) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 		return Result{Content: "command is required", IsError: true}, nil
 	}
 
-	timeout := t.timeout
-	if input.TimeoutSeconds > 0 && time.Duration(input.TimeoutSeconds)*time.Second < timeout {
-		timeout = time.Duration(input.TimeoutSeconds) * time.Second
+	timeout, timeoutErr := bashTimeout(t.timeout, input.TimeoutSeconds)
+	if timeoutErr != nil {
+		return Result{Content: timeoutErr.Error(), IsError: true}, nil
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -182,7 +192,7 @@ func (t *Bash) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 	}
 	if runCtx.Err() == context.DeadlineExceeded {
 		return Result{
-			Content: fmt.Sprintf("%s\ncommand timed out after %s", text, timeout),
+			Content: fmt.Sprintf("%s\ncommand timed out after %s; timeout_seconds may give it up to %s", text, timeout, bashMaxTimeout),
 			IsError: true,
 		}, nil
 	}
@@ -309,4 +319,18 @@ func bashProgressLine(line, partial string) string {
 		runes = runes[len(runes)-bashProgressRunes:]
 	}
 	return string(runes)
+}
+
+// bashTimeout resolves the bound of one command: the tool default when the model
+// sent none, else its value clamped to bashMaxTimeout. The clamp runs in seconds,
+// before the conversion to a Duration, so a huge number cannot wrap negative.
+func bashTimeout(def time.Duration, seconds int) (time.Duration, error) {
+	switch {
+	case seconds == 0:
+		return def, nil
+	case seconds < 0:
+		return 0, fmt.Errorf("timeout_seconds must be a positive integer, got %d", seconds)
+	}
+
+	return min(time.Duration(seconds), bashMaxTimeout/time.Second) * time.Second, nil
 }

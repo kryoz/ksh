@@ -363,8 +363,19 @@ func TestBash(t *testing.T) {
 		{
 			name:    "honours timeout",
 			args:    `{"command":"sleep 3","timeout_seconds":1}`,
-			want:    "timed out",
+			want:    "command timed out after 1s; timeout_seconds may give it up to 1h0m0s",
 			wantErr: true,
+		},
+		{
+			name:    "rejects a negative timeout",
+			args:    `{"command":"echo hello","timeout_seconds":-5}`,
+			want:    "timeout_seconds must be a positive integer, got -5",
+			wantErr: true,
+		},
+		{
+			name: "clamps a huge timeout instead of wrapping",
+			args: `{"command":"echo hello","timeout_seconds":9223372036854775807}`,
+			want: "hello\n",
 		},
 		{
 			name:    "command required",
@@ -399,6 +410,54 @@ func TestBash(t *testing.T) {
 				t.Fatalf("content = %q, want it to contain %q", result.Content, tt.want)
 			}
 		})
+	}
+}
+
+// TestBashTimeoutAboveDefault pins that timeout_seconds raises the bound: a
+// command that outlives the default must finish when the model asked for more.
+func TestBashTimeoutAboveDefault(t *testing.T) {
+	t.Parallel()
+
+	bash := tools.NewBash(t.TempDir(), "/bin/sh", time.Second)
+	result, err := bash.Execute(context.Background(),
+		json.RawMessage(`{"command":"sleep 2; echo done","timeout_seconds":5}`), nil)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("IsError = true, want the command to outlive the default (content %q)", result.Content)
+	}
+	if !strings.Contains(result.Content, "done\n") {
+		t.Fatalf("content = %q, want the whole output", result.Content)
+	}
+}
+
+// TestBashTimeoutDocumented pins what the model is told about the bound: the
+// description names the default and the range, and the schema carries the same
+// range, so a model can ask for a timeout it can actually get.
+func TestBashTimeoutDocumented(t *testing.T) {
+	t.Parallel()
+
+	bash := tools.NewBash(t.TempDir(), "", 90*time.Second)
+	for _, want := range []string{"after 1m30s", "timeout_seconds (1 to 3600)"} {
+		if !strings.Contains(bash.Description(), want) {
+			t.Fatalf("description = %q, want it to say %q", bash.Description(), want)
+		}
+	}
+
+	var schema struct {
+		Properties struct {
+			Timeout struct {
+				Minimum int `json:"minimum"`
+				Maximum int `json:"maximum"`
+			} `json:"timeout_seconds"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(bash.Schema(), &schema); err != nil {
+		t.Fatalf("Schema() is not valid JSON: %v", err)
+	}
+	if got := fmt.Sprintf("%d..%d", schema.Properties.Timeout.Minimum, schema.Properties.Timeout.Maximum); got != "1..3600" {
+		t.Fatalf("timeout_seconds range = %s, want 1..3600", got)
 	}
 }
 
