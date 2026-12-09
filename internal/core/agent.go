@@ -358,6 +358,7 @@ func (a *Agent) runOnce(ctx context.Context, text string) bool {
 		}
 
 		a.addUsage(usage)
+		a.calibrate(plan, usage)
 		a.emit(protocol.EventTurnEnd, protocol.TurnEndData{StopReason: stopReason(calls), Usage: usagePayload(usage)})
 		a.emit(protocol.EventCacheReport, protocol.CacheReportData{Usage: usagePayload(usage)})
 
@@ -654,6 +655,16 @@ func (a *Agent) drainSteers() {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
 		}
 	}
+}
+
+// calibrate folds the measured prompt size of a finished request into the
+// compiler's token factor. The engine counted the tokens of this exact request,
+// so the pair (estimate, measurement) is the only calibration available offline.
+func (a *Agent) calibrate(plan prompt.Plan, usage provider.Usage) {
+	if a.cfg.Compiler == nil {
+		return
+	}
+	a.cfg.Compiler.Calibrate(plan.RawPromptTokens, usage.PromptTokens)
 }
 
 func (a *Agent) addUsage(usage provider.Usage) {

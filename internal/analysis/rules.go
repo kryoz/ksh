@@ -228,7 +228,7 @@ func heavyResult(in ruleInput) []Signal {
 	threshold := in.Opts.WarnSingleResultShare * float64(in.Plan.PromptTokens)
 	var out []Signal
 	for i, msg := range in.Plan.History {
-		tokens := messageTokens(msg)
+		tokens := messageTokens(msg, in.Plan.TokenFactor)
 		if float64(tokens) <= threshold {
 			continue
 		}

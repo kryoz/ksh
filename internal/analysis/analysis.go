@@ -108,6 +108,9 @@ type Totals struct {
 	TailTokens    int     `json:"tail_tokens"`
 	ContextWindow int     `json:"context_window"`
 	WindowUsed    float64 `json:"window_used"`
+	// TokenFactor is the calibration the counts carry: 1 means the bytes/4
+	// estimate went out uncalibrated, so a reader knows the share is a guess.
+	TokenFactor float64 `json:"token_factor"`
 }
 
 // Signal is one finding of one rule, with the action that removes it.
@@ -200,7 +203,7 @@ func sections(plan prompt.Plan) []Section {
 func toolsStat(plan prompt.Plan) ToolsStat {
 	weights := make([]ToolWeight, 0, len(plan.Tools))
 	for _, tool := range plan.Tools {
-		weights = append(weights, ToolWeight{Name: tool.Name, Tokens: toolTokens(tool)})
+		weights = append(weights, ToolWeight{Name: tool.Name, Tokens: toolTokens(tool, plan.TokenFactor)})
 	}
 	sort.SliceStable(weights, func(i, j int) bool {
 		if weights[i].Tokens != weights[j].Tokens {
@@ -222,7 +225,7 @@ func historyStat(plan prompt.Plan) HistoryStat {
 	for _, msg := range plan.History {
 		weights = append(weights, ToolResult{
 			Role:    msg.Role,
-			Tokens:  messageTokens(msg),
+			Tokens:  messageTokens(msg, plan.TokenFactor),
 			Preview: preview(msg.Content),
 		})
 	}
@@ -258,6 +261,10 @@ func totalsOf(plan prompt.Plan) Totals {
 	if used == 0 && plan.Model.ContextWindow > 0 {
 		used = float64(plan.PromptTokens) / float64(plan.Model.ContextWindow)
 	}
+	factor := plan.TokenFactor
+	if factor <= 0 {
+		factor = 1
+	}
 	return Totals{
 		PromptTokens:  plan.PromptTokens,
 		SystemTokens:  plan.SystemTokens,
@@ -266,19 +273,21 @@ func totalsOf(plan prompt.Plan) Totals {
 		TailTokens:    plan.TailTokens,
 		ContextWindow: plan.Model.ContextWindow,
 		WindowUsed:    used,
+		TokenFactor:   factor,
 	}
 }
 
-// messageTokens weights one history entry the same way the compiler prices
-// the whole history, framing overhead included.
-func messageTokens(msg provider.Message) int {
-	return prompt.EstimateHistoryTokens([]provider.Message{msg})
+// messageTokens weights one history entry the same way the compiler prices the
+// whole history, framing overhead included, on the engine's tokenizer.
+func messageTokens(msg provider.Message, factor float64) int {
+	return prompt.ScaleTokens(prompt.EstimateHistoryTokens([]provider.Message{msg}), factor)
 }
 
 // toolTokens estimates one tool schema: name, description and parameter
-// schema are the bytes that reach the provider.
-func toolTokens(tool provider.ToolSpec) int {
-	return prompt.EstimateTokens(tool.Name + tool.Description + string(tool.Parameters))
+// schema are the bytes that reach the provider, scaled the way the plan scales
+// its counts.
+func toolTokens(tool provider.ToolSpec, factor float64) int {
+	return prompt.ScaleTokens(prompt.EstimateTokens(tool.Name+tool.Description+string(tool.Parameters)), factor)
 }
 
 // preview renders the first previewRunes runes of content on one line so a TUI

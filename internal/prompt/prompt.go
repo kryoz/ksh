@@ -35,6 +35,11 @@ const (
 // LayerJoin separates two layers of the same slot.
 const LayerJoin = "\n\n"
 
+// calibrateWeight is the share a new measurement takes in the token factor: the
+// rest stays with the history of readings, so the factor walks toward the
+// engine's tokenizer instead of jumping on the last request.
+const calibrateWeight = 0.3
+
 // Layer is one compiled piece of the system prompt.
 type Layer struct {
 	Slot      string `json:"slot"`
@@ -68,8 +73,15 @@ type Plan struct {
 	PrefixHash      string              `json:"prefix_hash"`
 	PrevPrefixHash  string              `json:"prev_prefix_hash"`
 	CacheableTokens int                 `json:"cacheable_tokens"`
-	PromptTokens    int                 `json:"prompt_tokens"`
-	WindowUsed      float64             `json:"window_used"`
+	// RawPromptTokens is the uncalibrated estimate: the section counts before the
+	// token factor was folded in. A measured usage count divides by this number,
+	// not by the scaled one, so the ratio it yields is the factor itself.
+	RawPromptTokens int     `json:"raw_prompt_tokens"`
+	PromptTokens    int     `json:"prompt_tokens"`
+	WindowUsed      float64 `json:"window_used"`
+	// TokenFactor is the ratio the section counts were scaled by: 1 means the
+	// bytes/4 estimate went out uncalibrated.
+	TokenFactor float64 `json:"token_factor"`
 	// Prefix carries the shared-prefix pinning state. The runner that knows it
 	// fills it; the provider never does, so the analytics stay free of HTTP.
 	Prefix PrefixPin `json:"prefix"`
@@ -112,6 +124,11 @@ type Options struct {
 	// time.Now there would move the layer and void the provider cache. When set
 	// it wins over Now.
 	Stamp time.Time
+	// TokenFactor seeds the token calibration of a compiler: the measured-to-
+	// estimated ratio the parent measured, handed to a child compiler so both
+	// count tokens the same way. 0 means no measurement, which is the raw
+	// bytes/4 estimate.
+	TokenFactor float64
 }
 
 // Compiler turns prompt files, tools and history into a Plan.
@@ -144,6 +161,11 @@ type Compiler struct {
 	// stamp is the session clock the environment layer and the variables were
 	// built from, kept so a child compiler can be built on the same one.
 	stamp time.Time
+	// factor is the measured-to-estimated token ratio of the model: the engine's
+	// tokenizer counted this many tokens where the bytes/4 estimate counted one.
+	// It is the calibration of DESIGN 6.4, fed by the core from usage.prompt_tokens
+	// after every turn. 0 means no measurement, which is the raw estimate.
+	factor float64
 }
 
 // New returns a compiler for the given layout.
@@ -160,7 +182,7 @@ func New(opts Options) *Compiler {
 
 	// One stamp for the session: the environment layer and the template
 	// variables must agree, and neither may move between requests.
-	compiler := &Compiler{opts: opts}
+	compiler := &Compiler{opts: opts, factor: opts.TokenFactor}
 	stamp := opts.Stamp
 	if stamp.IsZero() {
 		stamp = opts.Now()
@@ -172,11 +194,44 @@ func New(opts Options) *Compiler {
 	return compiler
 }
 
-// SetModel updates the model used for window and cache accounting.
+// SetModel updates the model used for window and cache accounting. The token
+// factor describes the tokenizer of the model that measured it, so a switch
+// starts the calibration over.
 func (c *Compiler) SetModel(model provider.Model) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	c.opts.Model = model
+	c.factor = 0
+}
+
+// Calibrate folds one measured request into the token factor: the engine counted
+// measured tokens for a prompt the compiler estimated at raw tokens. The reading
+// is averaged with the previous one, so a single atypical request cannot move the
+// window share by a large step. A non-positive side is a request the engine did
+// not measure, and changes nothing.
+func (c *Compiler) Calibrate(raw, measured int) {
+	if raw <= 0 || measured <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	ratio := float64(measured) / float64(raw)
+	if c.factor == 0 {
+		c.factor = ratio
+		return
+	}
+	c.factor += (ratio - c.factor) * calibrateWeight
+}
+
+// tokenFactorLocked returns the factor with the "no measurement" case resolved to
+// the raw estimate. The caller holds the lock.
+func (c *Compiler) tokenFactorLocked() float64 {
+	if c.factor <= 0 {
+		return 1
+	}
+	return c.factor
 }
 
 // ChildOptions returns the options of this compiler with the session clock
@@ -188,6 +243,7 @@ func (c *Compiler) ChildOptions() Options {
 
 	out := c.opts
 	out.Stamp = c.stamp
+	out.TokenFactor = c.factor
 
 	return out
 }
@@ -212,26 +268,36 @@ func (c *Compiler) Compile(tools []provider.ToolSpec, history []provider.Message
 		}
 	}
 
-	plan := Plan{
-		Layers:        layers,
-		System:        system,
-		SystemTokens:  EstimateTokens(system),
-		Tools:         tools,
-		ToolsJSON:     toolsJSON,
-		ToolsTokens:   EstimateTokens(toolsJSON),
-		History:       history,
-		HistoryTokens: EstimateHistoryTokens(history),
-		Tail:          tail,
-		TailTokens:    EstimateTokens(tail),
-		Model:         c.opts.Model,
+	// The factor is the calibration of DESIGN 6.4: it puts the bytes/4 estimate on
+	// the engine's tokenizer, so every count in the plan reads as the engine
+	// counts it. The raw total stays as the denominator of the next measurement.
+	factor := c.tokenFactorLocked()
+	raw := EstimateTokens(system) + EstimateTokens(toolsJSON) + EstimateHistoryTokens(history) + EstimateTokens(tail)
+	for i := range layers {
+		layers[i].Tokens = ScaleTokens(layers[i].Tokens, factor)
 	}
-	plan.PrevPrefixHash = c.prev
-	plan.PrefixHash = prefixHash(toolsJSON, layers)
+	plan := Plan{
+		Layers:          layers,
+		System:          system,
+		SystemTokens:    ScaleTokens(EstimateTokens(system), factor),
+		Tools:           tools,
+		ToolsJSON:       toolsJSON,
+		ToolsTokens:     ScaleTokens(EstimateTokens(toolsJSON), factor),
+		History:         history,
+		HistoryTokens:   ScaleTokens(EstimateHistoryTokens(history), factor),
+		Tail:            tail,
+		TailTokens:      ScaleTokens(EstimateTokens(tail), factor),
+		Model:           c.opts.Model,
+		RawPromptTokens: raw,
+		TokenFactor:     factor,
+	}
 	plan.CacheableTokens = plan.ToolsTokens + plan.SystemTokens
-	plan.PromptTokens = plan.CacheableTokens + plan.HistoryTokens + plan.TailTokens
+	plan.PromptTokens = plan.SystemTokens + plan.ToolsTokens + plan.HistoryTokens + plan.TailTokens
 	if plan.Model.ContextWindow > 0 {
 		plan.WindowUsed = float64(plan.PromptTokens) / float64(plan.Model.ContextWindow)
 	}
+	plan.PrevPrefixHash = c.prev
+	plan.PrefixHash = prefixHash(toolsJSON, layers)
 
 	c.prev = plan.PrefixHash
 	return plan, nil
@@ -435,4 +501,19 @@ func EstimateHistoryTokens(messages []provider.Message) int {
 		}
 	}
 	return total
+}
+
+// ScaleTokens puts an estimate on the engine's tokenizer. A factor of 1, or one
+// the compiler never measured, leaves the number as it stands, so an
+// uncalibrated session reports the raw estimate. Analytics weight one history
+// entry with the same estimate the compiler priced the whole prompt with, so it
+// scales through this function too.
+func ScaleTokens(tokens int, factor float64) int {
+	if factor <= 0 {
+		factor = 1
+	}
+	if factor == 1 || tokens <= 0 {
+		return tokens
+	}
+	return int(float64(tokens)*factor + 0.5)
 }

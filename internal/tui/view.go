@@ -368,10 +368,10 @@ func formatReport(report analysis.Report, styled bool) string {
 		}
 	}
 
-	fmt.Fprintf(&b, "  totals     prompt %d system %d tools %d history %d tail %d window %d used %.1f%%\n",
+	fmt.Fprintf(&b, "  totals     prompt %d system %d tools %d history %d tail %d window %d used %.1f%% (x%.3f)\n",
 		report.Totals.PromptTokens, report.Totals.SystemTokens, report.Totals.ToolsTokens,
 		report.Totals.HistoryTokens, report.Totals.TailTokens, report.Totals.ContextWindow,
-		report.Totals.WindowUsed*100)
+		report.Totals.WindowUsed*100, report.Totals.TokenFactor)
 
 	verdict := "  verdict    " + report.Verdict + "\n"
 	b.WriteString(paint(styled, severityStyle(report.Verdict), verdict))

@@ -748,3 +748,113 @@ func TestChildCompilerSharesThePrefix(t *testing.T) {
 		t.Fatal("a fresh clock left the environment layer unchanged, so the test proves nothing")
 	}
 }
+
+// TestTokenCalibration is the window-share fix: the bytes/4 estimate is scaled by
+// the ratio the engine measured, so a share reads as the engine counts, not as the
+// estimate guesses.
+func TestTokenCalibration(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePromptFile(t, dir, "SYSTEM.md", strings.Repeat("a", 400))
+
+	// steps are the ratios to feed the compiler: the engine is asked to have
+	// counted ratio * raw tokens for the request the compiler just estimated. A
+	// ratio of 0 stands for a request the engine did not measure.
+	cases := []struct {
+		name      string
+		steps     []float64
+		wantRatio float64
+	}{
+		{
+			name:      "no measurement keeps the raw estimate",
+			wantRatio: 1,
+		},
+		{
+			name:      "the first measurement sets the ratio",
+			steps:     []float64{1.5},
+			wantRatio: 1.5,
+		},
+		{
+			name:      "a second measurement walks toward its ratio",
+			steps:     []float64{1.5, 2.0},
+			wantRatio: 1.65,
+		},
+		{
+			name:      "an unmeasured request changes nothing",
+			steps:     []float64{1.5, 0},
+			wantRatio: 1.5,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			compiler := prompt.New(prompt.Options{
+				ProjectDir:   dir,
+				ContextFiles: []string{},
+				Model:        provider.Model{ID: "m", ContextWindow: 100000},
+			})
+
+			for _, ratio := range tc.steps {
+				plan, err := compiler.Compile(nil, nil, "")
+				if err != nil {
+					t.Fatalf("Compile() error = %v", err)
+				}
+				compiler.Calibrate(plan.RawPromptTokens, int(float64(plan.RawPromptTokens)*ratio))
+			}
+
+			plan, err := compiler.Compile(nil, nil, "")
+			if err != nil {
+				t.Fatalf("Compile() error = %v", err)
+			}
+			// The measured count is an integer, so the ratio it yields carries the
+			// rounding of that count: the factor is compared with a tolerance.
+			if diff := plan.TokenFactor - tc.wantRatio; diff > 1e-3 || diff < -1e-3 {
+				t.Fatalf("TokenFactor = %v, want %v", plan.TokenFactor, tc.wantRatio)
+			}
+			want := prompt.ScaleTokens(plan.RawPromptTokens, plan.TokenFactor)
+			if plan.PromptTokens != want {
+				t.Fatalf("PromptTokens = %d, want %d at factor %v", plan.PromptTokens, want, plan.TokenFactor)
+			}
+			wantUsed := float64(want) / 100000
+			if diff := plan.WindowUsed - wantUsed; diff > 1e-9 || diff < -1e-9 {
+				t.Fatalf("WindowUsed = %v, want %v", plan.WindowUsed, wantUsed)
+			}
+			if plan.SystemTokens+plan.ToolsTokens+plan.HistoryTokens+plan.TailTokens != plan.PromptTokens {
+				t.Fatalf("sections %d do not add up to prompt %d",
+					plan.SystemTokens+plan.ToolsTokens+plan.HistoryTokens+plan.TailTokens, plan.PromptTokens)
+			}
+		})
+	}
+}
+
+// TestChildCompilerInheritsCalibration pins the research child: it counts tokens
+// the way the parent measured them.
+func TestChildCompilerInheritsCalibration(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writePromptFile(t, dir, "SYSTEM.md", "guidelines")
+
+	parent := prompt.New(prompt.Options{
+		ProjectDir:   dir,
+		ContextFiles: []string{},
+		Model:        provider.Model{ID: "m", ContextWindow: 100000},
+	})
+	plan, err := parent.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	parent.Calibrate(plan.RawPromptTokens, plan.RawPromptTokens*2)
+
+	child := prompt.New(parent.ChildOptions())
+	childPlan, err := child.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if childPlan.TokenFactor != 2 {
+		t.Fatalf("child token factor = %v, want the parent's 2", childPlan.TokenFactor)
+	}
+}

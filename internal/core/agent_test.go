@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kryoz/ksh/internal/analysis"
 	"github.com/kryoz/ksh/internal/anchor"
 	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/prompt"
@@ -291,6 +292,46 @@ func TestAgentBlockedByAnalytics(t *testing.T) {
 	}
 	if len(sess.Messages()) != 1 {
 		t.Fatalf("session messages = %+v, want only the user message", sess.Messages())
+	}
+}
+
+// TestAgentCalibratesWindowShare pins the loop the status bar depends on: the
+// prompt count the engine measured calibrates the estimate, so the report of the
+// next request shows the window share as the engine counts it.
+func TestAgentCalibratesWindowShare(t *testing.T) {
+	t.Parallel()
+
+	// The engine claims a prompt twice the size of the bytes/4 estimate.
+	analyze := func(plan prompt.Plan) (json.RawMessage, string) {
+		raw, err := json.Marshal(analysis.Analyze(plan, analysis.Options{}))
+		if err != nil {
+			return nil, "ok"
+		}
+		return raw, "ok"
+	}
+	agent, _, _ := newAgent(t, []([]provider.Event){
+		provider.TextTurn("first", provider.Usage{PromptTokens: 8192, CompletionTokens: 1}),
+	}, analyze)
+
+	if err := agent.Prompt(context.Background(), "hi"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	collect(t, agent, protocol.EventAgentSettled)
+
+	raw, _, err := agent.Preview()
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	var report analysis.Report
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("decoding the report: %v", err)
+	}
+	if report.Totals.TokenFactor <= 1 {
+		t.Fatalf("token factor = %v, want the measured ratio above 1", report.Totals.TokenFactor)
+	}
+	if report.Totals.PromptTokens < 4096 {
+		t.Fatalf("prompt tokens = %d, want the calibrated size of the measured prompt",
+			report.Totals.PromptTokens)
 	}
 }
 
