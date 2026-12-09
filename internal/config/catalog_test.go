@@ -120,22 +120,3 @@ func TestLoadCatalogRejectsBrokenJSON(t *testing.T) {
 		t.Fatal("LoadCatalog() expected error for broken JSON")
 	}
 }
-
-func TestTrustRoundTrip(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	root := t.TempDir()
-	if config.IsTrusted(root) {
-		t.Fatal("IsTrusted() = true before trusting")
-	}
-	if err := config.Trust(root); err != nil {
-		t.Fatalf("Trust() error = %v", err)
-	}
-	if !config.IsTrusted(root) {
-		t.Fatal("IsTrusted() = false after Trust()")
-	}
-	if config.IsTrusted(t.TempDir()) {
-		t.Fatal("IsTrusted() = true for an unrelated directory")
-	}
-}

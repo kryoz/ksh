@@ -1,5 +1,5 @@
 // Package config loads layered configuration: the model catalog, template
-// variables and project trust, from the global and project directories.
+// variables, from the global and project directories.
 package config
 
 import (
@@ -200,56 +200,4 @@ func DefaultPaths(root string) (globalDir, projectDir string) {
 	}
 	projectDir = filepath.Join(root, ".ksh")
 	return globalDir, projectDir
-}
-
-// IsTrusted reports whether the project root was approved by the user.
-func IsTrusted(root string) bool {
-	entries, err := os.ReadFile(trustPath())
-	if err != nil {
-		return false
-	}
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(entries), "\n") {
-		if strings.TrimSpace(line) == abs {
-			return true
-		}
-	}
-	return false
-}
-
-// Trust marks the project root as approved.
-func Trust(root string) error {
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return fmt.Errorf("resolving project root: %w", err)
-	}
-	if IsTrusted(abs) {
-		return nil
-	}
-
-	path := trustPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("creating trust directory: %w", err)
-	}
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("opening trust file: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-
-	if _, err := fmt.Fprintf(file, "%s\n", abs); err != nil {
-		return fmt.Errorf("writing trust entry: %w", err)
-	}
-	return nil
-}
-
-func trustPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".ksh", "trust.txt")
-	}
-	return filepath.Join(home, ".ksh", "trust.txt")
 }

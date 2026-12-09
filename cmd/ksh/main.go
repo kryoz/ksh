@@ -10,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/kryoz/ksh/internal/app"
-	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/transport"
 	"github.com/kryoz/ksh/internal/tui"
@@ -51,7 +50,6 @@ func newRootCommand() *cobra.Command {
 		c.printCommand(),
 		c.analyzeCommand(),
 		c.modelsCommand(),
-		c.trustCommand(),
 	)
 
 	// Runtime failures are operational, not usage mistakes: printing the
@@ -250,24 +248,3 @@ func (c *cli) modelsCommand() *cobra.Command {
 	}
 }
 
-func (c *cli) trustCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "trust",
-		Short: "Mark the project directory as trusted",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			root := c.root
-			if root == "" {
-				root = "."
-			}
-			abs, err := os.Getwd()
-			if err == nil && root == "." {
-				root = abs
-			}
-			if err := config.Trust(root); err != nil {
-				return err
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "trusted: %s\n", root)
-			return nil
-		},
-	}
-}

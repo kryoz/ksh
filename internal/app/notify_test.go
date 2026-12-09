@@ -20,7 +20,7 @@ func TestFileChangedNamesAMissingCheck(t *testing.T) {
 			"go": {Name: "ghost", Language: "go", Command: "ksh-ghost-lsp", Extensions: []string{".go"}},
 		},
 	}
-	checks := &languageChecks{servers: lsp.NewManager(t.TempDir(), config, true)}
+	checks := &languageChecks{servers: lsp.NewManager(t.TempDir(), config)}
 	defer func() { _ = checks.servers.Close() }()
 
 	first := checks.FileChanged(context.Background(), "a.go")
@@ -42,7 +42,7 @@ func TestFileChangedNamesAMissingCheck(t *testing.T) {
 func TestFileChangedNamesDisabledChecks(t *testing.T) {
 	t.Parallel()
 
-	checks := &languageChecks{servers: lsp.NewManager(t.TempDir(), lsp.Config{Enabled: false}, false)}
+	checks := &languageChecks{servers: lsp.NewManager(t.TempDir(), lsp.Config{Enabled: false})}
 
 	report := checks.FileChanged(context.Background(), "a.go")
 	if !strings.Contains(report, "switched off") || !strings.Contains(report, "NOT checked") {

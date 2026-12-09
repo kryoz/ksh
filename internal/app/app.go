@@ -209,7 +209,7 @@ func newServers(globalDir, projectDir, root string) (*lsp.Manager, error) {
 		return nil, err
 	}
 
-	return lsp.NewManager(root, configured, config.IsTrusted(root)), nil
+	return lsp.NewManager(root, configured), nil
 }
 
 // languageChecks adapts the language server manager to the two hooks the
@@ -230,7 +230,7 @@ func (c *languageChecks) FileChanged(ctx context.Context, path string) string {
 	switch {
 	case errors.Is(err, lsp.ErrDisabled):
 		return c.notice("disabled",
-			"Language server checks are switched off in this project (lsp.enabled, or the project is not trusted). Edits here are NOT checked, which is not a clean result.")
+			"Language server checks are switched off in this project (lsp.enabled). Edits here are NOT checked, which is not a clean result.")
 	case err != nil && !errors.Is(err, lsp.ErrNoServer):
 		return c.notice("check-failed:"+filepath.Ext(path),
 			fmt.Sprintf("%s: the language server check failed: %v. This edit was NOT checked, which is not a clean result.", path, err))

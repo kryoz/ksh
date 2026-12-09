@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// ErrDisabled means the feature is switched off, by configuration or by an
-// untrusted project. Callers treat it as "no check", never as a failure.
+// ErrDisabled means the feature is switched off by configuration. Callers
+// treat it as "no check", never as a failure.
 var ErrDisabled = errors.New("language server checks are disabled")
 
 // ErrClosedManager means the manager was closed while a check was starting.
@@ -31,9 +31,6 @@ type Manager struct {
 
 	mu      sync.Mutex
 	servers map[string]*Server
-	// trusted gates starting processes at all: a server command may come from
-	// the project's own node_modules, so it runs only in an approved project.
-	trusted bool
 	idle    chan struct{}
 	closed  bool
 	// failures remembers why a server refused to start, so a missing binary
@@ -42,12 +39,11 @@ type Manager struct {
 }
 
 // NewManager returns a manager for one project root.
-func NewManager(root string, config Config, trusted bool) *Manager {
+func NewManager(root string, config Config) *Manager {
 	m := &Manager{
 		root:    root,
 		config:  config.withDefaults(),
 		servers: map[string]*Server{},
-		trusted: trusted,
 		idle:    make(chan struct{}),
 	}
 	go m.reapIdle()
@@ -60,7 +56,7 @@ func (m *Manager) Config() Config { return m.config }
 
 // Enabled reports whether checks can run at all in this project.
 func (m *Manager) Enabled() bool {
-	return m.config.Enabled && m.trusted
+	return m.config.Enabled
 }
 
 // Check syncs one file to its language server, waits for the server to settle,

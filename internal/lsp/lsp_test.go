@@ -80,7 +80,7 @@ func newTestManager(t *testing.T, env map[string]string) (*Manager, string) {
 	}
 	config.Timeouts.Initialize = 10 * time.Second
 
-	manager := NewManager(root, config, true)
+	manager := NewManager(root, config)
 	t.Cleanup(func() { _ = manager.Close() })
 
 	return manager, root
@@ -198,20 +198,21 @@ func TestCheckRefusesUnownedFile(t *testing.T) {
 	}
 }
 
-func TestCheckDisabledWhenUntrusted(t *testing.T) {
+func TestCheckDisabledWhenSwitchedOff(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
 	config := DefaultConfig()
+	config.Enabled = false
 	config.Servers = map[string]ServerDef{
 		"go": {Name: "fake", Language: "go", Command: fakeServer, Extensions: []string{".go"}},
 	}
 
-	manager := NewManager(root, config, false)
+	manager := NewManager(root, config)
 	defer func() { _ = manager.Close() }()
 
 	if _, _, err := manager.Check(context.Background(), "a.go", fastSettle()); !errors.Is(err, ErrDisabled) {
-		t.Fatalf("Check() error = %v, want ErrDisabled in an untrusted project", err)
+		t.Fatalf("Check() error = %v, want ErrDisabled when the feature is off", err)
 	}
 }
 
@@ -236,7 +237,7 @@ func TestCheckReportsMissingServer(t *testing.T) {
 		t.Fatalf("writing a.go: %v", err)
 	}
 
-	manager := NewManager(root, config, true)
+	manager := NewManager(root, config)
 	defer func() { _ = manager.Close() }()
 
 	_, _, err := manager.Check(context.Background(), "a.go", fastSettle())
@@ -257,7 +258,7 @@ func TestRootForStopsAtMarker(t *testing.T) {
 		t.Fatalf("writing go.mod: %v", err)
 	}
 
-	manager := NewManager(root, DefaultConfig(), true)
+	manager := NewManager(root, DefaultConfig())
 	defer func() { _ = manager.Close() }()
 
 	if got := manager.rootFor(nested, []string{"go.mod"}); got != root {
@@ -391,7 +392,7 @@ func TestServerStartFailureIsRemembered(t *testing.T) {
 	config.Servers = map[string]ServerDef{
 		"go": {Name: "ghost", Language: "go", Command: "ksh-ghost-lsp", Extensions: []string{".go"}},
 	}
-	manager := NewManager(root, config, true)
+	manager := NewManager(root, config)
 	defer func() { _ = manager.Close() }()
 
 	path := filepath.Join(root, "a.go")

@@ -50,8 +50,8 @@ type Settle struct {
 
 // Config is the LSP section of the harness configuration.
 type Config struct {
-	// Enabled gates the whole feature. It is on by default and off when the
-	// project is untrusted, because starting a server runs project binaries.
+	// Enabled gates the whole feature. It is on by default: starting a server
+	// runs project binaries, so a project that does not want them turns it off.
 	Enabled bool
 	// Servers maps a language key to its server. An empty map means Defaults.
 	Servers map[string]ServerDef

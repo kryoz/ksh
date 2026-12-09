@@ -28,10 +28,11 @@ func TestAppRunsWithFakeModel(t *testing.T) {
 	if application.Model.ID != "demo" {
 		t.Fatalf("Model.ID = %q, want demo", application.Model.ID)
 	}
-	// The page reader is always on; the search tool needs a configured
-	// backend, which the isolated test home does not provide.
-	if got := application.Agent.Tools().Names(); len(got) != 10 {
-		t.Fatalf("Tools().Names() = %v, want ten tools", got)
+	// The page reader is always on, and so are the language server checks; the
+	// search tool needs a configured backend, which the isolated test home does
+	// not provide.
+	if got := application.Agent.Tools().Names(); len(got) != 11 {
+		t.Fatalf("Tools().Names() = %v, want eleven tools", got)
 	}
 
 	if err := application.Agent.Prompt(context.Background(), "hello"); err != nil {
