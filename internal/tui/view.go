@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kryoz/ksh/internal/analysis"
-	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/session"
 )
@@ -35,24 +34,29 @@ func helpText() string {
 	b.WriteString(`
 Keys:
   enter             submit (alt+enter inserts a newline)
-  tab               complete a slash command, cycle the candidates
+  tab               complete a slash command, @ a file, cycle the candidates
   shift+tab         cycle the candidates back
-  up / down         move the completion selection
-  esc               close the completion menu
+  up / down         prompt history (the completion selection while the menu is open)
+  esc               close the menu, leave the ! shell and => queue modes
+  ctrl+g            edit the draft in the editor (editor.command)
   ctrl+t            expand or collapse thinking blocks
-  ctrl+c            abort the running turn, quit when idle
+  wheel             scroll the transcript (alt+wheel scrolls five times as fast)
+  pgup / pgdown     scroll the transcript a page
+  ctrl+up / down    scroll the transcript one line
+  alt+pgup / down   jump to the previous or next prompt
+  ctrl+home / end   scroll the transcript to its start, or to the end and follow it
   ctrl+d            quit
 `)
 	return b.String()
 }
 
-// View renders the transcript, the input and the status bar.
+// View renders the transcript, the input form and the status bar.
 func (m Model) View() string {
 	if m.quitting {
 		return ""
 	}
 
-	parts := []string{m.viewport.View(), m.input.View()}
+	parts := []string{m.transcriptView(), m.composerView()}
 	if m.menu.open() {
 		parts = append(parts, m.menuView())
 	}
@@ -60,12 +64,88 @@ func (m Model) View() string {
 	if m.notice != "" {
 		parts = append(parts, noticeStyle().Render(glyphWarning+" "+m.notice))
 	}
+
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 // menuView renders the open completion menu under the input.
 func (m Model) menuView() string {
 	return renderMenu(m.menu, true)
+}
+
+// composerView renders the input form: the draft inside a frame, with the hint
+// strip naming the keys that drive it. The frame is the composer's own: the
+// transcript above it never moves, and the form grows with the draft.
+func (m Model) composerView() string {
+	s := skin{styled: true}
+	// The text area pads its view to the last line, which would leave a blank
+	// row between the draft and the hint strip.
+	body := strings.TrimRight(m.input.View(), "\n")
+	hint := fitLine(m.hintLine(), max(m.termWidth-composerChromeCols-2, 0))
+
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(colorBorder)).
+		Padding(0).
+		Width(max(m.termWidth-composerChromeCols, 0)).
+		Render(body + "\n" + s.dim(hint))
+}
+
+// fitLine cuts text to the cells a single row has, so the hint strip is always
+// one line: a wrapped hint would make the composer taller than the layout
+// budgeted for it and shift the transcript.
+func fitLine(text string, width int) string {
+	if width <= 0 || ansi.StringWidth(text) <= width {
+		return text
+	}
+	if width <= 1 {
+		return " "
+	}
+
+	runes := []rune(text)
+	used := 0
+	for index, r := range runes {
+		next := ansi.StringWidth(string(r))
+		if used+next > width-1 {
+			return strings.TrimRight(string(runes[:index]), " ") + glyphEllipsis
+		}
+		used += next
+	}
+
+	return text
+}
+
+// hintLine is the one line under the draft: the keys that apply to what is
+// typed now, so the form says what it can do with the text it holds.
+func (m Model) hintLine() string {
+	switch m.mode {
+	case modeBash:
+		return "! shell command · enter runs it · esc leaves the mode"
+	case modeQueue:
+		return "=> queued after this turn · enter sends it · esc leaves the mode"
+	}
+
+	if m.menu.open() {
+		return "tab cycles · enter keeps it · esc closes"
+	}
+	if m.history.browsing() {
+		return "history · up and down walk it · enter edits it"
+	}
+
+	return "enter sends · alt+enter newline · tab completes · @ files · ! shell · => queue · up history · ctrl+g editor"
+}
+
+// composerHeight is how many terminal lines the composer takes, its frame and
+// hint strip included. It counts the rows the text area really renders, so a
+// placeholder or a draft that wraps cannot make the form taller than the layout
+// paid for.
+func (m Model) composerHeight() int {
+	return m.inputLines() + composerFrameLines
+}
+
+// inputLines is the rows the text area renders for the current draft.
+func (m Model) inputLines() int {
+	return strings.Count(strings.TrimRight(m.input.View(), "\n"), "\n") + 1
 }
 
 // renderMenu is the menu body: a header naming the keys that drive it, then the
@@ -79,13 +159,17 @@ func renderMenu(list menu, styled bool) string {
 	}
 	end := min(start+maxMenuItems, len(list.items))
 
+	// A file candidate is a path, which needs more room than a command name.
+	column := completionColumn
+	if list.file {
+		column = fileColumn
+	}
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "  %s %s\n",
-		s.accent("completions"),
-		s.dim("tab cycles, enter keeps it, esc closes"))
+	fmt.Fprintf(&b, "  %s %s\n", s.accent(menuHeader(list)), s.dim("tab cycles, enter keeps it, esc closes"))
 	for index := start; index < end; index++ {
 		item := list.items[index]
-		name := fmt.Sprintf("%-*s", completionColumn, clipped(strings.TrimRight(item.value, " "), completionColumn))
+		name := fmt.Sprintf("%-*s", column, clipped(strings.TrimRight(item.value, " "), column))
 		note := oneLine(item.note, 60)
 		if index != list.index {
 			fmt.Fprintf(&b, "   %s %s\n", name, s.muted(note))
@@ -96,11 +180,24 @@ func renderMenu(list menu, styled bool) string {
 	if hidden := len(list.items) - end; hidden > 0 {
 		fmt.Fprintf(&b, "     %s\n", s.dim(fmt.Sprintf("+%d more", hidden)))
 	}
+
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// menuHeader names what the menu is offering, so the list is not a mystery
+// block of words under the draft.
+func menuHeader(list menu) string {
+	if list.file {
+		return "files"
+	}
+
+	return "commands"
+}
+
 // statusBar is the one line the client keeps at the bottom: the model, the run
-// state, the tool call the model is writing, and the counts of the last turn.
+// state, and the counts of the last turn. A tool call the model is writing is
+// not a segment of it: the call has its card in the transcript from the first
+// fragment of its arguments.
 // Segments are dropped from the least informative end when the terminal is too
 // narrow, because a wrapped status line would push the transcript out of view.
 func (m Model) statusBar() string {
@@ -114,21 +211,30 @@ func (m Model) statusBar() string {
 		s.paint(colorStyle(colorModel), m.status.modelID),
 		state,
 	}
-	if m.status.generating != "" {
-		kept = append(kept, s.warning(glyphRunning+" "+m.status.generating))
-	}
 	if summary := usageSummary(m.status.usage); summary != "" {
 		kept = append(kept, s.dim(summary))
 	}
-
-	droppable := make([]string, 0, 2)
-	if m.status.turns > 0 {
-		droppable = append(droppable, s.dim(fmt.Sprintf("turn %d %s", m.status.turns, m.status.stopReason)))
+	if summary := speedSummary(s, m.status.speed); summary != "" {
+		kept = append(kept, summary)
 	}
+	if summary := windowSummary(m.status.windowUsed, m.status.contextWindow); summary != "" {
+		if m.status.windowUsed >= analysis.DefaultWarnWindowUsed {
+			kept = append(kept, s.warning(summary))
+		} else {
+			kept = append(kept, s.dim(summary))
+		}
+	}
+
+	// Scrolled back is a state the user must not miss: the tail is off screen.
+	if below := m.linesBelow(); below > 0 {
+		kept = append(kept, s.accent(fmt.Sprintf("%s %d %s below", glyphDown, below, pluralize(below, "line"))))
+	}
+
+	droppable := make([]string, 0, 1)
 	droppable = append(droppable, s.dim(fmt.Sprintf("queue %d/%d", m.status.steer, m.status.followUp)))
 
 	line := joinStatus(kept, droppable)
-	for m.viewport.Width > 0 && ansi.StringWidth(line) > m.viewport.Width && len(droppable) > 0 {
+	for m.termWidth > 0 && ansi.StringWidth(line) > m.termWidth && len(droppable) > 0 {
 		droppable = droppable[1:]
 		line = joinStatus(kept, droppable)
 	}
@@ -145,27 +251,63 @@ func joinStatus(kept, droppable []string) string {
 	return strings.Join(parts, sepDot)
 }
 
-// generatingSummary is the status-bar form of a tool call the model is still
-// writing: what it is, and how much of it has arrived.
-func generatingSummary(data protocol.ToolCallDeltaData) string {
-	name := data.Name
-	if name == "" {
-		name = "tool call"
-	}
-
-	return fmt.Sprintf("%s %s, %d %s",
-		name, humanBytes(data.Bytes), data.Lines, pluralize(data.Lines, "line"))
-}
-
-// usageSummary is the last token and cache counts.
+// usageSummary is the last token and cache counts. The cache write count is not
+// shown: OpenAI-compatible providers never report it, so it reads as a constant
+// zero and says nothing.
 func usageSummary(usage provider.Usage) string {
-	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 &&
-		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
+	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.CacheReadTokens == 0 {
 		return ""
 	}
 
-	return fmt.Sprintf("in %d out %d cache r%d/w%d",
-		usage.PromptTokens, usage.CompletionTokens, usage.CacheReadTokens, usage.CacheWriteTokens)
+	if usage.CacheReadTokens == 0 {
+		return fmt.Sprintf("in %d out %d", usage.PromptTokens, usage.CompletionTokens)
+	}
+	return fmt.Sprintf("in %d out %d cache r%d",
+		usage.PromptTokens, usage.CompletionTokens, usage.CacheReadTokens)
+}
+
+// speedSummary is the endpoint's prefill and decode rates, each rate in its own
+// color so the reading speed and the writing speed are told apart at a glance.
+// A rate the endpoint did not report is left out, and a reading that carried no
+// numbers at all shows nothing: an engine that has read no tokens is not a
+// stalled one.
+func speedSummary(s skin, speed provider.Speed) string {
+	parts := make([]string, 0, 3)
+	if speed.PrefillTokS > 0 {
+		parts = append(parts, s.paint(colorStyle(colorPrefill), "p "+rateText(speed.PrefillTokS)))
+	}
+	if speed.DecodeTokS > 0 {
+		parts = append(parts, s.paint(colorStyle(colorDecode), "d "+rateText(speed.DecodeTokS)))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	parts = append(parts, s.dim("tok/s"))
+
+	return strings.Join(parts, " ")
+}
+
+// rateText is one tokens-per-second rate: the whole number it stands for, kept
+// short so the status line fits a narrow terminal.
+func rateText(rate float64) string {
+	switch {
+	case rate >= 1000:
+		return fmt.Sprintf("%.1fk", rate/1000)
+	case rate >= 100:
+		return fmt.Sprintf("%.0f", rate)
+	default:
+		return fmt.Sprintf("%.1f", rate)
+	}
+}
+
+// windowSummary is the share of the model context window that the last compiled
+// request took. A window of zero means the model declares no limit, which has no
+// percentage to show.
+func windowSummary(used float64, window int) string {
+	if window <= 0 || used <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("ctx %.0f%%", used*100)
 }
 
 // renderReport is the inspector report for the TUI.

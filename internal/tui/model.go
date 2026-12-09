@@ -34,7 +34,7 @@ const (
 
 // Layout sizes of the TUI, in terminal lines.
 const (
-	inputHeight  = 3
+	// noticeHeight is the notice line the composer frame leaves room for.
 	statusHeight = 1
 	noticeHeight = 1
 	// linePrompt is the input marker of the non-terminal line mode.
@@ -53,6 +53,8 @@ const (
 	pendingListModels    = "list_models"
 	pendingSetModel      = "set_model"
 	pendingBash          = "bash"
+	pendingRTK           = "rtk"
+	pendingResearch      = "research"
 	pendingAbort         = "abort"
 	pendingNewSession    = "new_session"
 	pendingListSessions  = "list_sessions"
@@ -65,6 +67,11 @@ type Options struct {
 	Command []string
 	// Title is shown in the status bar until the core reports its model.
 	Title string
+	// Root is the project directory @ completion lists files from.
+	Root string
+	// Editor is the external editor command line ctrl+g opens, resolved by the
+	// caller from config.json and the environment.
+	Editor string
 	// Stdin and Stdout are the terminal the UI renders to. Defaults: os.Stdin,
 	// os.Stdout.
 	Stdin  io.Reader
@@ -82,6 +89,17 @@ type keyMap struct {
 	MenuUp       key.Binding
 	MenuDown     key.Binding
 	Cancel       key.Binding
+	HistoryOlder key.Binding
+	HistoryNewer key.Binding
+	EditDraft    key.Binding
+	ScrollUp     key.Binding
+	ScrollDown   key.Binding
+	PageUp       key.Binding
+	PageDown     key.Binding
+	PromptUp     key.Binding
+	PromptDown   key.Binding
+	ScrollTop    key.Binding
+	ScrollBottom key.Binding
 }
 
 // newKeyMap returns the chat bindings.
@@ -96,6 +114,17 @@ func newKeyMap() keyMap {
 		MenuUp:       key.NewBinding(key.WithKeys("up"), key.WithHelp("up", "previous completion")),
 		MenuDown:     key.NewBinding(key.WithKeys("down"), key.WithHelp("down", "next completion")),
 		Cancel:       key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "close the completion menu")),
+		HistoryOlder: key.NewBinding(key.WithKeys("up"), key.WithHelp("up", "previous draft")),
+		HistoryNewer: key.NewBinding(key.WithKeys("down"), key.WithHelp("down", "next draft")),
+		EditDraft:    key.NewBinding(key.WithKeys("ctrl+g"), key.WithHelp("ctrl+g", "edit the draft in the editor")),
+		ScrollUp:     key.NewBinding(key.WithKeys("ctrl+up"), key.WithHelp("ctrl+up", "scroll the transcript up one line")),
+		ScrollDown:   key.NewBinding(key.WithKeys("ctrl+down"), key.WithHelp("ctrl+down", "scroll the transcript down one line")),
+		PageUp:       key.NewBinding(key.WithKeys("pgup"), key.WithHelp("pgup", "scroll the transcript up a page")),
+		PageDown:     key.NewBinding(key.WithKeys("pgdown"), key.WithHelp("pgdown", "scroll the transcript down a page")),
+		PromptUp:     key.NewBinding(key.WithKeys("alt+pgup"), key.WithHelp("alt+pgup", "jump to the previous prompt")),
+		PromptDown:   key.NewBinding(key.WithKeys("alt+pgdown"), key.WithHelp("alt+pgdown", "jump to the next prompt")),
+		ScrollTop:    key.NewBinding(key.WithKeys("ctrl+home"), key.WithHelp("ctrl+home", "scroll the transcript to its start")),
+		ScrollBottom: key.NewBinding(key.WithKeys("ctrl+end"), key.WithHelp("ctrl+end", "scroll to the end and follow the tail")),
 	}
 }
 
@@ -106,13 +135,13 @@ type status struct {
 	steer    int
 	followUp int
 	usage    provider.Usage
-	// turns and stopReason are the last turn's facts, which the status bar
-	// carries instead of the transcript.
-	turns      int
-	stopReason string
-	// generating names the tool call the model is writing, with how much of
-	// its arguments has arrived: the one place a long write is visible.
-	generating string
+	// windowUsed and contextWindow come from the pre-flight report of the last
+	// request: how much of the model window the compiled prompt takes.
+	windowUsed    float64
+	contextWindow int
+	// speed is the last rates the endpoint of the model reported, kept between
+	// turns so the line does not blink out when the engine goes idle.
+	speed provider.Speed
 }
 
 // analyzeResponse is the data of an analyze_request response.
@@ -125,6 +154,22 @@ type analyzeResponse struct {
 type bashResponse struct {
 	Output  string `json:"output"`
 	IsError bool   `json:"is_error"`
+}
+
+// rtkResponse is the data of an rtk response: the report is rendered by the
+// server, so the client prints it as it arrives.
+type rtkResponse struct {
+	Action string `json:"action"`
+	Text   string `json:"text"`
+}
+
+// researchResponse is the data of a research response: the report is rendered by
+// the server, so the client prints it as it arrives.
+type researchResponse struct {
+	Mode         string `json:"mode"`
+	PrefixPinned bool   `json:"prefix_pinned"`
+	Requests     int    `json:"requests"`
+	Text         string `json:"text"`
 }
 
 // setModelResponse is the data of a set_model response.
@@ -155,6 +200,23 @@ type responseMsg struct{ response protocol.Response }
 
 // streamEndMsg reports that the backend closed the record stream.
 type streamEndMsg struct{}
+
+// tickMsg is the clock that repaints a running card: its elapsed time and its
+// output tail move with the wall clock, and nothing else asks for a frame while
+// a long command writes.
+type tickMsg struct{}
+
+// tickInterval is the cadence of that repaint, and the frame rate of the
+// thinking animation: one animation frame per repaint, so the star turns and
+// the label shimmers eight cells a second. It is a floor on frames, not a
+// promise: a repaint costs one transcript render, so it stays well above the
+// rate a reader can use.
+const tickInterval = 120 * time.Millisecond
+
+// tickCmd schedules the next repaint.
+func tickCmd() tea.Cmd {
+	return tea.Tick(tickInterval, func(time.Time) tea.Msg { return tickMsg{} })
+}
 
 // lineCommandTimeout bounds how long line mode waits for a slash command
 // response before giving up and continuing.
@@ -196,10 +258,20 @@ type Model struct {
 	size     int
 	status   status
 	pending  map[string]string
-	bashArgs map[string]string
 	seq      int
 	notice   string
 	quitting bool
+	// ticking marks the one repaint clock in flight, so a message burst does not
+	// stack ticks.
+	ticking bool
+	// phase is the animation frame of the live thinking head: the tick clock
+	// advances it, so the star turns and the label shimmers between events.
+	phase int
+
+	// grewAt is the last repaint a growing tool card paid for: the arguments of
+	// a call the model writes arrive per fragment, and each one is drawn at most
+	// once per tick.
+	grewAt time.Time
 
 	// thinkingExpanded is the ctrl+t preference: new reasoning blocks start
 	// open when the user has asked to read reasoning, collapsed otherwise.
@@ -209,12 +281,58 @@ type Model struct {
 	// resolve a number into the path that command takes.
 	sessions []session.Summary
 
-	// menu is the open Tab completion of the slash commands.
+	// menu is the open Tab completion of the slash commands and file mentions.
 	menu menu
 	// termHeight is the terminal height the viewport was last fitted to: the
 	// menu takes its lines from the transcript, so the fit is recomputed when
 	// the menu opens or closes.
 	termHeight int
+	// termWidth is the terminal width the layout was last fitted to. The
+	// composer and the status line span it; the transcript gives a column to the
+	// scrollbar lane and wraps narrower.
+	termWidth int
+
+	// following is the transcript window following the tail: new output scrolls
+	// it along. Scrolling back stops it, landing on the end starts it again.
+	following bool
+	// wheel is the speed curve the mouse wheel drives the window with.
+	wheel wheelRamp
+	// droppedRows counts transcript rows trim took from the top since the last
+	// repaint: the window pays them back so a scroll-back keeps its text.
+	droppedRows int
+
+	// mode is what the draft's prefix says the submitted text is: a prompt, a
+	// shell command, a queued follow-up.
+	mode inputMode
+	// history holds the submitted drafts the arrows walk through.
+	history history
+	// editor is the external editor command line ctrl+g opens, empty when the
+	// caller named none.
+	editor string
+	// draftFile is the file the external editor is editing, while it runs.
+	draftFile string
+	// files is the project file list @ completion matches against, loaded once.
+	files []string
+	// filesLoading marks the one load in flight so a key press never re-walks.
+	filesLoading bool
+	// filesFailed is why the list stayed empty, kept to say so once.
+	filesFailed string
+	// loadFiles lists the project files for @ completion. It is nil when the
+	// caller gave no project root, which leaves file completion off.
+	loadFiles func() ([]string, error)
+}
+
+// filesCmd lists the project files for @ completion in the background: walking
+// a large repo is IO, and the update loop must not block on it.
+func filesCmd(load func() ([]string, error)) tea.Cmd {
+	return func() tea.Msg {
+		paths, err := load()
+		if err != nil {
+			return fileListMsg{failure: err.Error()}
+		}
+
+		return fileListMsg{paths: paths}
+	}
 }
 
 // eventCmd waits for the next event and delivers it as a message. The program
@@ -240,27 +358,41 @@ func responseCmd(responses <-chan protocol.Response) tea.Cmd {
 	}
 }
 
-// newModel returns a Model wired to client.
-func newModel(client *Client, title string) Model {
+// newModel returns a Model wired to client. root is the project directory the @
+// completion lists files from; an empty root leaves file completion off. editor
+// is the command line ctrl+g opens; an empty editor leaves the key without an
+// editor to open.
+func newModel(client *Client, title, root, editor string) Model {
 	input := textarea.New()
 	input.Prompt = glyphUser + " "
 	input.FocusedStyle.Prompt = colorStyle(colorAccent)
 	input.BlurredStyle.Prompt = colorStyle(colorDim)
-	input.Placeholder = "ask ksh, or /help for commands"
+	input.Placeholder = "ask ksh, /help for commands, @ for a file"
 	input.ShowLineNumbers = false
 	// Enter submits, so a newline needs its own binding.
-	input.KeyMap.InsertNewline.SetKeys("alt+enter")
-	input.SetHeight(inputHeight)
+	input.KeyMap.InsertNewline.SetKeys("alt+enter", "ctrl+j")
+	// ctrl+d quits the client, so it must not reach the input as a delete; the
+	// delete key keeps its own job.
+	input.KeyMap.DeleteCharacterForward.SetKeys("delete")
+	input.MaxHeight = maxComposerLines
+	// The textarea caps its own width, which would wrap a draft early on a wide
+	// terminal while the frame spans it: the cap is lifted to the widest terminal.
+	input.MaxWidth = maxTerminalWidth
+	input.SetHeight(minComposerLines)
 	input.Focus()
 
 	return Model{
-		client:   client,
-		keys:     newKeyMap(),
-		viewport: viewport.New(80, 24),
-		input:    input,
-		pending:  make(map[string]string),
-		bashArgs: make(map[string]string),
-		status:   status{modelID: title},
+		client:    client,
+		keys:      newKeyMap(),
+		viewport:  viewport.New(80, 24),
+		following: true,
+		wheel:     newWheelRamp(),
+		input:     input,
+		pending:   make(map[string]string),
+		status:    status{modelID: title},
+		history:   history{index: -1},
+		loadFiles: newFileLoader(root, "").load,
+		editor:    editor,
 	}
 }
 
@@ -279,34 +411,147 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resize(msg)
 		return m, nil
 	case eventMsg:
-		return m, m.handleEvent(msg.event)
+		return m, m.pumpCommands(m.handleEvent(msg.event))
 	case responseMsg:
-		return m, m.handleResponse(msg.response)
+		return m, m.pumpCommands(m.handleResponse(msg.response))
 	case streamEndMsg:
 		m.notice = "backend stream closed"
 		m.quitting = true
 		return m, tea.Quit
 	case tea.KeyMsg:
 		return m.handleKey(msg)
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+	case editorFinishedMsg:
+		return m.afterEditor(msg)
+	case fileListMsg:
+		m.applyFileList(msg)
+		return m, nil
+	case tickMsg:
+		return m, m.handleTick()
 	}
+
 	return m, nil
 }
 
-// resize fits the viewport and the input to the terminal.
+// pumpCommands pairs the command one message produced with the repaint clock, so
+// a running card keeps ticking between protocol events.
+func (m *Model) pumpCommands(cmd tea.Cmd) tea.Cmd {
+	tick := m.ensureTick()
+	if tick == nil {
+		return cmd
+	}
+	return tea.Batch(cmd, tick)
+}
+
+// ensureTick schedules the repaint clock once while work is on screen: a running
+// card shows elapsed time and a moving output tail, and a command that prints
+// nothing for a minute sends no event to repaint on.
+func (m *Model) ensureTick() tea.Cmd {
+	if m.ticking || !m.tickingNeeded() {
+		return nil
+	}
+
+	m.ticking = true
+	return tickCmd()
+}
+
+// tickingNeeded says whether a card on screen changes with the clock.
+func (m Model) tickingNeeded() bool {
+	for _, entry := range m.blocks {
+		if entry.kind == blockThinking && entry.live {
+			return true
+		}
+		if entry.kind == blockTool && entry.tool.state == toolRunning {
+			return true
+		}
+		for _, tool := range entry.tools {
+			if tool.state == toolRunning {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// handleTick repaints the running cards and asks for the next frame.
+func (m *Model) handleTick() tea.Cmd {
+	m.ticking = false
+	if !m.tickingNeeded() {
+		return nil
+	}
+
+	m.phase++
+	m.refresh()
+	return m.ensureTick()
+}
+
+// afterEditor takes the draft back from the external editor and removes the
+// temporary file, whatever the editor returned.
+func (m Model) afterEditor(msg editorFinishedMsg) (tea.Model, tea.Cmd) {
+	path := m.draftFile
+	m.draftFile = ""
+	if path == "" {
+		return m, nil
+	}
+
+	defer func() { _ = os.Remove(path) }()
+
+	if msg.err != nil {
+		m.notice = fmt.Sprintf("editor finished with an error: %v", msg.err)
+		return m, nil
+	}
+
+	text, err := draftFromEditor(path)
+	if err != nil {
+		m.notice = err.Error()
+		return m, nil
+	}
+
+	m.input.SetValue(text)
+	m.input.CursorEnd()
+	m.syncMode()
+	m.layout()
+
+	return m, nil
+}
+
+// applyFileList stores the project files @ completion matches against, and says
+// once why the list stayed empty.
+func (m *Model) applyFileList(msg fileListMsg) {
+	m.filesLoading = false
+	if msg.failure != "" {
+		m.filesFailed = msg.failure
+		m.notice = "file completion is off: " + msg.failure
+
+		return
+	}
+
+	m.files = msg.paths
+	m.filesFailed = ""
+}
+
+// resize fits the viewport and the composer to the terminal.
 func (m *Model) resize(msg tea.WindowSizeMsg) {
 	m.termHeight = msg.Height
-	m.viewport.Width = msg.Width
-	m.input.SetWidth(msg.Width)
+	m.termWidth = msg.Width
+	// The scrollbar lane takes the rightmost column, so the transcript wraps one
+	// cell narrower and the lane never pushes a row into a wrap.
+	m.viewport.Width = max(msg.Width-scrollbarLaneCols, 0)
+	m.input.SetWidth(max(msg.Width-composerChromeCols, 0))
 	m.layout()
 }
 
-// layout fits the viewport to the terminal: an open completion menu takes its
-// lines from the transcript, so the input and the status bar never move.
+// layout fits the viewport to the terminal: the composer grows with the draft
+// and an open completion menu takes its lines from the transcript, so the
+// status bar never moves.
 func (m *Model) layout() {
 	if m.termHeight == 0 {
 		return
 	}
-	m.viewport.Height = max(m.termHeight-inputHeight-statusHeight-noticeHeight-m.menuHeight(), 1)
+	m.input.SetHeight(draftLines(m.input.LineCount()))
+	m.viewport.Height = max(m.termHeight-m.composerHeight()-statusHeight-noticeHeight-m.menuHeight(), 1)
 	m.refresh()
 }
 
@@ -319,29 +564,148 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch {
 	case key.Matches(msg, m.keys.Abort):
-		if !m.status.running {
-			m.quitting = true
-			return m, tea.Quit
-		}
-		m.send(protocol.CmdAbort, pendingAbort, nil)
-		m.notice = "abort requested"
-		return m, nil
+		return m.interruptKey()
 	case key.Matches(msg, m.keys.Quit):
 		m.quitting = true
 		return m, tea.Quit
 	case key.Matches(msg, m.keys.Thinking):
 		m.toggleThinking()
 		return m, nil
-	case key.Matches(msg, m.keys.Complete):
-		m.openCompletion()
+	case key.Matches(msg, m.keys.EditDraft):
+		return m, m.openEditor()
+	case key.Matches(msg, m.keys.Cancel):
+		return m.leaveMode()
+	case key.Matches(msg, m.keys.ScrollUp):
+		m.scrollBy(-1)
+
 		return m, nil
+	case key.Matches(msg, m.keys.ScrollDown):
+		m.scrollBy(1)
+
+		return m, nil
+	case key.Matches(msg, m.keys.PageUp):
+		m.scrollPage(-1)
+
+		return m, nil
+	case key.Matches(msg, m.keys.PageDown):
+		m.scrollPage(1)
+
+		return m, nil
+	case key.Matches(msg, m.keys.PromptUp):
+		m.scrollToPrompt(-1)
+
+		return m, nil
+	case key.Matches(msg, m.keys.PromptDown):
+		m.scrollToPrompt(1)
+
+		return m, nil
+	case key.Matches(msg, m.keys.ScrollTop):
+		m.scrollTo(0)
+
+		return m, nil
+	case key.Matches(msg, m.keys.ScrollBottom):
+		m.followTail()
+
+		return m, nil
+	case key.Matches(msg, m.keys.Complete):
+		return m, m.openCompletion()
+	case key.Matches(msg, m.keys.HistoryOlder):
+		// The arrows recall a draft from the first line and move the cursor
+		// inside a multi-line draft, so both jobs stay possible.
+		if m.input.Line() == 0 {
+			m.recallHistory(true)
+
+			return m, nil
+		}
+	case key.Matches(msg, m.keys.HistoryNewer):
+		if m.input.Line() >= m.input.LineCount()-1 {
+			m.recallHistory(false)
+
+			return m, nil
+		}
 	case key.Matches(msg, m.keys.Submit):
 		return m, m.submit()
 	}
 
+	before := m.inputLines()
+
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	m.syncMode()
+	if m.inputLines() != before {
+		// A newline in the draft grows the form, and the transcript pays for it.
+		m.layout()
+	}
+
 	return m, cmd
+}
+
+// interruptKey is ctrl+c: an unsent draft is cleared before the turn is aborted
+// and the client is quit, so the key never destroys typed text by surprise.
+func (m Model) interruptKey() (tea.Model, tea.Cmd) {
+	if strings.TrimSpace(m.input.Value()) != "" {
+		m.history.push(m.input.Value())
+		m.input.Reset()
+		m.syncMode()
+		m.layout()
+		m.notice = draftClearedNotice
+
+		return m, nil
+	}
+	if !m.status.running {
+		m.quitting = true
+		return m, tea.Quit
+	}
+
+	m.send(protocol.CmdAbort, pendingAbort, nil)
+	m.notice = "abort requested"
+
+	return m, nil
+}
+
+// leaveMode is escape on a draft that carries a shorthand prefix: the prefix
+// goes, the text stays, so a mistyped "!" does not need retyping.
+func (m Model) leaveMode() (tea.Model, tea.Cmd) {
+	text := m.input.Value()
+	if m.mode == modePrompt {
+		return m, nil
+	}
+
+	m.input.SetValue(stripModePrefix(text))
+	m.input.CursorEnd()
+	m.syncMode()
+
+	return m, nil
+}
+
+// syncMode keeps the mode of the draft in step with its text: the frame hint
+// and what submit does both read the mode.
+func (m *Model) syncMode() {
+	m.mode = inputModeOf(m.input.Value())
+}
+
+// recallHistory moves the draft through the submitted prompts. The arrows reach
+// the history only when the completion menu is closed, so the menu keeps them.
+func (m *Model) recallHistory(older bool) {
+	current := m.input.Value()
+
+	var (
+		text string
+		ok   bool
+	)
+	if older {
+		text, ok = m.history.older(current)
+	} else {
+		text, ok = m.history.newer(current)
+	}
+	if !ok {
+		return
+	}
+
+	m.input.SetValue(text)
+	m.input.CursorEnd()
+	m.syncMode()
+	m.layout()
 }
 
 // handleMenuKey drives the open completion menu: tab and shift+tab cycle it,
@@ -376,7 +740,8 @@ func (m Model) handleMenuKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m.handleKey(msg)
 }
 
-// submit sends the input: a slash command runs locally, anything else becomes a
+// submit sends the draft: a slash command runs locally, a "!" draft runs in the
+// shell, a "=>" draft queues behind the running turn, anything else becomes a
 // prompt. Submitting while a turn runs steers it, which is how the core treats
 // a prompt on a busy agent, so the input stays live during a run.
 func (m *Model) submit() tea.Cmd {
@@ -384,8 +749,18 @@ func (m *Model) submit() tea.Cmd {
 	if text == "" {
 		return nil
 	}
+
 	m.input.Reset()
 	m.closeMenu()
+	m.history.push(text)
+	m.layout()
+
+	switch m.mode {
+	case modeBash:
+		return m.submitBash(bashCommand(text))
+	case modeQueue:
+		return m.submitQueued(queueBody(text))
+	}
 
 	if strings.HasPrefix(text, "/") {
 		return m.runSlash(text)
@@ -394,7 +769,96 @@ func (m *Model) submit() tea.Cmd {
 	m.appendUser(text)
 	m.send(protocol.CmdPrompt, "", protocol.PromptParams{Message: text})
 	m.status.running = true
+
 	return nil
+}
+
+// submitBash runs a "!" draft as the shell command the bash tool would run, so
+// the shorthand and "/bash" share one path and one card in the transcript.
+func (m *Model) submitBash(command string) tea.Cmd {
+	if command == "" {
+		m.notice = "type a command after !"
+		return nil
+	}
+
+	// The card the command opens shows the command line, so no echo is added.
+	return m.runBashCommand(command)
+}
+
+// runBashCommand sends one shell command and opens the card its progress
+// streams into, keyed by the command id the backend echoes back. A transport
+// failure leaves no card behind: nothing would ever settle it.
+func (m *Model) runBashCommand(command string) tea.Cmd {
+	raw, err := json.Marshal(protocol.BashParams{Command: command})
+	if err != nil {
+		m.notice = fmt.Sprintf("encoding bash params: %v", err)
+		return nil
+	}
+
+	m.seq++
+	id := fmt.Sprintf("%s-%d", protocol.CmdBash, m.seq)
+	m.pending[id] = pendingBash
+	if err := m.client.Send(protocol.Command{ID: id, Type: protocol.CmdBash, Params: raw}); err != nil {
+		delete(m.pending, id)
+		m.notice = fmt.Sprintf("sending bash: %v", err)
+		return nil
+	}
+
+	args, _ := json.Marshal(map[string]string{"command": command})
+	m.appendTool(id, "bash", args)
+	return m.ensureTick()
+}
+
+// submitQueued sends a "=>" draft as a follow-up: the core runs it after the
+// current turn settles, which is the difference from steering it mid-run.
+func (m *Model) submitQueued(body string) tea.Cmd {
+	if body == "" {
+		m.notice = "type a message after =>"
+		return nil
+	}
+
+	m.appendUser(body)
+	m.send(protocol.CmdPrompt, "", protocol.PromptParams{Message: body, Mode: protocol.ModeFollowUp})
+
+	return nil
+}
+
+// openEditor hands the draft to the external editor and reads it back once the
+// editor closes: a long prompt is easier to fix in a real editor than in a
+// three-line box.
+func (m *Model) openEditor() tea.Cmd {
+	program, ok := editorCommand(m.editor)
+	if !ok {
+		m.notice = "no external editor: set editor.command in config.json"
+		return nil
+	}
+
+	path, err := os.CreateTemp("", "ksh-draft-*.md")
+	if err != nil {
+		m.notice = fmt.Sprintf("creating a draft file: %v", err)
+		return nil
+	}
+
+	if _, err := path.WriteString(m.input.Value() + "\n"); err != nil {
+		m.notice = fmt.Sprintf("writing the draft file: %v", err)
+		_ = path.Close()
+		_ = os.Remove(path.Name())
+
+		return nil
+	}
+	if err := path.Close(); err != nil {
+		m.notice = fmt.Sprintf("closing the draft file: %v", err)
+		_ = os.Remove(path.Name())
+
+		return nil
+	}
+
+	m.draftFile = path.Name()
+	editor := exec.Command(program[0], append(program[1:], path.Name())...)
+
+	return tea.ExecProcess(editor, func(err error) tea.Msg {
+		return editorFinishedMsg{err: err, path: path.Name()}
+	})
 }
 
 // runSlash handles the client-side slash commands.
@@ -418,8 +882,16 @@ func (m *Model) runSlash(text string) tea.Cmd {
 			m.notice = "usage: /bash <command>"
 			return nil
 		}
-		id := m.send(protocol.CmdBash, pendingBash, protocol.BashParams{Command: args})
-		m.bashArgs[id] = args
+		return m.runBashCommand(args)
+	case "rtk":
+		m.send(protocol.CmdRTK, pendingRTK, protocol.RTKParams{Action: args})
+	case "research":
+		if args == "" {
+			m.notice = "usage: /research <goal>"
+			return nil
+		}
+		m.notice = "research running: the report arrives when the child run settles"
+		m.send(protocol.CmdResearch, pendingResearch, protocol.ResearchParams{Goal: args})
 	case "new":
 		m.send(protocol.CmdNewSession, pendingNewSession, nil)
 	case "resume":
@@ -503,14 +975,13 @@ func (m *Model) handleEvent(event protocol.Event) tea.Cmd {
 	case protocol.EventToolCallDelta:
 		var data protocol.ToolCallDeltaData
 		if decodeData(event.Data, &data) {
-			m.status.generating = generatingSummary(data)
+			m.growTool(data.ID, data.Name, data.Args)
 		}
 	case protocol.EventToolStart:
 		var data protocol.ToolStartData
 		if decodeData(event.Data, &data) {
 			m.closeThinking()
-			m.status.generating = ""
-			m.appendTool(data.ID, data.Name, data.Args)
+			m.startTool(data.ID, data.Name, data.Args)
 		}
 	case protocol.EventToolUpdate:
 		var data protocol.ToolUpdateData
@@ -523,11 +994,18 @@ func (m *Model) handleEvent(event protocol.Event) tea.Cmd {
 			m.closeThinking()
 			m.finishTool(data.ID, data.Name, data.Content, data.IsError)
 		}
+	case protocol.EventRequestReport:
+		var data protocol.RequestReportData
+		if decodeData(event.Data, &data) {
+			var report analysis.Report
+			if decodeData(data.Report, &report) {
+				m.status.windowUsed = report.Totals.WindowUsed
+				m.status.contextWindow = report.Totals.ContextWindow
+			}
+		}
 	case protocol.EventTurnEnd:
 		var data protocol.TurnEndData
 		if decodeData(event.Data, &data) {
-			m.status.turns++
-			m.status.stopReason = data.StopReason
 			var usage provider.Usage
 			if decodeData(data.Usage, &usage) {
 				m.status.usage = usage
@@ -540,6 +1018,11 @@ func (m *Model) handleEvent(event protocol.Event) tea.Cmd {
 			if decodeData(data.Usage, &usage) {
 				m.status.usage = usage
 			}
+		}
+	case protocol.EventSpeedReport:
+		var data protocol.SpeedReportData
+		if decodeData(event.Data, &data) {
+			m.applySpeed(data)
 		}
 	case protocol.EventQueueUpdate:
 		var data protocol.QueueUpdateData
@@ -557,7 +1040,9 @@ func (m *Model) handleEvent(event protocol.Event) tea.Cmd {
 			m.appendMeta(data.Level + ": " + data.Message)
 		}
 	case protocol.EventAgentEnd:
-		m.status.generating = ""
+		// The model is done writing: a call whose arguments never settled stops
+		// streaming, so no card keeps spinning after the run.
+		m.sealStreaming()
 		m.status.running = false
 	case protocol.EventAgentSettled:
 		// Settled is the real end of work: the prompt response only means
@@ -569,6 +1054,18 @@ func (m *Model) handleEvent(event protocol.Event) tea.Cmd {
 	return eventCmd(m.client.Events())
 }
 
+// applySpeed takes one speed report into the status. A report that carries no
+// numbers is the core saying the reading is gone (a switched model), so the
+// rates leave the line with it.
+func (m *Model) applySpeed(data protocol.SpeedReportData) {
+	m.status.speed = provider.Speed{
+		PrefillTokS: data.PrefillTokS,
+		DecodeTokS:  data.DecodeTokS,
+		Source:      data.Source,
+		Reason:      data.Reason,
+	}
+}
+
 // handleResponse renders one response with the renderer its command asked for,
 // matched by id because responses arrive out of order.
 func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
@@ -577,6 +1074,9 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 
 	if !response.Success {
 		m.notice = fmt.Sprintf("%s failed: %s", response.Command, responseMessage(response))
+		if kind == pendingBash {
+			m.finishTool(response.ID, "bash", m.notice, true)
+		}
 		return responseCmd(m.client.Responses())
 	}
 
@@ -586,17 +1086,30 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		if decodeData(response.Data, &data) {
 			m.appendRaw(renderReport(data.Report))
 		}
+	case pendingRTK:
+		var data rtkResponse
+		if decodeData(response.Data, &data) {
+			m.appendRaw(data.Text)
+		}
+	case pendingResearch:
+		var data researchResponse
+		if decodeData(response.Data, &data) {
+			m.appendRaw(data.Text)
+		}
 	case pendingListModels:
 		var models []provider.Model
 		if decodeData(response.Data, &models) {
 			m.appendRaw(renderModels(models))
 		}
 	case pendingBash:
+		// The card this command opened is running, so it settles here whatever
+		// the response carried: leaving it open would tick forever.
 		var data bashResponse
 		if decodeData(response.Data, &data) {
-			m.appendToolCard("bash", m.bashArgs[response.ID], data.Output, data.IsError)
+			m.finishTool(response.ID, "bash", data.Output, data.IsError)
+			break
 		}
-		delete(m.bashArgs, response.ID)
+		m.finishTool(response.ID, "bash", "the bash command returned no output", true)
 	case pendingSetModel:
 		var data setModelResponse
 		if decodeData(response.Data, &data) {
@@ -633,8 +1146,16 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 // and styled here, so a resize re-wraps them and ctrl+t re-opens reasoning
 // without touching the stored text.
 func (m *Model) refresh() {
-	m.viewport.SetContent(renderBlocks(m.blocks, m.viewport.Width, true))
-	m.viewport.GotoBottom()
+	// SetContent keeps the window's row and only clamps it into the new content:
+	// streamed text lands below the window and must not drag it along. Rows trim
+	// took from the top are paid back, so the window keeps showing the same text.
+	m.viewport.SetContent(renderBlocks(m.blocks, m.viewport.Width, true, m.phase))
+	if m.following {
+		m.viewport.GotoBottom()
+	} else {
+		m.viewport.SetYOffset(m.viewport.YOffset - m.droppedRows)
+	}
+	m.droppedRows = 0
 }
 
 // lastBlock is the tail of the transcript, the block a stream appends to.
@@ -655,6 +1176,9 @@ func (m *Model) appendBlock(entry block) {
 
 // appendUser echoes a submitted prompt.
 func (m *Model) appendUser(text string) {
+	// A submitted prompt is something the user wants to see: the echo follows
+	// the tail even when a scroll-back left it behind.
+	m.following = true
 	m.appendBlock(block{kind: blockUser, text: text})
 }
 
@@ -685,8 +1209,13 @@ func (m *Model) appendRaw(text string) {
 // appendTool opens a tool card, the row a running call updates in place. A
 // groupable call joins the group at the tail instead of opening its own card.
 func (m *Model) appendTool(id, name string, args json.RawMessage) {
-	call := toolCall{id: id, name: name, args: args, state: toolRunning, started: time.Now()}
-	if groupableTool(name) {
+	m.toolBlockOf(toolCall{id: id, name: name, args: args, state: toolRunning, started: time.Now()})
+}
+
+// toolBlockOf places one call at the tail of the transcript: a groupable call
+// joins the group that is already the tail, anything else opens its own card.
+func (m *Model) toolBlockOf(call toolCall) {
+	if groupableTool(call.name) {
 		// A group takes calls while it is the tail of the transcript: any other
 		// block seals it, so a group is exactly one run of consecutive calls.
 		if last := m.lastBlock(); last != nil && last.kind == blockToolGroup {
@@ -702,15 +1231,124 @@ func (m *Model) appendTool(id, name string, args json.RawMessage) {
 	m.appendBlock(block{kind: blockTool, tool: call})
 }
 
-// appendToolCard renders a client-side command, the /bash slash command, as the
-// same card the agent's tools get.
-func (m *Model) appendToolCard(name, command, content string, isError bool) {
-	args, _ := json.Marshal(map[string]string{"command": command})
-	now := time.Now()
-	m.appendBlock(block{
-		kind: blockTool,
-		tool: toolCall{name: name, args: args, content: content, state: stateOf(isError), started: now, ended: now},
-	})
+// growTool opens or updates the card of a call the model is still writing: the
+// card appears with the first fragment of its arguments and the arguments grow
+// in place, so a long write is visible in the transcript while it is generated.
+// A repaint costs the whole transcript, so the growth is drawn at the cadence
+// of the tick clock and not per fragment: the clock repaints the open card
+// anyway, and a reader cannot use more frames than it shows.
+func (m *Model) growTool(id, name, args string) {
+	tool := m.openTool(id, name)
+	if tool == nil {
+		m.closeThinking()
+		m.toolBlockOf(toolCall{
+			id: id, name: name, partial: args,
+			streaming: true, state: toolRunning, started: time.Now(),
+		})
+		m.grewAt = time.Now()
+		return
+	}
+
+	if name != "" {
+		tool.name = name
+	}
+	// The core sends the whole prefix of the arguments on every fragment.
+	m.size += len(args) - len(tool.partial)
+	tool.partial = args
+	m.trim()
+
+	if time.Since(m.grewAt) < tickInterval {
+		return
+	}
+	m.grewAt = time.Now()
+	m.refresh()
+}
+
+// startTool settles the arguments of a call the model has finished writing: the
+// card that grew during the call keeps its place, stops streaming and starts
+// counting the time the tool runs.
+func (m *Model) startTool(id, name string, args json.RawMessage) {
+	tool := m.openTool(id, name)
+	if tool == nil {
+		m.appendTool(id, name, args)
+		return
+	}
+
+	m.size += len(args) - len(tool.partial)
+	tool.args = args
+	tool.partial = ""
+	tool.streaming = false
+	tool.started = time.Now()
+	m.trim()
+	m.refresh()
+}
+
+// openTool is the card of a call the model is writing, matched by its id, or by
+// its name when the provider sends no id.
+func (m *Model) openTool(id, name string) *toolCall {
+	for index := len(m.blocks) - 1; index >= 0; index-- {
+		entry := &m.blocks[index]
+		switch entry.kind {
+		case blockTool:
+			if !entry.tool.streaming {
+				continue
+			}
+			if openToolMatches(entry.tool, id, name) {
+				return &entry.tool
+			}
+		case blockToolGroup:
+			for at := len(entry.tools) - 1; at >= 0; at-- {
+				tool := &entry.tools[at]
+				if tool.streaming && openToolMatches(*tool, id, name) {
+					return tool
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// sealStreaming stops every card that is still streaming: the model has stopped
+// writing, so a call that never reached tool_start was cancelled, not running.
+func (m *Model) sealStreaming() {
+	changed := false
+	for index := range m.blocks {
+		entry := &m.blocks[index]
+		tools := []*toolCall{&entry.tool}
+		if entry.kind == blockToolGroup {
+			tools = tools[:0]
+			for at := range entry.tools {
+				tools = append(tools, &entry.tools[at])
+			}
+		}
+		for _, tool := range tools {
+			if !tool.streaming {
+				continue
+			}
+			tool.streaming = false
+			tool.state = toolCancelled
+			tool.ended = time.Now()
+			changed = true
+		}
+	}
+	if changed {
+		m.refresh()
+	}
+}
+
+// openToolMatches is the identity of a streaming card: the call id, the tool
+// name for a provider that streams a call without one, and a nameless card for
+// a provider that sends neither, so its fragments grow one card.
+func openToolMatches(tool toolCall, id, name string) bool {
+	switch {
+	case id != "":
+		return tool.id == id
+	case name != "":
+		return tool.name == name
+	default:
+		return tool.name == ""
+	}
 }
 
 // updateTool records one streaming progress line of a running call.
@@ -737,6 +1375,7 @@ func (m *Model) finishTool(id, name, content string, isError bool) {
 	tool.state = stateOf(isError)
 	tool.content = content
 	tool.progress = ""
+	tool.streaming = false
 	tool.ended = time.Now()
 	m.size += len(content)
 	m.trim()
@@ -781,9 +1420,9 @@ func stateOf(isError bool) toolState {
 
 // blockSize is the footprint of a block on the transcript budget.
 func blockSize(entry block) int {
-	size := len(entry.text) + len(entry.tool.content) + len(entry.tool.progress) + len(entry.tool.args)
+	size := len(entry.text) + len(entry.tool.content) + len(entry.tool.progress) + len(entry.tool.args) + len(entry.tool.partial)
 	for _, tool := range entry.tools {
-		size += len(tool.content) + len(tool.progress) + len(tool.args)
+		size += len(tool.content) + len(tool.progress) + len(tool.args) + len(tool.partial)
 	}
 	return size
 }
@@ -793,8 +1432,12 @@ func blockSize(entry block) int {
 // copy per streamed token.
 func (m *Model) trim() {
 	for m.size > maxTranscriptBytes && len(m.blocks) > 1 {
-		m.size -= blockSize(m.blocks[0])
+		dropped := m.blocks[0]
+		m.size -= blockSize(dropped)
 		m.blocks = m.blocks[1:]
+		// Rows lost at the top move the transcript under a scrolled-back window:
+		// refresh pays them back, so the window keeps showing the same text.
+		m.droppedRows += blockRows(dropped, m.viewport.Width) + blockGapRows
 	}
 }
 
@@ -806,8 +1449,10 @@ func (m *Model) clearTranscript() {
 	m.size = 0
 	m.status.usage = provider.Usage{}
 	m.status.steer, m.status.followUp = 0, 0
-	m.status.turns, m.status.stopReason, m.status.generating = 0, "", ""
+	m.status.windowUsed, m.status.contextWindow = 0, 0
 	m.viewport.SetContent("")
+	m.wheel.reset()
+	m.followTail()
 }
 
 // appendThinking streams one reasoning chunk into the live thinking block.
@@ -950,7 +1595,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 // runProgram runs the interactive bubbletea program.
 func runProgram(ctx context.Context, client *Client, opts Options) error {
 	program := tea.NewProgram(
-		newModel(client, opts.Title),
+		newModel(client, opts.Title, opts.Root, opts.Editor),
 		tea.WithContext(ctx),
 		tea.WithInput(opts.Stdin),
 		tea.WithOutput(opts.Stdout),
@@ -1083,6 +1728,19 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 		l.printf("\n[bash] $ %s\n", oneLine(args, -1))
 		l.setPending(id, pendingBash)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdBash, Params: paramsOf(protocol.BashParams{Command: args})})
+	case "rtk":
+		l.setPending(id, pendingRTK)
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdRTK, Params: paramsOf(protocol.RTKParams{Action: args})})
+	case "research":
+		if args == "" {
+			l.printf("usage: /research <goal>\n")
+
+			return false
+		}
+		l.printf("\n[research] %s\n", oneLine(args, -1))
+		l.setPending(id, pendingResearch)
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdResearch,
+			Params: paramsOf(protocol.ResearchParams{Goal: args})})
 	default:
 		l.printf("unknown command: /%s\n", name)
 	}
@@ -1161,6 +1819,12 @@ func (l *linePrinter) printEvent(event protocol.Event) {
 		if decodeData(event.Data, &data) {
 			l.printf("\n[tool] %s\n", data.Name)
 		}
+	case protocol.EventToolUpdate:
+		// A long run prints its newest output line, so a CI log shows movement.
+		var data protocol.ToolUpdateData
+		if decodeData(event.Data, &data) {
+			l.printf("[progress] %s\n", oneLine(data.Text, previewRunes))
+		}
 	case protocol.EventToolEnd:
 		var data protocol.ToolEndData
 		if decodeData(event.Data, &data) {
@@ -1197,6 +1861,16 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		var data analyzeResponse
 		if decodeData(response.Data, &data) {
 			l.print(renderReportPlain(data.Report))
+		}
+	case pendingRTK:
+		var data rtkResponse
+		if decodeData(response.Data, &data) {
+			l.print(data.Text + "\n")
+		}
+	case pendingResearch:
+		var data researchResponse
+		if decodeData(response.Data, &data) {
+			l.print(data.Text + "\n")
 		}
 	case pendingListModels:
 		var models []provider.Model

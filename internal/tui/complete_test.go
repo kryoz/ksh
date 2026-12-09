@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestSlashCompletions(t *testing.T) {
 		want   []string
 		notice string
 	}{
-		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/bash ", "/new", "/resume ", "/abort", "/help", "/quit"}},
+		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/bash ", "/rtk ", "/research ", "/new", "/resume ", "/abort", "/help", "/quit"}},
 		{name: "prefix narrows the list", text: "/mo", want: []string{"/model ", "/models"}},
 		{name: "exact name keeps the longer one", text: "/model", want: []string{"/model ", "/models"}},
 		{name: "typed arguments are not part of the prefix", text: "/model gpt-4o", want: []string{"/model ", "/models"}},
@@ -228,8 +229,10 @@ func TestMenuRenderIsBounded(t *testing.T) {
 	if !strings.Contains(got, "/model ") || !strings.Contains(got, "switch the model") {
 		t.Fatalf("menu = %q, want the command names with their notes", got)
 	}
-	if !strings.Contains(got, "+4 more") {
-		t.Fatalf("menu = %q, want the hidden-count marker", got)
+	// The marker counts what the bounded menu hides, so it follows the table.
+	marker := fmt.Sprintf("+%d more", len(commandSpecs())-maxMenuItems)
+	if !strings.Contains(got, marker) {
+		t.Fatalf("menu = %q, want the hidden-count marker %q", got, marker)
 	}
 }
 
@@ -263,6 +266,10 @@ func keyMsg(name string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyUp}
 	case "down":
 		return tea.KeyMsg{Type: tea.KeyDown}
+	case "ctrl+c":
+		return tea.KeyMsg{Type: tea.KeyCtrlC}
+	case "ctrl+g":
+		return tea.KeyMsg{Type: tea.KeyCtrlG}
 	default:
 		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(name)}
 	}

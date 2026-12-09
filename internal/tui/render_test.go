@@ -33,7 +33,7 @@ func TestToolArgsSummary(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := toolArgsSummary(test.tool, json.RawMessage(test.args))
+			got := toolSummary(toolCall{name: test.tool, args: json.RawMessage(test.args)})
 			if got != test.want {
 				t.Fatalf("summary = %q, want %q", got, test.want)
 			}
@@ -90,7 +90,7 @@ func TestRenderBlocks(t *testing.T) {
 		{
 			name:   "assistant markdown",
 			blocks: []block{{kind: blockText, text: "# Title\n\n- first item\n\n`code` span"}},
-			want:   []string{"# Title", "- first item", "`code` span"},
+			want:   []string{"Title", glyphBullet + " first item", "code span"},
 		},
 		{
 			name: "running tool",
@@ -138,6 +138,35 @@ func TestRenderBlocks(t *testing.T) {
 			want: []string{"write big.md", "13 lines", "60 B"},
 		},
 		{
+			name: "a call the model is writing is a card with its payload tail",
+			blocks: []block{{kind: blockTool, tool: toolCall{
+				id: "t1", name: "write",
+				partial:   `{"path":"big.md","content":"l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14`,
+				streaming: true, state: toolRunning, started: time.Now().Add(-2 * time.Second),
+			}}},
+			want: []string{
+				glyphRunning + " write big.md",
+				streamingLabel,
+				"13│l13", "14│l14",
+				glyphEllipsis + " 2 earlier lines",
+			},
+			notWant: []string{"  1│l1", "  2│l2"},
+		},
+		{
+			name: "a streaming call with no payload is only its head",
+			blocks: []block{{kind: blockTool, tool: toolCall{
+				id: "t1", name: "read", partial: `{"path":"a.g`,
+				streaming: true, state: toolRunning, started: time.Now(),
+			}}},
+			want: []string{glyphRunning + " read a.g"},
+		},
+		{
+			name:    "a cancelled call is quiet, not spinning",
+			blocks:  []block{{kind: blockTool, tool: toolCall{id: "t1", name: "read", state: toolCancelled, started: time.Now(), ended: time.Now()}}},
+			want:    []string{glyphRunning + " read"},
+			notWant: []string{streamingLabel},
+		},
+		{
 			name:   "collapsed thinking hides the body",
 			blocks: []block{{kind: blockThinking, text: "secret reasoning", started: time.Now(), ended: time.Now()}},
 			want:   []string{glyphThinking + " Thought", thinkingKeyHelp + " to expand"},
@@ -163,7 +192,7 @@ func TestRenderBlocks(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := renderBlocks(test.blocks, 0, false)
+			got := renderBlocks(test.blocks, 0, false, 0)
 			for _, want := range test.want {
 				if !strings.Contains(got, want) {
 					t.Fatalf("rendered = %q, want %q", got, want)
@@ -246,7 +275,7 @@ func TestToolGroupBlock(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := renderBlocks([]block{{kind: blockToolGroup, tools: test.tools}}, 0, false)
+			got := renderBlocks([]block{{kind: blockToolGroup, tools: test.tools}}, 0, false, 0)
 			for _, want := range test.want {
 				if !strings.Contains(got, want) {
 					t.Fatalf("rendered = %q, want %q", got, want)
@@ -265,10 +294,267 @@ func TestRenderBlocksWrapsLongText(t *testing.T) {
 	t.Parallel()
 
 	long := strings.Repeat("word ", 60)
-	got := renderBlocks([]block{{kind: blockText, text: long}}, 40, false)
+	got := renderBlocks([]block{{kind: blockText, text: long}}, 40, false, 0)
 	for _, line := range strings.Split(got, "\n") {
 		if len([]rune(line)) > 40 {
 			t.Fatalf("line %q is longer than the width", line)
 		}
+	}
+}
+
+func TestServedRowColumns(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		content     string
+		wantContent []string
+		notWant     []string
+	}{
+		{
+			name: "the number column is padded to the widest of the block",
+			content: "5:aocri│    \"encoding/json\"\n" +
+				"6:ahqcs│    \"fmt\"\n" +
+				"10:acsqb│    \"github.com/kryoz/ksh/internal/tools\"",
+			wantContent: []string{
+				" 5:aocri│    \"encoding/json\"",
+				" 6:ahqcs│    \"fmt\"",
+				"10:acsqb│    \"github.com/kryoz/ksh/internal/tools\"",
+			},
+		},
+		{
+			name:        "an edit echo keeps its diff marker in the gutter",
+			content:     " 15:aocri│    \"encoding/json\"\n+18:chcfy│\n 19:amxkz│    \"x\"",
+			wantContent: []string{"15:aocri│    \"encoding/json\"", "+18:chcfy│", "19:amxkz│    \"x\""},
+		},
+		{
+			name:        "a search context row splits on its dash separator",
+			content:     "7-abcde│package main\n8-fghij│",
+			wantContent: []string{"7-abcde│package main", "8-fghij│"},
+		},
+		{
+			name:        "output that is not a served row is passed through",
+			content:     "total 3\ndrwxr-xr-x  2 me  wheel",
+			wantContent: []string{"total 3\ndrwxr-xr-x  2 me  wheel"},
+		},
+		{
+			name:        "a log line shaped like a row has no separator to split on",
+			content:     "123:abcde\n456:vwxyz tail",
+			wantContent: []string{"123:abcde\n456:vwxyz tail"},
+		},
+		{
+			name:        "a row whose anchor is not letters is passed through",
+			content:     "1:24 abcde│x\n2:ABcde│y",
+			wantContent: []string{"1:24 abcde│x\n2:ABcde│y"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := renderBlocks([]block{{kind: blockTool, tool: toolCall{
+				id: "t1", name: "read", content: test.content, state: toolDone,
+				started: time.Now(), ended: time.Now(),
+			}}}, 0, false, 0)
+
+			for _, want := range test.wantContent {
+				if !strings.Contains(got, want) {
+					t.Fatalf("rendered = %q, want %q", got, want)
+				}
+			}
+			for _, notWant := range test.notWant {
+				if strings.Contains(got, notWant) {
+					t.Fatalf("rendered = %q, want it without %q", got, notWant)
+				}
+			}
+		})
+	}
+}
+
+// TestThinkingGapIsOneRow pins the row between the last output of the session
+// and a thinking head: one blank line, never two, whatever the block before it
+// ended with.
+func TestThinkingGapIsOneRow(t *testing.T) {
+	t.Parallel()
+
+	live := block{kind: blockThinking, text: "reasoning", live: true, started: time.Now()}
+	tests := []struct {
+		name   string
+		blocks []block
+	}{
+		{name: "text ends with a newline", blocks: []block{{kind: blockText, text: "answer\n"}, live}},
+		{name: "text ends bare", blocks: []block{{kind: blockText, text: "answer"}, live}},
+		{name: "raw report ends with a newline", blocks: []block{{kind: blockRaw, text: "inspector: model fake\n"}, live}},
+		{name: "tool card", blocks: []block{{kind: blockTool, tool: toolCall{
+			id: "t1", name: "read", content: "1:abcde│package a\n", state: toolDone,
+			started: time.Now(), ended: time.Now(),
+		}}, live}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			lines := strings.Split(renderBlocks(test.blocks, 0, false, 0), "\n")
+			head := -1
+			for index, line := range lines {
+				if strings.Contains(line, "Thinking") {
+					head = index
+				}
+			}
+			if head < 1 {
+				t.Fatalf("rendered = %q, want a thinking head after a row", lines)
+			}
+			if lines[head-1] != "" {
+				t.Fatalf("row before the thinking head = %q, want one blank line", lines[head-1])
+			}
+			if head < 2 && lines[head-1] == "" && len(lines) == head {
+				t.Fatalf("rendered = %q, want the head to be the last row", lines)
+			}
+			if head >= 2 && lines[head-2] == "" {
+				t.Fatalf("rendered = %q, want exactly one blank row before the head", lines)
+			}
+		})
+	}
+}
+
+func TestThinkingAnimation(t *testing.T) {
+	t.Parallel()
+
+	live := []block{{kind: blockThinking, text: "reasoning", live: true, started: time.Now()}}
+	head := func(phase int) string {
+		return strings.Split(renderBlocks(live, 0, true, phase), "\n")[0]
+	}
+
+	if !strings.Contains(head(0), "Thinking") {
+		t.Fatalf("head = %q, want the live thinking head", head(0))
+	}
+
+	// The star takes the shape of the frame, and the frame cycles.
+	for phase := 0; phase < len(thinkingFrames); phase++ {
+		if !strings.Contains(head(phase), thinkingFrames[phase]) {
+			t.Fatalf("frame %d head = %q, want the star %q", phase, head(phase), thinkingFrames[phase])
+		}
+	}
+	if head(0) == head(1) {
+		t.Fatalf("frame 0 = frame 1 = %q, want the animation to move", head(0))
+	}
+	if head(0) != head(len(thinkingFrames)) {
+		t.Fatalf("frame 0 = %q, frame %d = %q, want the cycle to close",
+			head(0), len(thinkingFrames), head(len(thinkingFrames)))
+	}
+
+	// The label is painted cell by cell, so a frame colors the word differently.
+	if strings.Count(head(0), "\x1b[") == strings.Count(head(3), "\x1b[") &&
+		head(0) == head(3) {
+		t.Fatalf("frame 0 = frame 3 = %q, want the label to shimmer", head(0))
+	}
+
+	// A closed block never animates: its head is the same on every frame.
+	closed := []block{{kind: blockThinking, text: "reasoning", started: time.Now(), ended: time.Now()}}
+	if a, b := renderBlocks(closed, 0, true, 0), renderBlocks(closed, 0, true, 3); a != b {
+		t.Fatalf("closed thinking head moves: %q vs %q", a, b)
+	}
+}
+
+func TestMarkdownBlocks(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		text    string
+		want    []string
+		notWant []string
+	}{
+		{
+			name:    "heading drops its hashes",
+			text:    "## Ship it ##\nbody",
+			want:    []string{"Ship it\nbody"},
+			notWant: []string{"#"},
+		},
+		{
+			name: "nested list keeps its indentation",
+			text: "- top\n  - nested\n3. ordered",
+			want: []string{glyphBullet + " top\n  " + glyphBullet + " nested\n3. ordered"},
+		},
+		{
+			name:    "fence drops its markers and keeps the language",
+			text:    "before\n```go\nfunc f() {}\n```\nafter",
+			want:    []string{"before\ngo\n  func f() {}\nafter"},
+			notWant: []string{"```"},
+		},
+		{
+			name:    "unterminated fence keeps the body",
+			text:    "```\nno closing fence",
+			want:    []string{"  no closing fence"},
+			notWant: []string{"```"},
+		},
+		{
+			name: "table aligns and pads its columns",
+			text: "| name | qty |\n|:--|--:|\n| alpha | 1 |",
+			want: []string{
+				" name  │ qty ",
+				"───────┼─────",
+				" alpha │   1 ",
+			},
+			notWant: []string{"|"},
+		},
+		{
+			name:    "quote becomes a left rule",
+			text:    "> quoted\n> > nested",
+			want:    []string{"│ quoted\n│ │ nested"},
+			notWant: []string{">"},
+		},
+		{
+			name:    "link shows its label and target",
+			text:    "see [docs](https://example.com) here",
+			want:    []string{"see docs (https://example.com) here"},
+			notWant: []string{"[", "]"},
+		},
+		{
+			name:    "emphasis spans are styled away",
+			text:    "a **bold** *italic* ~~gone~~ b",
+			want:    []string{"a bold italic gone b"},
+			notWant: []string{"*", "~"},
+		},
+		{
+			name: "horizontal rule gets its own line",
+			text: "above\n---\nbelow",
+			want: []string{"above\n\n" + strings.Repeat("─", ruleWidth) + "\nbelow"},
+		},
+		{
+			name: "an unclosed marker stays as typed",
+			text: "streaming **bold text and snake_case_name",
+			want: []string{"streaming **bold text and snake_case_name"},
+		},
+		{
+			name: "a header-only table has no body rows",
+			text: "name | qty\n---",
+			want: []string{"name │ qty"},
+		},
+		{
+			name: "a table cell keeps its inline styling",
+			text: "| a | b |\n| --- | --- |\n| `code` | **b** |",
+			want: []string{" code │ b "},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := renderBlocks([]block{{kind: blockText, text: test.text}}, 0, false, 0)
+			for _, want := range test.want {
+				if !strings.Contains(got, want) {
+					t.Fatalf("rendered = %q, want %q", got, want)
+				}
+			}
+			for _, notWant := range test.notWant {
+				if strings.Contains(got, notWant) {
+					t.Fatalf("rendered = %q, want it without %q", got, notWant)
+				}
+			}
+		})
 	}
 }

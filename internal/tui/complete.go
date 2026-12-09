@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -14,6 +15,16 @@ const (
 	// completionColumn is the width a command name gets in the menu and in
 	// /help, so both line up.
 	completionColumn = 16
+	// fileColumn is the width a file candidate gets: a path needs more room
+	// than a command name.
+	fileColumn = 40
+	// maxFileCompletions caps the ranked file candidates a menu can walk
+	// through: the menu shows a window of them, and an unbounded list would
+	// cost a copy per keystroke.
+	maxFileCompletions = 200
+
+	// mentionPrefix starts a file mention in the draft.
+	mentionPrefix = "@"
 )
 
 // commandSpec is one client-side slash command: the name Tab completes and the
@@ -24,17 +35,21 @@ type commandSpec struct {
 	help string
 }
 
-// completion is one Tab candidate: the text it writes into the input and the
-// note the menu shows beside it.
+// completion is one Tab candidate: the text it writes into the input, the note
+// the menu shows beside it, and the rank that ordered it.
 type completion struct {
 	value string
 	note  string
+	score int
 }
 
-// menu is the open completion: the candidates and the selected one.
+// menu is the open completion: the candidates and the selected one. A file
+// menu replaces the @ token of the draft, a command menu the command word.
 type menu struct {
 	items []completion
 	index int
+	// file marks a file mention, whose candidates replace the trailing token.
+	file bool
 }
 
 func (m *menu) open() bool {
@@ -43,6 +58,7 @@ func (m *menu) open() bool {
 
 func (m *menu) close() {
 	m.items, m.index = nil, 0
+	m.file = false
 }
 
 func (m *menu) selected() completion {
@@ -66,28 +82,86 @@ func (m *menu) set(index int) {
 	m.index = (index%len(m.items) + len(m.items)) % len(m.items)
 }
 
-// openCompletion completes the slash prefix in the input. One candidate is
-// written straight away; several stay open so tab can cycle them.
-func (m *Model) openCompletion() {
+// openCompletion completes the word the draft ends with: a slash command, an @
+// file mention, or nothing at all, which is what makes the key say so. It
+// returns the command that starts the file index when tab is the first key to
+// ask for it.
+func (m *Model) openCompletion() tea.Cmd {
 	text := m.input.Value()
+
+	if mention, ok := fileMentionAtText(text); ok {
+		return m.openFileCompletion(mention)
+	}
+
 	items := slashCompletions(text)
 	if len(items) == 0 {
 		m.notice = noMatchNotice(text)
 		m.closeMenu()
-		return
+
+		return nil
 	}
 
 	m.notice = ""
 	if len(items) == 1 {
 		m.closeMenu()
 		m.applyCompletion(items[0])
-		return
+
+		return nil
 	}
 
 	m.menu.items = items
 	m.menu.index = 0
 	m.applyCompletion(items[0])
 	m.layout()
+
+	return nil
+}
+
+// openFileCompletion completes an @ token against the project files. The list
+// is loaded once, in the background: a first tab on a big repo says it is
+// indexing, and the menu opens when the walk is done.
+func (m *Model) openFileCompletion(mention mention) tea.Cmd {
+	if len(m.files) == 0 {
+		if m.filesFailed != "" {
+			m.notice = "file completion is off: " + m.filesFailed
+			m.closeMenu()
+
+			return nil
+		}
+		if m.loadFiles == nil {
+			m.notice = "file completion needs a project root"
+			m.closeMenu()
+
+			return nil
+		}
+		if m.filesLoading {
+			m.notice = "indexing the project files for @ completion"
+
+			return nil
+		}
+
+		m.filesLoading = true
+		m.notice = "indexing the project files for @ completion"
+
+		return filesCmd(m.loadFiles)
+	}
+
+	items := fileCompletions(m.files, mention)
+	if len(items) == 0 {
+		m.notice = fmt.Sprintf("no file matches %s%s", mentionPrefix, mention.prefix)
+		m.closeMenu()
+
+		return nil
+	}
+
+	m.notice = ""
+	m.menu.file = true
+	m.menu.items = items
+	m.menu.index = 0
+	m.applyCompletion(items[0])
+	m.layout()
+
+	return nil
 }
 
 // cycleCompletion moves the menu to its next candidate and rewrites the input.
@@ -100,19 +174,39 @@ func (m *Model) cycleCompletion() {
 // menu: enter completes the text, a second enter submits it.
 func (m *Model) acceptCompletion() tea.Cmd {
 	m.closeMenu()
+
 	return nil
 }
 
-// applyCompletion writes a candidate over the slash prefix, keeping the
-// arguments the user has already typed.
+// applyCompletion writes a candidate over the token being completed: the @ path
+// for a file mention, the command word for a slash command, whose arguments stay.
 func (m *Model) applyCompletion(item completion) {
+	if m.menu.file {
+		// The token is the draft's last word, which is what the menu completes:
+		// cycling a candidate re-reads it, because the first completion already
+		// changed the text the menu was opened on.
+		from, to := trailingToken(m.input.Value())
+		m.setDraft(replaceRange(m.input.Value(), from, to, item.value))
+
+		return
+	}
+
 	_, args, _ := strings.Cut(m.input.Value(), " ")
 	value := item.value
 	if args != "" && !strings.HasSuffix(value, " ") {
 		value += " "
 	}
-	m.input.SetValue(value + args)
+
+	m.setDraft(value + args)
+}
+
+// setDraft writes a whole new draft and puts the cursor at its end, where a
+// completed token leaves the user typing.
+func (m *Model) setDraft(value string) {
+	m.input.SetValue(value)
 	m.input.CursorEnd()
+	m.syncMode()
+	m.layout()
 }
 
 // closeMenu hides the menu and gives its lines back to the transcript.
@@ -145,6 +239,8 @@ func commandSpecs() []commandSpec {
 		{name: "model", args: "<id>", help: "switch the model"},
 		{name: "models", help: "list the model catalog"},
 		{name: "bash", args: "<command>", help: "run a shell command"},
+		{name: "rtk", args: "[show|verify|stats|clear-stats|reset]", help: "command rewrite and output compaction"},
+		{name: "research", args: "<goal>", help: "investigate on a child agent, read-only"},
 		{name: "new", help: "start a fresh session"},
 		{name: "resume", args: "<n>", help: "resume a saved session"},
 		{name: "abort", help: "stop the running turn"},
@@ -198,4 +294,125 @@ func commandPrefix(text string) string {
 	prefix, _, _ := strings.Cut(text, " ")
 
 	return prefix
+}
+
+// mention is an @ file token in the draft: the path typed inside it.
+type mention struct {
+	prefix string
+}
+
+// fileMentionAtText finds the @ token the draft ends with. Only a trailing
+// token counts: a completed path must not rewrite text the user has moved on
+// from, and a draft carrying a newline is prose, not a path.
+func fileMentionAtText(text string) (mention, bool) {
+	if strings.Contains(text, "\n") {
+		return mention{}, false
+	}
+
+	token := string(trailingRunes(text))
+	if !strings.HasPrefix(token, mentionPrefix) {
+		return mention{}, false
+	}
+
+	return mention{prefix: strings.TrimPrefix(token, mentionPrefix)}, true
+}
+
+// trailingToken is the rune range of the draft's last word: the @ token the
+// file menu replaces.
+func trailingToken(text string) (int, int) {
+	runes := []rune(text)
+
+	return len(runes) - len(trailingRunes(text)), len(runes)
+}
+
+// trailingRunes are the runes of the draft's last word.
+func trailingRunes(text string) []rune {
+	runes := []rune(text)
+	start := 0
+	for index := len(runes) - 1; index >= 0; index-- {
+		if runes[index] == ' ' || runes[index] == '\t' {
+			start = index + 1
+
+			break
+		}
+	}
+
+	return runes[start:]
+}
+
+// fileCompletions ranks the project files against an @ prefix: a path that
+// starts with it beats one that merely contains it, and a subsequence match
+// ranks last. The menu lists at most maxMenuItems rows, so the ranking is what
+// decides what a short prefix shows.
+func fileCompletions(files []string, m mention) []completion {
+	var ranked []completion
+
+	for _, path := range files {
+		score := pathScore(m.prefix, path)
+		if score == 0 {
+			continue
+		}
+
+		value := mentionPrefix + path
+		if strings.HasSuffix(m.prefix, "/") {
+			// A folder prefix completes what is below it, keeping the folder:
+			// the token is replaced whole, so dropping the prefix would erase
+			// the directory the user typed.
+			value = mentionPrefix + m.prefix + strings.TrimPrefix(path, m.prefix)
+		}
+
+		ranked = append(ranked, completion{value: value, note: path, score: score})
+	}
+
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+
+		return ranked[i].note < ranked[j].note
+	})
+	if len(ranked) > maxFileCompletions {
+		ranked = ranked[:maxFileCompletions]
+	}
+
+	return ranked
+}
+
+// pathScore is the match rank of a prefix against a path: 3 for a path that
+// starts with it, 2 for one that contains it, 1 for a subsequence match, 0 for
+// no match at all.
+func pathScore(prefix, path string) int {
+	if prefix == "" {
+		return 1
+	}
+
+	target := strings.ToLower(path)
+	needle := strings.ToLower(prefix)
+	switch {
+	case strings.HasPrefix(target, needle):
+		return 3
+	case strings.Contains(target, needle):
+		return 2
+	}
+
+	at := 0
+	for _, r := range target {
+		if at < len(needle) && r == rune(needle[at]) {
+			at++
+		}
+	}
+	if at == len(needle) {
+		return 1
+	}
+
+	return 0
+}
+
+// replaceRange swaps the runes of [from, to) for value.
+func replaceRange(text string, from, to int, value string) string {
+	runes := []rune(text)
+	from = max(0, min(from, len(runes)))
+	to = max(from, min(to, len(runes)))
+
+	return string(runes[:from]) + value + string(runes[to:])
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kryoz/ksh/internal/analysis"
 	"github.com/kryoz/ksh/internal/protocol"
@@ -21,12 +22,12 @@ func newTestModel(t *testing.T) (Model, *harness) {
 	t.Helper()
 
 	h := newHarness(t)
-	return newModel(h.client, "fake-model"), h
+	return newModel(h.client, "fake-model", t.TempDir(), ""), h
 }
 
 // transcript returns what the model has rendered so far, without colors.
 func transcript(m Model) string {
-	return renderBlocks(m.blocks, 0, false)
+	return renderBlocks(m.blocks, 0, false, 0)
 }
 
 // TestThinkingIsCollapsedByDefault pins the default: reasoning streams into a
@@ -142,15 +143,61 @@ func TestModelStreamsEvents(t *testing.T) {
 				if m.status.usage.PromptTokens != 120 || m.status.usage.CacheReadTokens != 90 {
 					t.Fatalf("usage = %+v, want prompt 120 cache read 90", m.status.usage)
 				}
-				if m.status.turns != 1 || m.status.stopReason != "stop" {
-					t.Fatalf("turn = %+v, want one turn that stopped", m.status)
-				}
 				status := m.statusBar()
-				if !strings.Contains(status, "in 120 out 30 cache r90/w0") || !strings.Contains(status, "turn 1 stop") {
-					t.Fatalf("status bar = %q, want the turn and usage counts", status)
+				if !strings.Contains(status, "in 120 out 30 cache r90") {
+					t.Fatalf("status bar = %q, want the usage counts", status)
+				}
+				if strings.Contains(status, "turn ") {
+					t.Fatalf("status bar = %q, want the turn counter gone", status)
+				}
+				if strings.Contains(status, "/w0") {
+					t.Fatalf("status bar = %q, want the cache write count dropped", status)
 				}
 				if strings.Contains(transcript(m), "in 120") {
 					t.Fatalf("transcript = %q, want the turn facts kept out of it", transcript(m))
+				}
+			},
+		},
+		{
+			name:  "request report feeds the window share",
+			event: requestReportEvent(t, 0.9, 128000),
+			check: func(t *testing.T, m Model) {
+				if m.status.windowUsed != 0.9 || m.status.contextWindow != 128000 {
+					t.Fatalf("window = %v/%d, want 0.9 of 128000", m.status.windowUsed, m.status.contextWindow)
+				}
+				status := m.statusBar()
+				if !strings.Contains(status, "ctx 90%") {
+					t.Fatalf("status bar = %q, want the window share", status)
+				}
+			},
+		},
+		{
+			name:  "a model without a window shows no share",
+			event: requestReportEvent(t, 0, 0),
+			check: func(t *testing.T, m Model) {
+				if strings.Contains(m.statusBar(), "ctx ") {
+					t.Fatalf("status bar = %q, want no window share without a declared window", m.statusBar())
+				}
+			},
+		},
+		{
+			name:  "speed report feeds the status bar",
+			event: eventOf(t, protocol.EventSpeedReport, protocol.SpeedReportData{Model: "m", PrefillTokS: 1800, DecodeTokS: 41.5, Source: "live"}),
+			check: func(t *testing.T, m Model) {
+				status := ansi.Strip(m.statusBar())
+				if !strings.Contains(status, "p 1.8k d 41.5 tok/s") {
+					t.Fatalf("status bar = %q, want the prefill and decode rates", status)
+				}
+			},
+		},
+		{
+			name:  "a speed report with no numbers clears the rates",
+			event: eventOf(t, protocol.EventSpeedReport, protocol.SpeedReportData{Model: "m", Reason: "the model was switched"}),
+			check: func(t *testing.T, m Model) {
+				m.status.speed = provider.Speed{PrefillTokS: 1800, DecodeTokS: 41.5}
+				m.handleEvent(eventOf(t, protocol.EventSpeedReport, protocol.SpeedReportData{Model: "m", Reason: "the model was switched"}))
+				if strings.Contains(m.statusBar(), "tok/s") {
+					t.Fatalf("status bar = %q, want the rates gone with the reading", m.statusBar())
 				}
 			},
 		},
@@ -194,6 +241,20 @@ func TestModelStreamsEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+// requestReportEvent encodes a pre-flight report with the window facts the
+// status bar shows.
+func requestReportEvent(t *testing.T, used float64, window int) protocol.Event {
+	t.Helper()
+
+	report, err := json.Marshal(analysis.Report{
+		Totals: analysis.Totals{WindowUsed: used, ContextWindow: window},
+	})
+	if err != nil {
+		t.Fatalf("encoding report: %v", err)
+	}
+	return eventOf(t, protocol.EventRequestReport, protocol.RequestReportData{Report: report})
 }
 
 // TestModelGroupsConsecutiveReads pins the folded form: a run of reads is one
@@ -343,6 +404,7 @@ func TestModelSlashCommands(t *testing.T) {
 		{name: "bash", input: "/bash ls -la", wantType: protocol.CmdBash, wantParams: `{"command":"ls -la"}`},
 		{name: "new", input: "/new", wantType: protocol.CmdNewSession},
 		{name: "resume list", input: "/resume", wantType: protocol.CmdListSessions},
+		{name: "research", input: "/research why is x slow", wantType: protocol.CmdResearch, wantParams: `{"goal":"why is x slow"}`},
 	}
 
 	for _, test := range tests {
@@ -612,6 +674,139 @@ func turnEndEvent(t *testing.T, stopReason string, usage provider.Usage) protoco
 		t.Fatalf("encoding usage: %v", err)
 	}
 	return eventOf(t, protocol.EventTurnEnd, protocol.TurnEndData{StopReason: stopReason, Usage: raw})
+}
+
+// TestModelBashCardStreamsProgress pins the client-side shell path: the command
+// opens a running card keyed by the command id, a tool_update of that id moves
+// the card's tail, and the response settles the same card.
+func TestModelBashCardStreamsProgress(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	if m.runSlash("/bash make test") == nil {
+		t.Fatal("a shell run must schedule the repaint clock")
+	}
+
+	command := h.nextCommandDecoded(t)
+	if command.Type != protocol.CmdBash {
+		t.Fatalf("command = %q, want bash", command.Type)
+	}
+
+	if !m.tickingNeeded() {
+		t.Fatal("a shell run must keep the repaint clock while it is open")
+	}
+	if got := transcript(m); !strings.Contains(got, glyphRunning+" bash $ make test") {
+		t.Fatalf("transcript = %q, want a running bash card", got)
+	}
+
+	m.handleEvent(eventOf(t, protocol.EventToolUpdate, protocol.ToolUpdateData{ID: command.ID, Text: "go build ./internal/tui"}))
+	got := transcript(m)
+	if !strings.Contains(got, "go build ./internal/tui") {
+		t.Fatalf("transcript = %q, want the newest output line", got)
+	}
+
+	m.handleResponse(protocol.Response{
+		ID: command.ID, Type: protocol.ResponseType, Command: protocol.CmdBash, Success: true,
+		Data: json.RawMessage(`{"output":"ok\n"}`),
+	})
+	if m.tickingNeeded() {
+		t.Fatal("a settled card must stop the repaint clock")
+	}
+	if got := transcript(m); !strings.Contains(got, glyphSuccess+" bash $ make test") {
+		t.Fatalf("transcript = %q, want the settled card", got)
+	}
+}
+
+// TestModelTickStopsWhenNothingRuns bounds the clock: a repaint is scheduled
+// only while a card changes with the wall clock.
+func TestModelTickStopsWhenNothingRuns(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	if m.ensureTick() != nil {
+		t.Fatal("an idle transcript must not schedule a tick")
+	}
+
+	m.appendTool("t1", "bash", json.RawMessage(`{"command":"make test"}`))
+	if m.ensureTick() == nil {
+		t.Fatal("a running card must schedule a tick")
+	}
+	if m.ensureTick() != nil {
+		t.Fatal("one tick in flight must not be stacked")
+	}
+
+	m.handleTick()
+	m.finishTool("t1", "bash", "done", false)
+	if m.handleTick() != nil {
+		t.Fatal("a settled card must end the clock")
+	}
+}
+
+// TestModelStreamingToolCard pins where a tool call is shown: the card appears
+// in the transcript with the first fragment of its arguments, grows in place,
+// keeps its place when the call starts running and settles with its result.
+func TestModelStreamingToolCard(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	m.handleEvent(eventOf(t, protocol.EventToolCallDelta, protocol.ToolCallDeltaData{
+		ID: "t1", Name: "write", Bytes: 10, Lines: 1, Args: `{"path":"a.md","content":"l1\nl2`,
+	}))
+	got := transcript(m)
+	if !strings.Contains(got, glyphRunning+" write a.md") {
+		t.Fatalf("transcript = %q, want a card opened by the first fragment", got)
+	}
+	if !strings.Contains(got, "2│l2") {
+		t.Fatalf("transcript = %q, want the payload tail of the call", got)
+	}
+	if !m.tickingNeeded() {
+		t.Fatal("a streaming card must keep the repaint clock")
+	}
+	if strings.Contains(m.statusBar(), "write") {
+		t.Fatalf("status bar = %q, want the call kept out of it", m.statusBar())
+	}
+
+	m.handleEvent(eventOf(t, protocol.EventToolStart, protocol.ToolStartData{
+		ID: "t1", Name: "write", Args: json.RawMessage(`{"path":"a.md","content":"l1\nl2\nl3"}`),
+	}))
+	if len(m.blocks) != 1 {
+		t.Fatalf("blocks = %d, want the growing card reused", len(m.blocks))
+	}
+	if got := transcript(m); strings.Contains(got, streamingLabel) {
+		t.Fatalf("transcript = %q, want the settled arguments to stop streaming", got)
+	}
+
+	m.handleEvent(eventOf(t, protocol.EventToolEnd, protocol.ToolEndData{ID: "t1", Name: "write", Content: "ok"}))
+	if got := transcript(m); !strings.Contains(got, glyphSuccess+" write a.md") {
+		t.Fatalf("transcript = %q, want the settled card", got)
+	}
+}
+
+// TestModelAgentEndSealsStreamingCard bounds a call the model wrote and never
+// ran: the run ends, and its card stops streaming instead of spinning forever.
+func TestModelAgentEndSealsStreamingCard(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	m.handleEvent(eventOf(t, protocol.EventToolCallDelta, protocol.ToolCallDeltaData{
+		ID: "t1", Name: "write", Args: `{"path":"a.md"`,
+	}))
+	m.handleEvent(protocol.Event{Type: protocol.EventAgentEnd})
+
+	if m.tickingNeeded() {
+		t.Fatal("a sealed card must stop the repaint clock")
+	}
+	if got := transcript(m); strings.Contains(got, streamingLabel) {
+		t.Fatalf("transcript = %q, want the card sealed", got)
+	}
 }
 
 // analyzeDataOf encodes the data of an analyze_request response.
