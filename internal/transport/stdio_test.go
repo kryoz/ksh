@@ -96,6 +96,33 @@ func TestServeCommands(t *testing.T) {
 	}
 }
 
+// TestServeFollowUpOnIdleAgent pins the fallback: a follow-up has no run to
+// queue behind while the agent is idle, so the message starts a run instead of
+// sitting in the queue forever.
+func TestServeFollowUpOnIdleAgent(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, []([]provider.Event){
+		provider.TextTurn("queued answer", provider.Usage{}),
+	})
+
+	send(t, clientIn, `{"id":"1","type":"prompt","params":{"message":"later","mode":"follow_up"}}`)
+
+	seen := map[string]bool{}
+	for ev := range records {
+		if ev.Event != nil {
+			seen[ev.Event.Type] = true
+			if ev.Event.Type == protocol.EventAgentSettled {
+				break
+			}
+		}
+	}
+
+	if !seen[protocol.EventTextDelta] {
+		t.Fatalf("events = %v, want the follow-up to run on an idle agent", seen)
+	}
+}
+
 func TestServeBash(t *testing.T) {
 	t.Parallel()
 
@@ -111,6 +138,109 @@ func TestServeBash(t *testing.T) {
 		}
 		if !strings.Contains(string(ev.Response.Data), "from-bash") {
 			t.Fatalf("bash data = %s", ev.Response.Data)
+		}
+		break
+	}
+}
+
+// TestServeResearch covers the command on a server that has no researcher wired:
+// the answer is a refusal in words, not a clean result.
+func TestServeResearchUnsupported(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"research","params":{"goal":"why"}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
+			t.Fatalf("research response = %+v, want an unsupported refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
+// TestServeResearchRequiresGoal pins the argument check: a command without a
+// goal never reaches the runner.
+func TestServeResearchRequiresGoal(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServerWithResearch(t, nil, &stubResearcher{})
+
+	send(t, clientIn, `{"id":"1","type":"research","params":{}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "bad_params" {
+			t.Fatalf("research response = %+v, want a bad_params refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
+// TestServeResearchReports covers the command with a researcher wired in: the
+// report is text the server renders.
+func TestServeResearchReports(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServerWithResearch(t, nil, &stubResearcher{})
+
+	send(t, clientIn, `{"id":"1","type":"research","params":{"goal":"how is x built"}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !ev.Response.Success {
+			t.Fatalf("research response = %+v", ev.Response)
+		}
+		if !strings.Contains(string(ev.Response.Data), "child report") {
+			t.Fatalf("research data = %s", ev.Response.Data)
+		}
+
+		break
+	}
+}
+
+// stubResearcher is the app's research method for the transport tests.
+type stubResearcher struct{}
+
+func (s *stubResearcher) Research(ctx context.Context, goal, scope, report string) (json.RawMessage, error) {
+	return json.Marshal(map[string]string{"mode": "fresh", "text": "child report for " + goal})
+}
+
+// TestServeBashStreamsProgress covers a long command from the client: its newest
+// output line arrives as tool_update keyed by the command id, so a client can
+// show movement while the command still runs.
+func TestServeBashStreamsProgress(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"7","type":"bash","params":{"command":"for i in 1 2 3; do echo step-$i; sleep 0.4; done"}}`)
+
+	progress := 0
+	for ev := range records {
+		if ev.Event != nil && ev.Event.Type == protocol.EventToolUpdate {
+			var data protocol.ToolUpdateData
+			if err := json.Unmarshal(ev.Event.Data, &data); err != nil {
+				t.Fatalf("decoding tool_update: %v", err)
+			}
+			if data.ID != "7" {
+				t.Fatalf("tool_update id = %q, want the command id", data.ID)
+			}
+			progress++
+			continue
+		}
+		if ev.Response == nil {
+			continue
+		}
+		if progress == 0 {
+			t.Fatal("bash response arrived with no progress event")
 		}
 		break
 	}
@@ -273,6 +403,14 @@ func (r *rotator) activePath() string {
 
 func startServer(t *testing.T, turns []([]provider.Event)) (io.Writer, chan decoded, *rotator) {
 	t.Helper()
+
+	return startServerWithResearch(t, turns, nil)
+}
+
+// startServerWithResearch wires a server, optionally with a researcher, so the
+// research command can be driven with and without the feature.
+func startServerWithResearch(t *testing.T, turns []([]provider.Event), researcher transport.Researcher) (io.Writer, chan decoded, *rotator) {
+	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "SYSTEM.md"), []byte("system"), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -319,7 +457,7 @@ func startServer(t *testing.T, turns []([]provider.Event)) (io.Writer, chan deco
 	})
 
 	sessions := &rotator{agent: agent, dir: dir}
-	server := transport.NewServer(agent, catalog, sessions, serverIn, serverToClient)
+	server := transport.NewServer(agent, catalog, sessions, nil, researcher, serverIn, serverToClient)
 	go func() { _ = server.Serve(ctx) }()
 
 	records := make(chan decoded, 64)

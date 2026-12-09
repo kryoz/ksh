@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,26 +31,44 @@ type SessionRotator interface {
 	ResumeSession(path string) (string, error)
 }
 
+// RTKReporter answers the /rtk command of the output optimizer. It is the
+// app's method, injected so the transport does not import the app.
+type RTKReporter interface {
+	RTK(ctx context.Context, action string) (json.RawMessage, error)
+}
+
+// Researcher answers the /research command: one child run on the parent's
+// prefix. It is the app's method, injected so the transport does not import the
+// app.
+type Researcher interface {
+	Research(ctx context.Context, goal, scope, report string) (json.RawMessage, error)
+}
+
 // Server answers protocol commands for one agent.
 type Server struct {
-	agent    *core.Agent
-	catalog  *config.Catalog
-	sessions SessionRotator
-	reader   *protocol.Reader
-	writer   *protocol.Writer
+	agent     *core.Agent
+	catalog   *config.Catalog
+	sessions  SessionRotator
+	rtkReport RTKReporter
+	research  Researcher
+	reader    *protocol.Reader
+	writer    *protocol.Writer
 
 	mu sync.Mutex
 }
 
-// NewServer returns a server speaking JSONL over in/out. sessions may be nil,
-// which leaves new_session unsupported.
-func NewServer(agent *core.Agent, catalog *config.Catalog, sessions SessionRotator, in io.Reader, out io.Writer) *Server {
+// NewServer returns a server speaking JSONL over in/out. sessions, rtkReport
+// and researcher may be nil, which leaves new_session, rtk and research
+// unsupported.
+func NewServer(agent *core.Agent, catalog *config.Catalog, sessions SessionRotator, rtkReport RTKReporter, researcher Researcher, in io.Reader, out io.Writer) *Server {
 	return &Server{
-		agent:    agent,
-		catalog:  catalog,
-		sessions: sessions,
-		reader:   protocol.NewReader(in),
-		writer:   protocol.NewWriter(out),
+		agent:     agent,
+		catalog:   catalog,
+		sessions:  sessions,
+		rtkReport: rtkReport,
+		research:  researcher,
+		reader:    protocol.NewReader(in),
+		writer:    protocol.NewWriter(out),
 	}
 }
 
@@ -129,6 +148,10 @@ func (s *Server) dispatch(ctx context.Context, cmd protocol.Command) (any, strin
 		return s.commands(), "", ""
 	case protocol.CmdBash:
 		return s.bash(ctx, cmd)
+	case protocol.CmdRTK:
+		return s.rtk(ctx, cmd)
+	case protocol.CmdResearch:
+		return s.runResearch(ctx, cmd)
 	case protocol.CmdNewSession:
 		return s.newSession()
 	case protocol.CmdListSessions:
@@ -151,6 +174,13 @@ func (s *Server) prompt(ctx context.Context, cmd protocol.Command) (any, string,
 
 	if params.Mode == protocol.ModeSteer {
 		s.agent.Steer(params.Message)
+		return nil, "", ""
+	}
+	// A follow-up only has a queue to join while a run is in progress: the core
+	// drains it at the end of that run. On an idle agent it would sit there
+	// forever, so the message goes straight into a run instead.
+	if params.Mode == protocol.ModeFollowUp && s.agent.State().Running {
+		s.agent.FollowUp(params.Message)
 		return nil, "", ""
 	}
 	if err := s.agent.Prompt(ctx, params.Message); err != nil {
@@ -199,7 +229,7 @@ func (s *Server) commands() any {
 			protocol.CmdPrompt, protocol.CmdSteer, protocol.CmdAbort,
 			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
-			protocol.CmdBash, protocol.CmdNewSession,
+			protocol.CmdBash, protocol.CmdRTK, protocol.CmdResearch, protocol.CmdNewSession,
 			protocol.CmdListSessions, protocol.CmdResumeSession,
 		},
 		"tools":  s.agent.Tools().Names(),
@@ -222,13 +252,71 @@ func (s *Server) bash(ctx context.Context, cmd protocol.Command) (any, string, s
 		return nil, "encode_error", err.Error()
 	}
 
+	// The run streams its newest output line as tool_update keyed by the command
+	// id, so a client shows a moving tail while a long command writes.
+	emit := func(chunk string) {
+		event, err := protocol.NewEvent(protocol.EventToolUpdate, protocol.ToolUpdateData{ID: cmd.ID, Text: chunk})
+		if err != nil {
+			return
+		}
+		s.write(event)
+	}
+
 	runCtx, cancel := context.WithTimeout(ctx, bashTimeout)
 	defer cancel()
-	result, err := tool.Execute(runCtx, args, nil)
+	result, err := tool.Execute(runCtx, args, emit)
 	if err != nil {
 		return nil, "bash_failed", err.Error()
 	}
 	return map[string]any{"output": result.Content, "is_error": result.IsError}, "", ""
+}
+
+// rtk answers the optimizer command. The report is text the server renders,
+// so a client shows it without knowing the feature's configuration.
+func (s *Server) rtk(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if s.rtkReport == nil {
+		return nil, "unsupported", "the rtk optimizer is not active in this server"
+	}
+
+	var params protocol.RTKParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+
+	report, err := s.rtkReport.RTK(ctx, params.Action)
+	if err != nil {
+		return nil, "rtk_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// runResearch answers the research command: one child run, one report. The run
+// is synchronous: the caller waits for the report, and cancelling the command
+// context kills the child.
+func (s *Server) runResearch(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if s.research == nil {
+		return nil, "unsupported", "the research mode is not active in this server"
+	}
+
+	var params protocol.ResearchParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+	if strings.TrimSpace(params.Goal) == "" {
+		return nil, "bad_params", "goal is required"
+	}
+
+	report, err := s.research.Research(ctx, params.Goal, params.Scope, params.Report)
+	if err != nil {
+		return nil, "research_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
 }
 
 // newSession starts a fresh session in place, so a running client gets a clean
