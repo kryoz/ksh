@@ -165,6 +165,9 @@ func TestOpenAIRequestPayload(t *testing.T) {
 	if got["stream"] != true {
 		t.Fatalf("stream = %v", got["stream"])
 	}
+	if got["parallel_tool_calls"] != true {
+		t.Fatalf("parallel_tool_calls = %v, want true", got["parallel_tool_calls"])
+	}
 	messages, ok := got["messages"].([]any)
 	if !ok || len(messages) != 2 {
 		t.Fatalf("messages = %v", got["messages"])

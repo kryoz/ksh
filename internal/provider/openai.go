@@ -274,7 +274,10 @@ func buildBody(req Request) ([]byte, error) {
 	if req.PrefixMessages > 0 {
 		body["strata_prefix"] = map[string]any{"messages": req.PrefixMessages}
 	}
+	// Parallel calls are on by default: a model that wants to read several
+	// files at once says so in one turn, and the engine runs the batch in order.
 	if len(req.Tools) > 0 {
+		body["parallel_tool_calls"] = true
 		tools := make([]wireTool, 0, len(req.Tools))
 		for _, spec := range req.Tools {
 			params := spec.Parameters
