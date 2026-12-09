@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/kryoz/ksh/internal/anchor"
+	"github.com/kryoz/ksh/internal/rtk"
 	"github.com/kryoz/ksh/internal/tools"
 )
 
@@ -55,6 +57,39 @@ func TestRegistrySpecs(t *testing.T) {
 	}
 	if _, ok := registry.Get("missing"); ok {
 		t.Fatal("Get(missing) found")
+	}
+}
+
+// TestBashDescription pins what the model is told about the working directory:
+// the absolute root, and that a command needs no cd to reach it. A description
+// that says only "the project directory" leaves the model pasting the path in
+// front of every command.
+func TestBashDescription(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+
+	tests := []struct {
+		name string
+		root string
+		want string
+	}{
+		{name: "names the absolute root", root: root, want: root},
+		{name: "falls back without a root", root: "", want: "the project directory"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			description := tools.NewBash(tt.root, "", 0).Description()
+			if !strings.Contains(description, tt.want) {
+				t.Fatalf("description = %q, want it to name %q", description, tt.want)
+			}
+			if !strings.Contains(description, "no cd") {
+				t.Fatalf("description = %q, want it to say a command needs no cd", description)
+			}
+		})
 	}
 }
 
@@ -364,5 +399,170 @@ func TestBash(t *testing.T) {
 				t.Fatalf("content = %q, want it to contain %q", result.Content, tt.want)
 			}
 		})
+	}
+}
+
+// TestBashRewriter covers the rtk hook: the model is told what actually ran,
+// a suggestion leaves the command alone, and a denial runs nothing.
+func TestBashRewriter(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	binary := fakeRTK(t)
+
+	tests := []struct {
+		name    string
+		mode    string
+		command string
+		want    string
+		wantErr bool
+	}{
+		{
+			name:    "rewritten command runs and says so",
+			command: `{"command":"git status"}`,
+			want:    "[rtk: command rewritten: \"git status\"",
+		},
+		{
+			name:    "suggestion keeps the command",
+			mode:    rtk.ModeSuggest,
+			command: `{"command":"git status"}`,
+			want:    "not a git repository",
+			wantErr: true,
+		},
+		{
+			name:    "no rewrite runs the command as sent",
+			command: `{"command":"echo plain"}`,
+			want:    "plain\n",
+		},
+		{
+			name:    "denial blocks the command",
+			command: `{"command":"rm -rf /"}`,
+			want:    "[rtk blocked this command] denied by rule",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := rtk.DefaultConfig()
+			cfg.Binary = binary
+			cfg.Mode = tt.mode
+			bash := tools.NewBash(root, "/bin/sh", 5*time.Second).WithRewriter(rtk.NewRewriter(cfg))
+
+			result, err := bash.Execute(context.Background(), json.RawMessage(tt.command), nil)
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if result.IsError != tt.wantErr {
+				t.Fatalf("IsError = %v, want %v (content %q)", result.IsError, tt.wantErr, result.Content)
+			}
+			if !strings.Contains(result.Content, tt.want) {
+				t.Fatalf("content = %q, want it to contain %q", result.Content, tt.want)
+			}
+		})
+	}
+}
+
+// fakeRTK writes an executable that answers rtk rewrite calls with the exit
+// codes the protocol speaks in.
+func fakeRTK(t *testing.T) string {
+	t.Helper()
+
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "rtk 0.0.0"; exit 0; fi
+if [ "$1" = "rewrite" ]; then
+  case "$2" in
+    "git status") echo "echo rewritten"; exit 0 ;;
+    "rm -rf /") echo "denied by rule" >&2; exit 2 ;;
+    *) exit 1 ;;
+  esac
+fi
+exit 1
+`
+	path := filepath.Join(t.TempDir(), "rtk")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("writing the fake rtk: %v", err)
+	}
+
+	return path
+}
+
+// TestBashProgress covers the streaming path a long run needs: progress arrives
+// while the command is still writing, the newest line is what a client sees, and
+// the full output is still captured for the result.
+func TestBashProgress(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	bash := tools.NewBash(root, "/bin/sh", 10*time.Second)
+
+	var (
+		mu     sync.Mutex
+		seen   []string
+		first  chan struct{}
+		closed sync.Once
+	)
+	first = make(chan struct{})
+
+	emit := func(chunk string) {
+		mu.Lock()
+		seen = append(seen, chunk)
+		if len(seen) == 1 {
+			closed.Do(func() { close(first) })
+		}
+		mu.Unlock()
+	}
+
+	result, err := bash.Execute(context.Background(),
+		json.RawMessage(`{"command":"for i in 1 2 3; do echo step-$i; sleep 0.4; done"}`), emit)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("IsError = true, want a clean run (content %q)", result.Content)
+	}
+
+	select {
+	case <-first:
+	default:
+		t.Fatalf("progress = %v, want a line while the command runs", seen)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) < 2 {
+		t.Fatalf("progress = %v, want a line per cadence window, not one for the whole run", seen)
+	}
+	if last := seen[len(seen)-1]; last != "step-3" {
+		t.Fatalf("last progress = %q, want the newest line", last)
+	}
+	for _, want := range []string{"step-1", "step-2", "step-3"} {
+		if !strings.Contains(result.Content, want) {
+			t.Fatalf("content = %q, want the whole output captured", result.Content)
+		}
+	}
+}
+
+// TestBashProgressStopsWithTheProcess pins the reader's exit: a command that
+// leaves a child holding the output pipe must not keep the run open.
+func TestBashProgressStopsWithTheProcess(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	bash := tools.NewBash(root, "/bin/sh", 10*time.Second)
+
+	started := time.Now()
+	result, err := bash.Execute(context.Background(),
+		json.RawMessage(`{"command":"echo out; (sleep 30 | cat) & exit 0"}`), nil)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("IsError = true, want a clean run (content %q)", result.Content)
+	}
+	if spent := time.Since(started); spent > 8*time.Second {
+		t.Fatalf("run took %s, want it bounded once the command exited", spent)
 	}
 }
