@@ -118,6 +118,16 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
+	// The language profile is configuration too: read once at startup, so one
+	// session carries one system prompt and the cached prefix does not move.
+	primaryLang, err := config.LoadPrimaryLang(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	compiler := prompt.New(prompt.Options{
 		GlobalDir:   globalDir,
 		ProjectDir:  projectDir,
@@ -125,6 +135,7 @@ func New(opts Options) (*App, error) {
 		LenientVars: opts.LenientVars,
 		Model:       model,
 		ToolingNote: joinNotes(optimizer.Note(), researchConfig.Note()),
+		PrimaryLang: primaryLang,
 	})
 
 	sess, err := openSession(globalDir, absRoot, opts)

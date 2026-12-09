@@ -931,3 +931,88 @@ func TestDefaultAppendSystemReplacedByFile(t *testing.T) {
 		})
 	}
 }
+
+// TestLanguageProfileOpensTheSystemSlot pins the language profile: a detected
+// language with a built-in prompt opens the system slot ahead of an authored
+// SYSTEM.md, and a language with no profile adds nothing.
+func TestLanguageProfileOpensTheSystemSlot(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		lang     string
+		wantText string
+	}{
+		{name: "the go profile joins the slot", lang: "go", wantText: "# Go conventions"},
+		{name: "the golang alias resolves", lang: "Golang", wantText: "# Go conventions"},
+		{name: "kotlin resolves to the android profile", lang: "kotlin", wantText: "# Kotlin / Android conventions"},
+		{name: "a language with no profile adds nothing", lang: "python"},
+		{name: "no language adds nothing", lang: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			writePromptFile(t, dir, "SYSTEM.md", "authored system")
+
+			compiler := prompt.New(prompt.Options{
+				ProjectDir:   dir,
+				ContextFiles: []string{},
+				PrimaryLang:  tc.lang,
+			})
+			plan, err := compiler.Compile(nil, nil, "")
+			if err != nil {
+				t.Fatalf("Compile() error = %v", err)
+			}
+
+			var system []prompt.Layer
+			for _, layer := range plan.Layers {
+				if layer.Slot == prompt.SlotSystem {
+					system = append(system, layer)
+				}
+			}
+
+			if tc.wantText == "" {
+				if len(system) != 1 || system[0].Text != "authored system" {
+					t.Fatalf("system layers = %+v, want the authored file alone", system)
+				}
+
+				return
+			}
+			if len(system) != 2 {
+				t.Fatalf("system layers = %+v, want the profile and the authored file", system)
+			}
+			if system[0].Scope != prompt.ScopeBuiltin {
+				t.Fatalf("first system layer = %+v, want the built-in profile first", system[0])
+			}
+			if !strings.Contains(system[0].Text, tc.wantText) {
+				t.Fatalf("profile layer carries no %q", tc.wantText)
+			}
+			if system[1].Text != "authored system" {
+				t.Fatalf("authored layer = %q, want it after the profile", system[1].Text)
+			}
+		})
+	}
+}
+
+// TestLangProfiles lists the built-in profiles: every name the harness claims
+// must return a prompt.
+func TestLangProfiles(t *testing.T) {
+	t.Parallel()
+
+	names := prompt.LangProfiles()
+	if len(names) == 0 {
+		t.Fatal("LangProfiles() = none, want the built-in profiles")
+	}
+	for _, name := range names {
+		text, ok := prompt.LangPrompt(name)
+		if !ok || text == "" {
+			t.Fatalf("LangPrompt(%q) = %v, want the profile text", name, ok)
+		}
+	}
+	if _, ok := prompt.LangPrompt("cobol"); ok {
+		t.Fatal("LangPrompt(cobol) = ok, want no profile for an unknown language")
+	}
+}

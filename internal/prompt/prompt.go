@@ -115,6 +115,11 @@ type Options struct {
 	// used when a harness feature changes what a tool returns. It is fixed
 	// for the session, so it cannot move the cached prefix.
 	ToolingNote string
+	// PrimaryLang names the primary language of the project, read from
+	// config.json. A language the harness has a built-in prompt for opens the
+	// system slot with it; any other name adds nothing. It is fixed for the
+	// session, so it cannot move the cached prefix.
+	PrimaryLang string
 	// Now supplies the clock stamped into the environment layer. It is read
 	// once per compiler, so a session carries one timestamp and the cached
 	// prefix stays stable. Nil means time.Now.
@@ -350,6 +355,14 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 		}
 	}
 
+	// The language profile is the built-in base of the system slot: an authored
+	// SYSTEM.md joins after it, the way an authored SYSTEM_HEAD.md replaces the
+	// built-in head. A language with no built-in profile adds nothing.
+	if text, ok := LangPrompt(c.opts.PrimaryLang); ok {
+		layers = insertSystemLayer(layers, newPinnedLayer(SlotSystem, ScopeBuiltin,
+			"builtin://system_lang/"+normalizeLang(c.opts.PrimaryLang), text))
+	}
+
 	// The append slot has a built-in text of its own: an authored
 	// APPEND_SYSTEM.md at any scope replaces it whole, by the same rule the
 	// head slot follows.
@@ -357,6 +370,7 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 		layers = append(layers, newLayer(SlotAppend, ScopeBuiltin,
 			"builtin://append_system", DefaultAppendSystem))
 	}
+
 	// The environment facts open the prompt and are replaced by nothing: a model
 	// needs the project location and the clock whether or not the identity text
 	// is authored. The built-in head follows them and is replaced whole by a
@@ -436,6 +450,23 @@ func hasSlot(layers []Layer, slot string) bool {
 	}
 
 	return false
+}
+
+// insertSystemLayer puts a built-in layer first in the system slot, ahead of
+// every authored part of it. With no authored system file it goes last of the
+// authored layers, which is still ahead of the context files appended later.
+func insertSystemLayer(layers []Layer, layer Layer) []Layer {
+	for index := range layers {
+		if layers[index].Slot == SlotSystem {
+			layers = append(layers, Layer{})
+			copy(layers[index+1:], layers[index:])
+			layers[index] = layer
+
+			return layers
+		}
+	}
+
+	return append(layers, layer)
 }
 
 // newPinnedLayer is newLayer for built-in content stamped once per session: its
