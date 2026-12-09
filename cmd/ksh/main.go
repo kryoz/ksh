@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/kryoz/ksh/internal/app"
+	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/transport"
 	"github.com/kryoz/ksh/internal/tui"
@@ -79,7 +81,38 @@ func (c *cli) runTUI(cmd *cobra.Command, args []string) error {
 	defer stop()
 
 	backend := append([]string{exe, "serve", "--stdio"}, c.backendFlags()...)
-	return tui.Run(ctx, tui.Options{Command: backend, Title: "ksh"})
+	opts, err := c.clientOptions(backend)
+	if err != nil {
+		return err
+	}
+
+	return tui.Run(ctx, opts)
+}
+
+// clientOptions builds the settings the terminal owns: the project root @
+// completion lists files from, and the editor ctrl+g opens. Both belong to the
+// client, not to the backend: the editor is the one the user types in, and the
+// file list is walked from the terminal's working directory.
+func (c *cli) clientOptions(backend []string) (tui.Options, error) {
+	root := c.root
+	if root == "" {
+		root = "."
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return tui.Options{}, fmt.Errorf("resolving project root: %w", err)
+	}
+
+	globalDir, projectDir := config.DefaultPaths(absRoot)
+	editor, err := config.LoadEditor(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return tui.Options{}, err
+	}
+
+	return tui.Options{Command: backend, Title: "ksh", Root: absRoot, Editor: editor}, nil
 }
 
 // backendFlags repeats the global flags for the spawned backend process.
