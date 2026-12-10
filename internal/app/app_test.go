@@ -526,6 +526,66 @@ func enableResearch(t *testing.T, root string) {
 	}
 }
 
+// TestAppTodoistWiring covers the role switched on: the run op joins the todo
+// schema and the tooling note names the delegation.
+func TestAppTodoistWiring(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	enableTodoist(t, root)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	tool, ok := application.Agent.Tools().Get("todo")
+	if !ok {
+		t.Fatalf("Tools().Names() = %v, want the todo tool", application.Agent.Tools().Names())
+	}
+	if !strings.Contains(string(tool.Schema()), `"run"`) {
+		t.Fatal("the todo schema hides run while the role is on")
+	}
+	if !hasToolingNote(t, application) {
+		t.Fatal("the tooling note layer is missing, so the model is never told about the run op")
+	}
+}
+
+// TestAppTodoistOffLeavesTheTodoSchemaWhole pins the default: without the
+// section, the todo tool stays a pure list manager and no child wiring exists.
+func TestAppTodoistOffLeavesTheTodoSchemaWhole(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	tool, ok := application.Agent.Tools().Get("todo")
+	if !ok {
+		t.Fatalf("Tools().Names() = %v, want the todo tool", application.Agent.Tools().Names())
+	}
+	if strings.Contains(string(tool.Schema()), `"run"`) {
+		t.Fatal("the todo schema offers run while the role is off")
+	}
+}
+
+// enableTodoist writes the project config section that switches the role on.
+func enableTodoist(t *testing.T, root string) {
+	t.Helper()
+
+	body := `{"todoist":{"enabled":true,"budgetRequests":2}}`
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
+		t.Fatalf("writing the todoist config: %v", err)
+	}
+}
+
 // hasToolingNote reports whether the compiled prompt carries the feature guidance
 // layer, the place the model is told about a tool the schema just gained.
 func hasToolingNote(t *testing.T, application *app.App) bool {

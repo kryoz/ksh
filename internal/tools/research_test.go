@@ -16,26 +16,26 @@ func TestResearchTool(t *testing.T) {
 	tests := []struct {
 		name    string
 		args    string
-		source  ResearchSource
+		source  Runner
 		want    string
 		wantErr bool
 	}{
 		{
 			name:   "goal with a pinned prefix",
 			args:   `{"goal":"how is x built","scope":"internal","report":"short lines"}`,
-			source: &stubResearch{report: ResearchReport{Mode: "fresh", PrefixPinned: true, Requests: 3, Report: "FINDINGS\nx.go:1"}},
+			source: &stubResearch{report: RunReport{Role: "research", Mode: "fresh", PrefixPinned: true, Requests: 3, Report: "FINDINGS\nx.go:1"}},
 			want:   "research mode: fresh\nshared prefix boundary: pinned",
 		},
 		{
 			name:   "goal without a pin says what was paid",
 			args:   `{"goal":"how is x built"}`,
-			source: &stubResearch{report: ResearchReport{Mode: "fresh", PrefixReason: "engine has no shared_prefix", Requests: 1, Report: "FINDINGS"}},
+			source: &stubResearch{report: RunReport{Role: "research", Mode: "fresh", PrefixReason: "engine has no shared_prefix", Requests: 1, Report: "FINDINGS"}},
 			want:   "shared prefix boundary: NOT pinned (engine has no shared_prefix); the prefix was re-read in full",
 		},
 		{
 			name:   "a spent budget marks the report partial",
 			args:   `{"goal":"how is x built"}`,
-			source: &stubResearch{report: ResearchReport{Mode: "fresh", PrefixPinned: true, BudgetExhausted: true, Report: "partial"}},
+			source: &stubResearch{report: RunReport{Role: "research", Mode: "fresh", PrefixPinned: true, BudgetExhausted: true, Report: "partial"}},
 			want:   "budget exhausted",
 		},
 		{
@@ -75,10 +75,10 @@ func TestResearchTool(t *testing.T) {
 
 // stubResearch returns the report one case describes.
 type stubResearch struct {
-	report ResearchReport
+	report RunReport
 }
 
-func (s *stubResearch) Run(ctx context.Context, goal, scope, report string) (ResearchReport, error) {
+func (s *stubResearch) Run(ctx context.Context, req RunRequest) (RunReport, error) {
 	out := s.report
 	if out.Mode == "" {
 		out.Mode = "fresh"

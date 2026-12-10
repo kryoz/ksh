@@ -90,9 +90,9 @@ type Plan struct {
 // PrefixPin is the shared-prefix pinning state of a request: which run asked
 // for the boundary to be held, and whether the engine confirmed it.
 type PrefixPin struct {
-	// Research marks a research child run: the only request whose cost depends
-	// on a pinned boundary.
-	Research bool `json:"research,omitempty"`
+	// Child marks a child run: the only request whose cost depends on a
+	// pinned shared boundary.
+	Child bool `json:"child,omitempty"`
 	// Confirmed marks an engine that advertised shared-prefix support and
 	// accepted the boundary. Without it the prefix is re-read in full.
 	Confirmed bool `json:"confirmed,omitempty"`

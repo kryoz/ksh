@@ -29,11 +29,11 @@ const (
 	todoOpDrop   = "drop"
 	todoOpRemove = "rm"
 	todoOpAppend = "append"
+	todoOpRun    = "run"
 	todoOpView   = "view"
 )
 
 const (
-	todoOpsList         = "ops: init, start, done, drop, rm, append, view"
 	todoInitShapeHint   = `init wants list: [{"phase": "Name", "items": ["task", ...]}] or flat items: ["task", ...]`
 	todoDefaultPhase    = "Tasks"
 	todoNotFoundLimit   = 5
@@ -70,9 +70,11 @@ type TodoStore struct {
 	save   func([]TodoPhase) error
 }
 
-// Todo tracks a structured todo list for the session.
+// Todo tracks a structured todo list for the session. A wired runner turns
+// the run op into delegation: one task, one child agent of the todoist role.
 type Todo struct {
-	store *TodoStore
+	store  *TodoStore
+	runner Runner
 }
 
 // todoArgs is the decoded todo tool input. Task and Items accept a bare string
@@ -104,6 +106,13 @@ func NewTodo(store *TodoStore) *Todo {
 	return &Todo{store: store}
 }
 
+// WithRunner wires delegation: the run op hands one task to a child agent.
+// Nil keeps the tool a pure list manager. It is startup wiring, so the
+// schema it changes never moves inside a running session.
+func (t *Todo) WithRunner(runner Runner) {
+	t.runner = runner
+}
+
 // Name implements Tool.
 func (t *Todo) Name() string {
 	return "todo"
@@ -111,10 +120,15 @@ func (t *Todo) Name() string {
 
 // Description implements Tool.
 func (t *Todo) Description() string {
-	return "Track the session todo list: phases of tasks with statuses you update as work progresses. " +
-		"Ops: init replaces the whole list from list ([{phase, items}]) or flat items; " +
+	ops := "init replaces the whole list from list ([{phase, items}]) or flat items; " +
 		"start marks one task in progress; done marks tasks completed; drop marks them abandoned; " +
-		"rm removes tasks or clears a phase; append adds items to a phase, creating it when missing; view prints the list. " +
+		"rm removes tasks or clears a phase; append adds items to a phase, creating it when missing; view prints the list."
+	if t.runner != nil {
+		ops += " run starts one task on a child agent of the todoist role and returns its report; completion stays with done."
+	}
+
+	return "Track the session todo list: phases of tasks with statuses you update as work progresses. " +
+		"Ops: " + ops + " " +
 		"Tasks are addressed by their exact text, never by an index or an id. " +
 		"At most one task is in progress: after a change that leaves no active task, the earliest pending one starts. " +
 		"Call todo in the same response as the next real tool call, never as the only call of a response. " +
@@ -126,7 +140,7 @@ func (t *Todo) Schema() json.RawMessage {
 	return Schema(map[string]any{
 		"op": map[string]any{
 			"type":        "string",
-			"enum":        []string{todoOpInit, todoOpStart, todoOpDone, todoOpDrop, todoOpRemove, todoOpAppend, todoOpView},
+			"enum":        t.ops(),
 			"description": "Operation to apply.",
 		},
 		"list": map[string]any{
@@ -177,7 +191,7 @@ func (t *Todo) Execute(ctx context.Context, args json.RawMessage, emit func(chun
 	}
 
 	current := t.store.Snapshot()
-	input, problem := decodeTodoArgs(args, len(current) > 0)
+	input, problem := decodeTodoArgs(args, len(current) > 0, t.runner != nil)
 	if problem != "" {
 		return errorResult(problem), nil
 	}
@@ -193,7 +207,9 @@ func (t *Todo) Execute(ctx context.Context, args json.RawMessage, emit func(chun
 	case todoOpInit:
 		next = todoInit(input, &opErrors)
 	case todoOpStart:
-		todoStart(next, input, &opErrors)
+		todoStart(next, input, &opErrors, todoOpStart)
+	case todoOpRun:
+		todoStart(next, input, &opErrors, todoOpRun)
 	case todoOpDone:
 		todoSetStatus(next, input, TodoCompleted, &opErrors)
 	case todoOpDrop:
@@ -213,7 +229,36 @@ func (t *Todo) Execute(ctx context.Context, args json.RawMessage, emit func(chun
 	if err := t.store.Commit(next); err != nil {
 		content += "\nNote: the session save failed, the list lives in memory only: " + err.Error()
 	}
-	return Result{Content: content}, nil
+	if input.Op != todoOpRun {
+		return Result{Content: content}, nil
+	}
+
+	return t.run(ctx, next, content, input.Task[0])
+}
+
+// run hands one task to the wired runner and renders the child report under
+// the list summary. The task stays in progress: the parent reads the report
+// and decides between done and another run.
+func (t *Todo) run(ctx context.Context, phases []TodoPhase, summary, task string) (Result, error) {
+	phaseIdx, _, _ := findTodoTask(phases, task)
+
+	out, err := t.runner.Run(ctx, RunRequest{Goal: task, Scope: phases[phaseIdx].Name})
+	if err != nil {
+		return errorResult(formatTodoSummary(phases, []string{"the todoist run failed: " + err.Error()}, false)), nil
+	}
+
+	return Result{Content: summary + "\n\n" + RenderRun(out)}, nil
+}
+
+// ops names the ops the schema accepts right now: run joins when delegation
+// is wired.
+func (t *Todo) ops() []string {
+	ops := []string{todoOpInit, todoOpStart, todoOpDone, todoOpDrop, todoOpRemove, todoOpAppend, todoOpView}
+	if t.runner != nil {
+		ops = append(ops, todoOpRun)
+	}
+
+	return ops
 }
 
 // WithSave wires persistence: every commit hands the snapshot to save.
@@ -279,13 +324,13 @@ func (s *todoStrings) UnmarshalJSON(data []byte) error {
 // decodeTodoArgs validates the raw arguments and repairs the one recoverable
 // shape: a missing op over an unambiguous payload. A lost field on init or
 // append silently drops work, so those ops name the unknown field instead.
-func decodeTodoArgs(args json.RawMessage, hasExisting bool) (todoArgs, string) {
+func decodeTodoArgs(args json.RawMessage, hasExisting, delegation bool) (todoArgs, string) {
 	var strict todoArgs
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.DisallowUnknownFields()
 	strictErr := decoder.Decode(&strict)
 	if strictErr == nil {
-		return repairTodoOp(strict, hasExisting)
+		return repairTodoOp(strict, hasExisting, delegation)
 	}
 
 	var lenient todoArgs
@@ -301,19 +346,24 @@ func decodeTodoArgs(args json.RawMessage, hasExisting bool) (todoArgs, string) {
 		return todoArgs{}, "invalid todo arguments: " + strictErr.Error() + `; append wants items: ["task", ...] and an optional phase`
 	}
 
-	return repairTodoOp(lenient, hasExisting)
+	return repairTodoOp(lenient, hasExisting, delegation)
 }
 
 // repairTodoOp checks op and infers it from the payload shape when absent:
 // list means init, items with a phase mean append, bare items over an empty
-// list mean init. Everything else stays an error.
-func repairTodoOp(input todoArgs, hasExisting bool) (todoArgs, string) {
+// list mean init. Everything else stays an error. run is never inferred: it
+// moves work to a child agent, and a guessed run would spend requests.
+func repairTodoOp(input todoArgs, hasExisting, delegation bool) (todoArgs, string) {
 	if input.Op != "" {
 		switch input.Op {
 		case todoOpInit, todoOpStart, todoOpDone, todoOpDrop, todoOpRemove, todoOpAppend, todoOpView:
 			return input, ""
+		case todoOpRun:
+			if delegation {
+				return input, ""
+			}
 		}
-		return todoArgs{}, fmt.Sprintf("unknown todo op %q; %s", input.Op, todoOpsList)
+		return todoArgs{}, fmt.Sprintf("unknown todo op %q; %s", input.Op, todoOpsList(delegation))
 	}
 
 	switch {
@@ -324,9 +374,19 @@ func repairTodoOp(input todoArgs, hasExisting bool) (todoArgs, string) {
 	case len(input.Items) > 0 && !hasExisting:
 		input.Op = todoOpInit
 	default:
-		return todoArgs{}, "missing op; " + todoOpsList
+		return todoArgs{}, "missing op; " + todoOpsList(delegation)
 	}
 	return input, ""
+}
+
+// todoOpsList names the ops the tool accepts right now: run joins when
+// delegation is wired.
+func todoOpsList(delegation bool) string {
+	if delegation {
+		return "ops: init, start, done, drop, rm, append, run, view"
+	}
+
+	return "ops: init, start, done, drop, rm, append, view"
 }
 
 // todoInit builds a fresh list. Duplicate phase names and task contents are
@@ -369,13 +429,14 @@ func todoInit(args todoArgs, errs *[]string) []TodoPhase {
 }
 
 // todoStart moves the single named task to in progress and demotes any other.
-func todoStart(phases []TodoPhase, args todoArgs, errs *[]string) {
+// verb names the op in the validation messages: start and run share the rule.
+func todoStart(phases []TodoPhase, args todoArgs, errs *[]string, verb string) {
 	switch {
 	case len(args.Task) == 0:
 		*errs = append(*errs, "missing task content")
 		return
 	case len(args.Task) > 1:
-		*errs = append(*errs, "start takes a single task: only one task can be in progress")
+		*errs = append(*errs, verb+" takes a single task: only one task can be in progress")
 		return
 	}
 

@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/kryoz/ksh/internal/research"
+	"github.com/kryoz/ksh/internal/child"
 )
 
 func TestLoadResearchMergesLayers(t *testing.T) {
@@ -21,7 +21,7 @@ func TestLoadResearchMergesLayers(t *testing.T) {
 	if !cfg.Enabled {
 		t.Fatal("enabled = false, want the global setting to survive the merge")
 	}
-	if cfg.Mode != research.ModeClone {
+	if cfg.Mode != child.ModeClone {
 		t.Fatalf("mode = %q, want the global setting to survive the merge", cfg.Mode)
 	}
 	if cfg.BudgetRequests != 3 {
@@ -39,7 +39,7 @@ func TestLoadResearchDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadResearch: %v", err)
 	}
-	if cfg != research.DefaultConfig().Normalized() {
+	if cfg != child.DefaultConfig().Normalized() {
 		t.Fatalf("config = %+v, want the built-in defaults", cfg)
 	}
 }
@@ -66,7 +66,7 @@ func TestLoadResearchEnvOverride(t *testing.T) {
 	// t.Setenv is process-wide, so this test does not run in parallel.
 
 	t.Setenv(EnvResearchEnabled, "1")
-	t.Setenv(EnvResearchMode, research.ModeClone)
+	t.Setenv(EnvResearchMode, child.ModeClone)
 
 	cfg, err := LoadResearch()
 	if err != nil {
@@ -75,7 +75,7 @@ func TestLoadResearchEnvOverride(t *testing.T) {
 	if !cfg.Enabled {
 		t.Fatal("enabled = false, want the environment override to switch the mode on")
 	}
-	if cfg.Mode != research.ModeClone {
+	if cfg.Mode != child.ModeClone {
 		t.Fatalf("mode = %q, want the environment override", cfg.Mode)
 	}
 }
@@ -89,7 +89,7 @@ func TestLoadResearchClampsAndNormalizes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadResearch: %v", err)
 	}
-	if cfg.Mode != research.ModeFresh {
+	if cfg.Mode != child.ModeFresh {
 		t.Fatalf("mode = %q, want an unknown mode normalized to fresh", cfg.Mode)
 	}
 	if cfg.BudgetRequests != 64 {
@@ -104,7 +104,7 @@ func TestLoadResearchSectionBrokenFile(t *testing.T) {
 	t.Parallel()
 
 	path := writeConfig(t, "broken", `{"research":`)
-	if _, err := LoadResearchSection(path); err == nil {
-		t.Fatal("LoadResearchSection accepted a broken config file")
+	if _, err := LoadResearch(path); err == nil {
+		t.Fatal("LoadResearch accepted a broken config file")
 	}
 }

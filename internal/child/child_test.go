@@ -1,4 +1,4 @@
-package research_test
+package child_test
 
 import (
 	"context"
@@ -10,17 +10,17 @@ import (
 	"time"
 
 	"github.com/kryoz/ksh/internal/anchor"
+	"github.com/kryoz/ksh/internal/child"
 	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/prompt"
 	"github.com/kryoz/ksh/internal/provider"
-	"github.com/kryoz/ksh/internal/research"
 	"github.com/kryoz/ksh/internal/session"
 	"github.com/kryoz/ksh/internal/tools"
 )
 
 // TestRunBuildsAChildRequestOnTheParentPrefix is the acceptance test of the
-// mode: the child system prompt is the parent's byte for byte, the researcher
-// role rides in the first user message, the tool schema is the parent's, the
+// mechanism: the child system prompt is the parent's byte for byte, the role
+// rides in the first user message, the tool schema is the parent's, the
 // history is empty, and the pinned boundary is the system message.
 func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
 	t.Parallel()
@@ -32,7 +32,7 @@ func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
 		provider.TextTurn("FINDINGS\na.txt:1", provider.Usage{PromptTokens: 40, CompletionTokens: 5}),
 	}
 	parent, fake := newParent(t, root, turns)
-	runner := research.New(parent, testConfig(), testOptions(root, parent), nil)
+	runner := child.New(parent, child.ResearchRole(), testConfig(), testOptions(root, parent), nil)
 
 	result, err := runner.Run(context.Background(), "how is a.txt built?", "internal/tools", "short lines")
 	if err != nil {
@@ -43,33 +43,36 @@ func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("provider calls = %d, want the child run only", len(calls))
 	}
-	child := calls[0]
+	run := calls[0]
 
-	if want := parentSystem(t, parent); child.System != want {
-		t.Fatalf("child system prompt differs from the parent's:\n%q\n%q", child.System, want)
+	if want := parentSystem(t, parent); run.System != want {
+		t.Fatalf("child system prompt differs from the parent's:\n%q\n%q", run.System, want)
 	}
-	if !strings.HasPrefix(child.Messages[0].Content, prompt.ResearchHead) {
+	if !strings.HasPrefix(run.Messages[0].Content, prompt.ResearchHead) {
 		t.Fatal("the researcher role is not the first thing the child is told")
 	}
-	if !strings.Contains(child.Messages[0].Content, "how is a.txt built?") {
-		t.Fatalf("goal missing from the first message: %q", child.Messages[0].Content)
+	if !strings.Contains(run.Messages[0].Content, "how is a.txt built?") {
+		t.Fatalf("goal missing from the first message: %q", run.Messages[0].Content)
 	}
-	if !strings.Contains(child.Messages[0].Content, "internal/tools") ||
-		!strings.Contains(child.Messages[0].Content, "short lines") {
-		t.Fatalf("scope and report form missing: %q", child.Messages[0].Content)
+	if !strings.Contains(run.Messages[0].Content, "internal/tools") ||
+		!strings.Contains(run.Messages[0].Content, "short lines") {
+		t.Fatalf("scope and report form missing: %q", run.Messages[0].Content)
 	}
-	if len(child.Messages) != 1 {
-		t.Fatalf("child history = %d messages, want the goal alone", len(child.Messages))
+	if len(run.Messages) != 1 {
+		t.Fatalf("child history = %d messages, want the goal alone", len(run.Messages))
 	}
-	if !equalSpecs(child.Tools, parent.Tools().Specs()) {
+	if !equalSpecs(run.Tools, parent.Tools().Specs()) {
 		t.Fatalf("child tool schema differs from the parent's")
 	}
-	if child.PrefixMessages != 1 {
-		t.Fatalf("PrefixMessages = %d, want the system message pinned", child.PrefixMessages)
+	if run.PrefixMessages != 1 {
+		t.Fatalf("PrefixMessages = %d, want the system message pinned", run.PrefixMessages)
 	}
 
-	if result.Mode != research.ModeFresh {
-		t.Fatalf("Mode = %q, want %q", result.Mode, research.ModeFresh)
+	if result.Mode != child.ModeFresh {
+		t.Fatalf("Mode = %q, want %q", result.Mode, child.ModeFresh)
+	}
+	if result.Role != "research" {
+		t.Fatalf("Role = %q, want research", result.Role)
 	}
 	if result.Report == "" || !strings.Contains(result.Report, "a.txt:1") {
 		t.Fatalf("Report = %q", result.Report)
@@ -88,6 +91,95 @@ func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
 	}
 }
 
+// TestTodoistRunExecutesWork pins the difference of the work role: the write
+// tool of a todoist run lands in the project, and the transcript goes to the
+// role's own directory.
+func TestTodoistRunExecutesWork(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	call := provider.ToolCall{
+		ID:   "c1",
+		Name: "write",
+		Args: json.RawMessage(`{"path":"a.txt","content":"two\n"}`),
+	}
+	turns := []([]provider.Event){
+		provider.ToolTurn("writing", call, provider.Usage{PromptTokens: 30, CompletionTokens: 4}),
+		provider.TextTurn("CHANGES\na.txt: rewritten\nCHECKS\nnone\nGAPS\nnone", provider.Usage{}),
+	}
+	parent, fake := newParent(t, root, turns)
+	runner := child.New(parent, child.TodoistRole(), testConfig(), testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "rewrite a.txt to say two", "Tasks", "")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	body, readErr := os.ReadFile(filepath.Join(root, "a.txt"))
+	if readErr != nil {
+		t.Fatalf("reading a.txt: %v", readErr)
+	}
+	if string(body) != "two\n" {
+		t.Fatalf("a.txt = %q, want the edit of the child run", body)
+	}
+	if len(fake.Calls()) != 2 {
+		t.Fatalf("provider calls = %d, want the edit turn and the report turn", len(fake.Calls()))
+	}
+	if !strings.Contains(result.Report, "CHANGES") {
+		t.Fatalf("Report = %q, want the report headings", result.Report)
+	}
+	if filepath.Base(filepath.Dir(result.SessionPath)) != "todoist" {
+		t.Fatalf("transcript dir = %s, want a todoist directory", result.SessionPath)
+	}
+}
+
+// TestTodoistChildKeepsTheParentSchemaAndRefuses pins the schema rule for the
+// work role: the todo list and the research tool stay in the schema and refuse
+// to run.
+func TestTodoistChildKeepsTheParentSchemaAndRefuses(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	todoCall := provider.ToolCall{
+		ID:   "c1",
+		Name: "todo",
+		Args: json.RawMessage(`{"op":"done","task":"rewrite a.txt"}`),
+	}
+	turns := []([]provider.Event){
+		provider.ToolTurn("trying the list", todoCall, provider.Usage{}),
+		provider.TextTurn("CHANGES\nNo changes\nCHECKS\nnone\nGAPS\nthe list refused", provider.Usage{}),
+	}
+	parent, fake := newParent(t, root, turns)
+	runner := child.New(parent, child.TodoistRole(), testConfig(), testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "rewrite a.txt to say two", "", "")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	calls := fake.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("provider calls = %d, want the refusal turn and the report turn", len(calls))
+	}
+	if !equalSpecs(calls[0].Tools, parent.Tools().Specs()) {
+		t.Fatalf("child tool schema differs from the parent's")
+	}
+	// The refusal is a tool result of the child transcript, not the report.
+	transcript, readErr := os.ReadFile(result.SessionPath)
+	if readErr != nil {
+		t.Fatalf("reading the child transcript: %v", readErr)
+	}
+	if !strings.Contains(string(transcript), "E_PARENT_STATE") {
+		t.Fatal("the todo refusal is missing from the child transcript")
+	}
+	if !strings.Contains(result.Report, "No changes") {
+		t.Fatalf("Report = %q, want the run to finish after the refusal", result.Report)
+	}
+}
+
 // TestRunKeepsTheParentSessionClean pins the boundary of the result: the
 // transcript of the child lives in its own file, and the parent history is
 // untouched.
@@ -101,7 +193,7 @@ func TestRunKeepsTheParentSessionClean(t *testing.T) {
 		provider.TextTurn("report", provider.Usage{}),
 	}
 	parent, _ := newParent(t, root, turns)
-	runner := research.New(parent, testConfig(), testOptions(root, parent), nil)
+	runner := child.New(parent, child.ResearchRole(), testConfig(), testOptions(root, parent), nil)
 
 	result, err := runner.Run(context.Background(), "goal", "", "")
 	if err != nil {
@@ -119,8 +211,8 @@ func TestRunKeepsTheParentSessionClean(t *testing.T) {
 	}
 }
 
-// TestWriteRefusesToExecute pins the limit of the mode: the tool stays in the
-// schema, and the refusal is the tool result.
+// TestWriteRefusesToExecute pins the limit of the investigation role: the tool
+// stays in the schema, and the refusal is the tool result.
 func TestWriteRefusesToExecute(t *testing.T) {
 	t.Parallel()
 
@@ -137,7 +229,7 @@ func TestWriteRefusesToExecute(t *testing.T) {
 		provider.TextTurn("done", provider.Usage{}),
 	}
 	parent, _ := newParent(t, root, turns)
-	runner := research.New(parent, testConfig(), testOptions(root, parent), nil)
+	runner := child.New(parent, child.ResearchRole(), testConfig(), testOptions(root, parent), nil)
 
 	result, err := runner.Run(context.Background(), "goal", "", "")
 	if err != nil {
@@ -174,7 +266,7 @@ func TestBudgetStopsTheRun(t *testing.T) {
 
 	cfg := testConfig()
 	cfg.BudgetRequests = 1
-	runner := research.New(parent, cfg, testOptions(root, parent), nil)
+	runner := child.New(parent, child.ResearchRole(), cfg, testOptions(root, parent), nil)
 
 	result, err := runner.Run(context.Background(), "goal", "", "")
 	if err != nil {
@@ -206,7 +298,7 @@ func TestRunCancelsWithTheParent(t *testing.T) {
 	}
 	parent, fake := newParent(t, root, turns)
 
-	runner := research.New(parent, testConfig(), testOptions(root, parent), nil)
+	runner := child.New(parent, child.ResearchRole(), testConfig(), testOptions(root, parent), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		time.Sleep(20 * time.Millisecond)
@@ -233,8 +325,8 @@ func TestCloneModeIsNotOffered(t *testing.T) {
 	parent, _ := newParent(t, root, nil)
 
 	cfg := testConfig()
-	cfg.Mode = research.ModeClone
-	runner := research.New(parent, cfg, testOptions(root, parent), nil)
+	cfg.Mode = child.ModeClone
+	runner := child.New(parent, child.ResearchRole(), cfg, testOptions(root, parent), nil)
 
 	if _, err := runner.Run(context.Background(), "goal", "", ""); err == nil {
 		t.Fatal("Run() accepted the clone mode, want an explicit refusal")
@@ -266,6 +358,31 @@ func TestResearchRoleFileIsReplacedByAuthoredText(t *testing.T) {
 	}
 }
 
+// TestTodoistRoleFileIsReplacedByAuthoredText pins the same slot pattern for
+// the work role.
+func TestTodoistRoleFileIsReplacedByAuthoredText(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	writeFile(t, project, "TODOIST.md", "authored worker role")
+
+	role, err := prompt.TodoistRole("", project)
+	if err != nil {
+		t.Fatalf("TodoistRole() error = %v", err)
+	}
+	if role != "authored worker role" {
+		t.Fatalf("role = %q, want the authored text", role)
+	}
+
+	fallback, err := prompt.TodoistRole("", t.TempDir())
+	if err != nil {
+		t.Fatalf("TodoistRole() error = %v", err)
+	}
+	if fallback != prompt.TodoistHead {
+		t.Fatal("role = the authored text, want the built-in role without a file")
+	}
+}
+
 // TestRunCutsTheReport pins the report budget.
 func TestRunCutsTheReport(t *testing.T) {
 	t.Parallel()
@@ -281,7 +398,7 @@ func TestRunCutsTheReport(t *testing.T) {
 
 	cfg := testConfig()
 	cfg.ReportMaxChars = 500
-	runner := research.New(parent, cfg, testOptions(root, parent), nil)
+	runner := child.New(parent, child.ResearchRole(), cfg, testOptions(root, parent), nil)
 
 	result, err := runner.Run(context.Background(), "goal", "", "")
 	if err != nil {
@@ -296,22 +413,22 @@ func TestRunCutsTheReport(t *testing.T) {
 	}
 }
 
-func testConfig() research.Config {
-	cfg := research.DefaultConfig()
+func testConfig() child.Config {
+	cfg := child.DefaultConfig()
 	cfg.Enabled = true
 
 	return cfg
 }
 
-func testOptions(root string, parent *core.Agent) research.Options {
-	return research.Options{
+func testOptions(root string, parent *core.Agent) child.Options {
+	return child.Options{
 		Root:        root,
 		SessionsDir: filepath.Dir(parent.Session().Path()),
 		Anchors:     anchor.NewRegistry(),
 	}
 }
 
-// newParent builds a parent agent with the tools a research child inherits, and
+// newParent builds a parent agent with the tools a child run inherits, and
 // the fake provider the child run replays its turns from.
 func newParent(t *testing.T, root string, turns []([]provider.Event)) (*core.Agent, *provider.Fake) {
 	t.Helper()
@@ -336,6 +453,7 @@ func newParent(t *testing.T, root string, turns []([]provider.Event)) (*core.Age
 		tools.NewGrep(root, "", anchors),
 		tools.NewFind(root, ""),
 		tools.NewWrite(root, anchors),
+		tools.NewTodo(tools.NewTodoStore()),
 		tools.NewBash(root, "", 0),
 		tools.NewResearch(stubSource{}),
 	)
@@ -381,8 +499,8 @@ func equalSpecs(a, b []provider.ToolSpec) bool {
 // see in its schema and refuse to run.
 type stubSource struct{}
 
-func (stubSource) Run(ctx context.Context, goal, scope, report string) (tools.ResearchReport, error) {
-	return tools.ResearchReport{}, nil
+func (stubSource) Run(ctx context.Context, req tools.RunRequest) (tools.RunReport, error) {
+	return tools.RunReport{}, nil
 }
 
 func writeFile(t *testing.T, dir, name, text string) {

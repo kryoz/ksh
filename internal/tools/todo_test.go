@@ -324,6 +324,13 @@ func TestTodoOps(t *testing.T) {
 				tools.TodoTask{Content: "x", Status: tools.TodoPending},
 			),
 		},
+		{
+			name:    "run without a wired runner is an unknown op",
+			seed:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
+			args:    `{"op":"run","task":"a"}`,
+			wantErr: "unknown todo op",
+			want:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
+		},
 	}
 
 	for _, test := range tests {
@@ -444,4 +451,151 @@ func TestTodoSchemaIsStable(t *testing.T) {
 	if !json.Valid(first) {
 		t.Fatalf("Schema() is not valid JSON: %s", first)
 	}
+}
+
+// TestTodoSchemaGainsRunWithDelegation pins the wiring rule: the run op joins
+// the schema only when a runner is wired, and the description names it.
+func TestTodoSchemaGainsRunWithDelegation(t *testing.T) {
+	t.Parallel()
+
+	plain := tools.NewTodo(tools.NewTodoStore())
+	if strings.Contains(string(plain.Schema()), `"run"`) {
+		t.Fatal("the schema of a plain tool offers run, want the op hidden without a runner")
+	}
+
+	wired := tools.NewTodo(tools.NewTodoStore())
+	wired.WithRunner(&stubTodoist{})
+	if !strings.Contains(string(wired.Schema()), `"run"`) {
+		t.Fatal("the schema of a wired tool hides run, want the op offered")
+	}
+	if !strings.Contains(wired.Description(), "run starts one task") {
+		t.Fatal("the description of a wired tool does not name the run op")
+	}
+	if strings.Contains(plain.Description(), "run starts one task") {
+		t.Fatal("the description of a plain tool names the run op")
+	}
+}
+
+// TestTodoRunDelegates covers the delegation op: the task is started and
+// committed before the child run, the phase rides as the scope, and a failed
+// run reports the error against the state the parent saw.
+func TestTodoRunDelegates(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		seed        []tools.TodoPhase
+		args        string
+		runErr      error
+		wantErr     string
+		wantContent string
+		wantReqs    []tools.RunRequest
+		want        []tools.TodoPhase
+	}{
+		{
+			name: "run starts the task and renders the child report under the list",
+			seed: todoSeed(
+				tools.TodoTask{Content: "a", Status: tools.TodoInProgress},
+				tools.TodoTask{Content: "b", Status: tools.TodoPending},
+			),
+			args:        `{"op":"run","task":"b"}`,
+			wantContent: "todoist mode: fresh",
+			wantReqs:    []tools.RunRequest{{Goal: "b", Scope: "Tasks"}},
+			want: todoSeed(
+				tools.TodoTask{Content: "a", Status: tools.TodoPending},
+				tools.TodoTask{Content: "b", Status: tools.TodoInProgress},
+			),
+		},
+		{
+			name:    "a failed run reports the error and keeps the task in progress",
+			seed:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
+			args:    `{"op":"run","task":"a"}`,
+			runErr:  context.DeadlineExceeded,
+			wantErr: "the todoist run failed",
+			want:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoInProgress}),
+		},
+		{
+			name:    "run takes a single task",
+			seed:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
+			args:    `{"op":"run","task":["a","b"]}`,
+			wantErr: "run takes a single task",
+			want:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
+		},
+		{
+			name:    "run needs a task",
+			seed:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
+			args:    `{"op":"run","phase":"Tasks"}`,
+			wantErr: "missing task content",
+			want:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
+		},
+		{
+			name:    "run on a missing task is an error",
+			seed:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
+			args:    `{"op":"run","task":"missing"}`,
+			wantErr: `task "missing" not found`,
+			want:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := tools.NewTodoStore()
+			store.Restore(test.seed)
+			tool := tools.NewTodo(store)
+			runner := &stubTodoist{err: test.runErr, report: tools.RunReport{
+				Role: "todoist", Mode: "fresh", Requests: 1, Report: "CHANGES\nNo changes",
+			}}
+			tool.WithRunner(runner)
+
+			result, err := tool.Execute(context.Background(), json.RawMessage(test.args), func(string) {})
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+
+			failed := test.wantErr != ""
+			if result.IsError != failed {
+				t.Fatalf("IsError = %v, want %v (content: %s)", result.IsError, failed, result.Content)
+			}
+			if failed && !strings.Contains(result.Content, test.wantErr) {
+				t.Fatalf("error content %q, want it to contain %q", result.Content, test.wantErr)
+			}
+			if !failed && test.wantContent != "" && !strings.Contains(result.Content, test.wantContent) {
+				t.Fatalf("content %q, want it to contain %q", result.Content, test.wantContent)
+			}
+			if test.wantReqs != nil && !reflect.DeepEqual(runner.reqs, test.wantReqs) {
+				t.Fatalf("run requests = %+v, want %+v", runner.reqs, test.wantReqs)
+			}
+
+			if test.want == nil {
+				return
+			}
+			got := store.Snapshot()
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("Snapshot() = %+v, want %+v (content: %s)", got, test.want, result.Content)
+			}
+		})
+	}
+}
+
+// stubTodoist stands in for the todoist runner: it records what the tool asked
+// the child run to do.
+type stubTodoist struct {
+	mu     sync.Mutex
+	reqs   []tools.RunRequest
+	report tools.RunReport
+	err    error
+}
+
+func (s *stubTodoist) Run(ctx context.Context, req tools.RunRequest) (tools.RunReport, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.reqs = append(s.reqs, req)
+	if s.err != nil {
+		return tools.RunReport{}, s.err
+	}
+
+	return s.report, nil
 }

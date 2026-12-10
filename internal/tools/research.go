@@ -7,16 +7,28 @@ import (
 	"strings"
 )
 
-// ResearchSource is the part of the research mode the tool needs. Keeping it an
-// interface leaves the tools independent of the child runner.
-type ResearchSource interface {
-	// Run starts one research run and returns its report.
-	Run(ctx context.Context, goal, scope, report string) (ResearchReport, error)
+// Runner is the part of a child-run mode a tool needs. Keeping it an
+// interface leaves the tools independent of the runner.
+type Runner interface {
+	// Run starts one child run and returns its report.
+	Run(ctx context.Context, req RunRequest) (RunReport, error)
 }
 
-// ResearchReport is what a research run reports back, in the shape the tool
-// renders. The runner fills it; the tool only formats it.
-type ResearchReport struct {
+// RunRequest is the input of one child run.
+type RunRequest struct {
+	// Goal is what the run must deliver, stated as one piece of work.
+	Goal string
+	// Scope is the boundary of the run: paths, packages, the phase of a task.
+	Scope string
+	// Report is the form the caller wants the result in.
+	Report string
+}
+
+// RunReport is what a child run reports back, in the shape the tools render.
+// The runner fills it; the tool only formats it.
+type RunReport struct {
+	// Role is the name of the role the run took: research, todoist.
+	Role             string
 	Mode             string
 	PrefixPinned     bool
 	PrefixReason     string
@@ -32,12 +44,12 @@ type ResearchReport struct {
 
 // Research asks the research mode for an investigation on the parent's prefix.
 type Research struct {
-	source ResearchSource
+	source Runner
 }
 
 // NewResearch returns the research tool. A nil source means the mode is not
 // enabled and the tool is not registered.
-func NewResearch(source ResearchSource) *Research {
+func NewResearch(source Runner) *Research {
 	return &Research{source: source}
 }
 
@@ -83,21 +95,22 @@ func (t *Research) Execute(ctx context.Context, args json.RawMessage, emit func(
 		return errorResult(err.Error()), nil
 	}
 
-	out, err := t.source.Run(ctx, input.Goal, input.Scope, input.Report)
+	out, err := t.source.Run(ctx, RunRequest{Goal: input.Goal, Scope: input.Scope, Report: input.Report})
 	if err != nil {
 		return errorResult(fmt.Sprintf("research run: %v", err)), nil
 	}
 
-	return Result{Content: RenderResearch(out)}, nil
+	return Result{Content: RenderRun(out)}, nil
 }
 
-// RenderResearch formats one research report for the model. The mode and the
-// pinning state are stated in words: an engine that silently ignores the pin
-// reads as a cache hit, and the reader has to be able to tell the difference.
-func RenderResearch(r ResearchReport) string {
+// RenderRun formats one child report for the model. The role, the mode and
+// the pinning state are stated in words: an engine that silently ignores the
+// pin reads as a cache hit, and the reader has to be able to tell the
+// difference.
+func RenderRun(r RunReport) string {
 	var out strings.Builder
 
-	fmt.Fprintf(&out, "research mode: %s\n", r.Mode)
+	fmt.Fprintf(&out, "%s mode: %s\n", r.Role, r.Mode)
 	if r.PrefixPinned {
 		out.WriteString("shared prefix boundary: pinned\n")
 	} else {

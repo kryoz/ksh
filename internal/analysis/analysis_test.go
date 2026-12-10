@@ -351,22 +351,22 @@ func TestRules(t *testing.T) {
 			name: "K012 window declared", code: analysis.CodeNoContextWindow,
 			plan: basePlan(),
 		},
-		// K014 research request whose shared boundary the engine did not confirm.
+		// K014 child request whose shared boundary the engine did not confirm.
 		{
-			name: "K014 research without a confirmed pin", code: analysis.CodePrefixUnpinned,
+			name: "K014 child without a confirmed pin", code: analysis.CodePrefixUnpinned,
 			plan: func() prompt.Plan {
 				plan := basePlan()
-				plan.Prefix = prompt.PrefixPin{Research: true, Reason: "engine has no shared_prefix"}
+				plan.Prefix = prompt.PrefixPin{Child: true, Reason: "engine has no shared_prefix"}
 
 				return plan
 			}(),
 			wantFired: true, severity: analysis.SeverityInfo,
 		},
 		{
-			name: "K014 research with a confirmed pin", code: analysis.CodePrefixUnpinned,
+			name: "K014 child with a confirmed pin", code: analysis.CodePrefixUnpinned,
 			plan: func() prompt.Plan {
 				plan := basePlan()
-				plan.Prefix = prompt.PrefixPin{Research: true, Confirmed: true}
+				plan.Prefix = prompt.PrefixPin{Child: true, Confirmed: true}
 
 				return plan
 			}(),

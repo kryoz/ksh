@@ -1,0 +1,97 @@
+package child
+
+import (
+	"github.com/kryoz/ksh/internal/prompt"
+)
+
+// Role is one persona a child run can take: the head text it is given, the
+// tools it may execute, and the words a refusal and the tooling layer use.
+// A role never touches the tool schema and never enters the system prompt:
+// the schema stays the parent's and the head rides in the first user
+// message, so the shared prefix holds.
+type Role struct {
+	// Name labels results and names the transcript directory: research,
+	// todoist.
+	Name string
+	// Head resolves the role text for the first user message of a run.
+	Head func(globalDir, projectDir string) (string, error)
+	// Allows reports whether a tool of the parent registry executes here.
+	Allows func(name string) bool
+	// Refusal is what a tool outside Allows answers.
+	Refusal func(name string) string
+	// Note is the tooling-layer guidance, shipped while the role is enabled.
+	Note string
+}
+
+// ResearchRole is the investigation role: read-only tools, one report.
+func ResearchRole() Role {
+	return Role{
+		Name:    "research",
+		Head:    prompt.ResearchRole,
+		Allows:  researchAllows,
+		Refusal: researchRefusal,
+		Note: "research: the research tool runs one child agent on this session's prompt prefix, " +
+			"on an empty history, with read-only tools. Use it for a question that needs many reads " +
+			"and no edits: the child returns one report, and its transcript stays out of this session. " +
+			"Depth is one: the child has no research tool.",
+	}
+}
+
+// TodoistRole is the work role: one task of the parent's todo list per run,
+// the parent's tools except the list itself and the nested delegation.
+func TodoistRole() Role {
+	return Role{
+		Name:    "todoist",
+		Head:    prompt.TodoistRole,
+		Allows:  todoistAllows,
+		Refusal: todoistRefusal,
+		Note: "todoist: the todo tool gains the run op. todo run starts one task on a child agent " +
+			"that shares this session's prompt prefix, on an empty history, with the parent's tools " +
+			"except the list and research. The child returns one report (CHANGES, CHECKS, GAPS); " +
+			"review it, then mark the task done or keep iterating. Depth is one: the child has no " +
+			"run and no research.",
+	}
+}
+
+// researchAllows is the read-only set of the investigation role.
+func researchAllows(name string) bool {
+	switch name {
+	case "read", "grep", "find", "lsp_diagnostics", "web_fetch", "web_search":
+		return true
+	}
+
+	return false
+}
+
+// researchRefusal answers a tool the investigation role cannot run.
+func researchRefusal(name string) string {
+	if name == "research" {
+		return "[E_READONLY] research runs are one level deep: this run has no research tool."
+	}
+
+	return "[E_READONLY] research runs are read-only: this tool does not execute here. " +
+		"Answer from what read, grep, find, lsp_diagnostics, web_fetch and web_search give you."
+}
+
+// todoistAllows is the work set: everything but the state the parent owns.
+func todoistAllows(name string) bool {
+	switch name {
+	case "todo", "research":
+		return false
+	}
+
+	return true
+}
+
+// todoistRefusal answers a tool the work role cannot run.
+func todoistRefusal(name string) string {
+	switch name {
+	case "todo":
+		return "[E_PARENT_STATE] the todo list belongs to the parent session: " +
+			"state your progress in the final report instead of touching the list."
+	case "research":
+		return "[E_READONLY] todoist runs are one level deep: this run has no research tool."
+	}
+
+	return "[E_READONLY] this tool does not execute in a todoist run."
+}

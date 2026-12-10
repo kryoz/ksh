@@ -1,10 +1,11 @@
-// Package research runs the research mode: a child agent on the parent's
-// prompt prefix, on an empty history, with a read-only tool set and a bounded
-// report. The child shares the parent's system prompt byte for byte, so the
-// provider reads the shared prefix once.
-package research
+// Package child runs a child agent on the parent's prompt prefix, on an empty
+// history, with a bounded report. The child shares the parent's system prompt
+// byte for byte, so the provider reads the shared prefix once. A role decides
+// what the run may do: research investigates read-only, todoist executes one
+// task of the parent's todo list.
+package child
 
-// Modes of a research run.
+// Modes of a child run.
 const (
 	// ModeFresh starts the child on an empty history: the goal and the project
 	// instructions are already in the shared prefix.
@@ -23,9 +24,9 @@ const (
 	maxReportChars    = 100000
 )
 
-// Config is the runtime configuration of the research mode.
+// Config is the runtime configuration of one child-run role.
 type Config struct {
-	// Enabled is the master switch: off, the research tool is not registered.
+	// Enabled is the master switch: off, the role is not reachable.
 	Enabled bool
 	// Mode is ModeFresh or ModeClone.
 	Mode string
@@ -37,13 +38,24 @@ type Config struct {
 	PrefixSupportMs int
 }
 
-// DefaultConfig returns the built-in configuration: the feature is off, so a
-// plain run never spawns a child agent.
+// DefaultConfig returns the built-in configuration of the research role: the
+// feature is off, so a plain run never spawns a child agent.
 func DefaultConfig() Config {
+	return defaults(12)
+}
+
+// DefaultTodoistConfig returns the built-in configuration of the todoist role:
+// the feature is off, and the budget is higher than research because a task
+// edits and runs checks instead of only reading.
+func DefaultTodoistConfig() Config {
+	return defaults(16)
+}
+
+func defaults(budgetRequests int) Config {
 	return Config{
 		Enabled:         false,
 		Mode:            ModeFresh,
-		BudgetRequests:  12,
+		BudgetRequests:  budgetRequests,
 		ReportMaxChars:  12000,
 		PrefixSupportMs: 1500,
 	}
@@ -63,21 +75,6 @@ func (c Config) Normalized() Config {
 	}
 
 	return out
-}
-
-// Note returns the prompt guidance for the mode, empty when it is off. It rides
-// in the tooling layer: a tool that joins the schema has to be explained to the
-// model, and the schema is the first layer of the cached prefix, so the guidance
-// moves with the switch and never inside a running session.
-func (c Config) Note() string {
-	if !c.Enabled {
-		return ""
-	}
-
-	return "research: the research tool runs one child agent on this session's prompt prefix, " +
-		"on an empty history, with read-only tools. Use it for a question that needs many reads " +
-		"and no edits: the child returns one report, and its transcript stays out of this session. " +
-		"Depth is one: the child has no research tool."
 }
 
 func clamp(value, low, high int) int {

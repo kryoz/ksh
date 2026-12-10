@@ -54,11 +54,19 @@ as such instead of leaving it out.`
 // The file is read as data: no template runs on it, so a brace inside it cannot
 // break the request.
 func ResearchRole(globalDir, projectDir string) (string, error) {
+	return roleText(ResearchHead, ResearchHeadFile, globalDir, projectDir)
+}
+
+// roleText returns the role text for a child run: the role file of the global
+// directory, then of the project directory, else the built-in text. The file
+// is read as data: no template runs on it, so a brace inside it cannot break
+// the request.
+func roleText(builtIn, file, globalDir, projectDir string) (string, error) {
 	for _, dir := range []string{globalDir, projectDir} {
 		if dir == "" {
 			continue
 		}
-		path := filepath.Join(dir, ResearchHeadFile)
+		path := filepath.Join(dir, file)
 		data, err := os.ReadFile(path)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -72,5 +80,5 @@ func ResearchRole(globalDir, projectDir string) (string, error) {
 		}
 	}
 
-	return ResearchHead, nil
+	return builtIn, nil
 }

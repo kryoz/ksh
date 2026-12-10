@@ -17,12 +17,12 @@ import (
 
 	"github.com/kryoz/ksh/internal/analysis"
 	"github.com/kryoz/ksh/internal/anchor"
+	"github.com/kryoz/ksh/internal/child"
 	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/lsp"
 	"github.com/kryoz/ksh/internal/prompt"
 	"github.com/kryoz/ksh/internal/provider"
-	"github.com/kryoz/ksh/internal/research"
 	"github.com/kryoz/ksh/internal/rtk"
 	"github.com/kryoz/ksh/internal/session"
 	"github.com/kryoz/ksh/internal/tools"
@@ -65,9 +65,9 @@ type App struct {
 	servers *lsp.Manager
 	// optimizer is the rtk feature: command rewriting and output compaction.
 	optimizer *rtk.Optimizer
-	// runner is the research mode: the child agent builder the /research command
-	// and the research tool share.
-	runner *research.Runner
+	// runner is the research mode: the child agent builder the /research
+	// command and the research tool share.
+	runner *child.Runner
 }
 
 // Session returns the session the agent is writing to. It is a method, not a
@@ -114,9 +114,17 @@ func New(opts Options) (*App, error) {
 	optimizer := rtk.New(rtkConfig)
 	optimizer.SetConfigPaths(existingConfigPaths(globalDir, projectDir)...)
 
-	// The research mode is read here for the same reason: the tool it registers
-	// joins the tool schema, so the prompt names it in the same layer.
+	// The child-run modes are read here for the same reason: the tools they
+	// reach the model through join the tool schema, so the prompt names them
+	// in the same layer.
 	researchConfig, err := config.LoadResearch(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	todoistConfig, err := config.LoadTodoist(
 		filepath.Join(globalDir, "config.json"),
 		filepath.Join(projectDir, "config.json"),
 	)
@@ -140,7 +148,7 @@ func New(opts Options) (*App, error) {
 		Root:        absRoot,
 		LenientVars: opts.LenientVars,
 		Model:       model,
-		ToolingNote: joinNotes(optimizer.Note(), researchConfig.Note()),
+		ToolingNote: joinNotes(optimizer.Note(), childGuidance(researchConfig, todoistConfig)),
 		PrimaryLang: primaryLang,
 	})
 
@@ -173,6 +181,7 @@ func New(opts Options) (*App, error) {
 	// points at the agent, which is wired after the registry exists.
 	reader := tools.NewRead(absRoot, anchors)
 	todos := tools.NewTodoStore()
+	todoTool := tools.NewTodo(todos)
 	registry := tools.NewRegistry(
 		reader,
 		tools.NewGrep(absRoot, "", anchors),
@@ -182,7 +191,7 @@ func New(opts Options) (*App, error) {
 		tools.NewInsert(absRoot, anchors),
 		tools.NewUndo(absRoot, anchors),
 		tools.NewWrite(absRoot, anchors),
-		tools.NewTodo(todos),
+		todoTool,
 		tools.NewBash(absRoot, "", 0).WithRewriter(optimizer.Rewriter()),
 	)
 	if servers.Enabled() {
@@ -221,9 +230,10 @@ func New(opts Options) (*App, error) {
 	// writing into a closed file; the list of the opened session hydrates here.
 	todos.WithSave(todoSaver(agent))
 	hydrateTodos(todos, sess)
-	// The research tool rides on the agent it investigates with, so it is built
-	// after the wiring and added to the registry the agent already holds.
-	runner := research.New(agent, researchConfig, research.Options{
+	// The child runners ride on the agent they run against, so they are built
+	// after the wiring. The research tool joins the registry the agent already
+	// holds; the todoist reaches the model through the todo tool's run op.
+	childOpts := child.Options{
 		Root:        absRoot,
 		GlobalDir:   globalDir,
 		ProjectDir:  projectDir,
@@ -232,9 +242,19 @@ func New(opts Options) (*App, error) {
 		Diagnostics: checks,
 		Web:         webSource(pages),
 		Analyze:     analyzer,
-	}, nil)
+	}
+	runner := child.New(agent, child.ResearchRole(), researchConfig, childOpts, nil)
 	if researchConfig.Enabled {
-		registry.Add(tools.NewResearch(researchSource{runner: runner}))
+		registry.Add(tools.NewResearch(childSource{runner: runner}))
+	}
+	// A todoist edits files, so its run gets the post-edit checks and the
+	// result compaction the parent's edits get.
+	todoistOpts := childOpts
+	todoistOpts.Notify = checks
+	todoistOpts.Optimize = optimizer
+	todoist := child.New(agent, child.TodoistRole(), todoistConfig, todoistOpts, nil)
+	if todoistConfig.Enabled {
+		todoTool.WithRunner(childSource{runner: todoist})
 	}
 
 	return &App{
@@ -541,6 +561,21 @@ func existingConfigPaths(globalDir, projectDir string) []string {
 	}
 
 	return out
+}
+
+// childGuidance collects the tooling-layer guidance of the enabled child-run
+// roles. A switched-off role says nothing, so a plain run keeps the note
+// empty and the prefix unchanged.
+func childGuidance(research, todoist child.Config) string {
+	var notes []string
+	if research.Enabled {
+		notes = append(notes, child.ResearchRole().Note)
+	}
+	if todoist.Enabled {
+		notes = append(notes, child.TodoistRole().Note)
+	}
+
+	return joinNotes(notes...)
 }
 
 // joinNotes glues the feature guidance of the tooling layer into one note. Each

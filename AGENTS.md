@@ -41,6 +41,7 @@ internal/tools       read, grep, find, replace, replace_match, insert, undo_last
 internal/anchor      line anchors: xxh32, allocation, served registry, edits
 internal/lsp         LSP over stdio, server pool, diagnostics window
 internal/web         SearXNG search + page fetch with private-address guard
+internal/child       child runs on the parent prefix: roles research and todoist, one task each
 internal/rtk         command rewriting via `rtk rewrite`, output compaction pipeline, savings metrics
 internal/transport   stdio server
 internal/config      ~/.ksh and .ksh, models.json, lsp, web

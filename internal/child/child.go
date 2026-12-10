@@ -1,4 +1,4 @@
-package research
+package child
 
 import (
 	"context"
@@ -19,43 +19,22 @@ import (
 	"github.com/kryoz/ksh/internal/tools"
 )
 
-// readOnlyTools are the tools a research run may execute. Everything else the
-// parent offers stays in the child's tool schema and refuses to run: the schema
-// is the first layer of the cached prefix, so cutting a tool out of it would
-// void the cache the whole mode exists to save.
-var readOnlyTools = map[string]bool{
-	"read":            true,
-	"grep":            true,
-	"find":            true,
-	"lsp_diagnostics": true,
-	"web_fetch":       true,
-	"web_search":      true,
-}
-
 // sessionExt is the file extension of a session file, the same one the app uses
 // for a project family.
 const sessionExt = ".jsonl"
 
-// refusalText is what a refused tool call answers.
-const refusalText = `[E_READONLY] research runs are read-only: this tool does not execute here. ` +
-	`Answer from what read, grep, find, lsp_diagnostics, web_fetch and web_search give you.`
-
-// refusalDepth is the answer of the research tool inside a child run: a child
-// does not spawn a grandchild.
-const refusalDepth = `[E_READONLY] research runs are one level deep: this run has no research tool.`
-
 // Options are the parts a child run needs that the parent does not hand over by
-// itself: the project location and the sources of the read-only tools.
+// itself: the project location and the sources the role's tools share.
 type Options struct {
 	// Root is the project directory.
 	Root string
 	// GlobalDir and ProjectDir are the prompt slot directories, used to resolve
-	// the researcher role file.
+	// the role file of the run.
 	GlobalDir  string
 	ProjectDir string
-	// SessionsDir is where child session files live: the research directory
-	// beside the parent session file, so a research transcript is never
-	// mistaken for a conversation.
+	// SessionsDir is where child session files live: the role's directory
+	// beside the parent session file, so a child transcript is never mistaken
+	// for a conversation.
 	SessionsDir string
 	// Anchors is the child anchor registry, kept apart from the parent's so a
 	// child read cannot serve an edit the parent has the right to make.
@@ -65,13 +44,21 @@ type Options struct {
 	Diagnostics tools.DiagnosticSource
 	Web         tools.WebSource
 	// Analyze is the pre-flight analyzer of the child run, so K014 fires on a
-	// research request whose boundary the engine did not confirm. Nil leaves the
-	// child requests unanalyzed.
+	// request whose boundary the engine did not confirm. Nil leaves the child
+	// requests unanalyzed.
 	Analyze core.Analyzer
+	// Notify is the post-edit check hook of the run: a role that edits gets
+	// the same check the parent's edit gets. Nil leaves edits unchecked.
+	Notify core.Notifier
+	// Optimize compacts the tool results of the run the way the parent's
+	// results are compacted. Nil leaves every result as the tool wrote it.
+	Optimize core.Optimizer
 }
 
-// Result is what one research run reports back to the parent.
+// Result is what one child run reports back to the parent.
 type Result struct {
+	// Role is the name of the role the run took.
+	Role string
 	// Mode is the mode the run used, declared to the model in the result.
 	Mode string
 	// PrefixPinned says the engine confirmed the shared boundary.
@@ -91,9 +78,10 @@ type Result struct {
 	SessionPath string
 }
 
-// Runner builds and runs a child research agent on the parent's prefix.
+// Runner builds and runs a child agent on the parent's prefix, under one role.
 type Runner struct {
 	parent  *core.Agent
+	role    Role
 	cfg     Config
 	opts    Options
 	probe   func(context.Context, provider.Model) (provider.PrefixSupport, error)
@@ -101,9 +89,9 @@ type Runner struct {
 	timeout time.Duration
 }
 
-// New returns a runner for one parent agent. The probe is the shared-prefix
-// capability check; nil uses the provider probe.
-func New(parent *core.Agent, cfg Config, opts Options, probe func(context.Context, provider.Model) (provider.PrefixSupport, error)) *Runner {
+// New returns a runner for one parent agent and one role. The probe is the
+// shared-prefix capability check; nil uses the provider probe.
+func New(parent *core.Agent, role Role, cfg Config, opts Options, probe func(context.Context, provider.Model) (provider.PrefixSupport, error)) *Runner {
 	if probe == nil {
 		probe = provider.ProbePrefixSupport
 	}
@@ -111,6 +99,7 @@ func New(parent *core.Agent, cfg Config, opts Options, probe func(context.Contex
 
 	return &Runner{
 		parent:  parent,
+		role:    role,
 		cfg:     cfg,
 		opts:    opts,
 		probe:   probe,
@@ -124,14 +113,19 @@ func (r *Runner) Config() Config {
 	return r.cfg
 }
 
-// Run starts one research run and returns its report. Cancelling ctx kills the
+// Role returns the role the runner runs.
+func (r *Runner) Role() Role {
+	return r.role
+}
+
+// Run starts one child run and returns its report. Cancelling ctx kills the
 // child run: a parent that aborts does not leave a child burning requests.
 func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, error) {
 	if strings.TrimSpace(goal) == "" {
-		return Result{}, fmt.Errorf("research goal is required")
+		return Result{}, fmt.Errorf("%s goal is required", r.role.Name)
 	}
 	if r.cfg.Mode == ModeClone {
-		return Result{}, fmt.Errorf("research mode %q is not implemented: the child runs on an empty history", ModeClone)
+		return Result{}, fmt.Errorf("%s mode %q is not implemented: the child runs on an empty history", r.role.Name, ModeClone)
 	}
 
 	support := r.prefixSupport(ctx)
@@ -162,9 +156,11 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, e
 		Tools:          registry,
 		Compiler:       compiler,
 		Analyze:        r.opts.Analyze,
+		Notify:         r.opts.Notify,
+		Optimize:       r.opts.Optimize,
 		PrefixMessages: prefixBoundary(),
 		Prefix: prompt.PrefixPin{
-			Research:  true,
+			Child:     true,
 			Confirmed: support.Supported,
 			Reason:    support.Reason,
 		},
@@ -175,12 +171,13 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, e
 	settled := drain(agent.Events())
 
 	if err := agent.Prompt(runCtx, first); err != nil {
-		return Result{}, fmt.Errorf("starting research run: %w", err)
+		return Result{}, fmt.Errorf("starting %s run: %w", r.role.Name, err)
 	}
 	r.wait(ctx, agent, settled)
 
 	usage := agent.State().Usage
 	result := Result{
+		Role:             r.role.Name,
 		Mode:             r.cfg.Mode,
 		PrefixPinned:     support.Supported,
 		PrefixReason:     support.Reason,
@@ -192,7 +189,7 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, e
 		SessionPath:      sess.Path(),
 	}
 	if result.Report == "" {
-		result.Report = "the research run produced no report."
+		result.Report = fmt.Sprintf("the %s run produced no report.", r.role.Name)
 	}
 
 	return result, nil
@@ -218,13 +215,13 @@ func (r *Runner) prefixSupport(ctx context.Context) provider.PrefixSupport {
 	return support
 }
 
-// firstMessage is the child's first user message: the researcher role, then the
-// goal. The role lives here and not in a system layer, so the system prompt
-// stays byte-identical to the parent's.
+// firstMessage is the child's first user message: the role, then the goal. The
+// role lives here and not in a system layer, so the system prompt stays
+// byte-identical to the parent's.
 func (r *Runner) firstMessage(goal, scope, report string) (string, error) {
-	role, err := prompt.ResearchRole(r.opts.GlobalDir, r.opts.ProjectDir)
+	role, err := r.role.Head(r.opts.GlobalDir, r.opts.ProjectDir)
 	if err != nil {
-		return "", fmt.Errorf("reading the researcher role: %w", err)
+		return "", fmt.Errorf("reading the %s role: %w", r.role.Name, err)
 	}
 
 	parts := []string{role, "GOAL\n" + strings.TrimSpace(goal)}
@@ -238,29 +235,31 @@ func (r *Runner) firstMessage(goal, scope, report string) (string, error) {
 	return strings.Join(parts, "\n\n"), nil
 }
 
-// childRegistry keeps the parent's tool list whole and refuses the writes.
+// childRegistry keeps the parent's tool list whole and refuses what the role
+// does not allow.
 func (r *Runner) childRegistry() *tools.Registry {
 	parent := r.parent.Tools()
 	items := make([]tools.Tool, 0, len(parent.Names()))
 
 	for _, spec := range parent.Specs() {
-		if tool, ok := r.readOnlyTool(spec.Name); ok {
+		if tool, ok := r.childTool(spec.Name); ok {
 			items = append(items, tool)
 
 			continue
 		}
-		items = append(items, refused{spec: spec})
+		items = append(items, refused{spec: spec, text: r.role.Refusal(spec.Name)})
 	}
 
 	return tools.NewRegistry(items...)
 }
 
-// readOnlyTool returns the child instance of an allowed tool, built on the
-// child's own anchor registry. A tool the child cannot build keeps the parent's
-// instance: every tool that needs a backend the harness does not have is
-// read-only by nature.
-func (r *Runner) readOnlyTool(name string) (tools.Tool, bool) {
-	if !readOnlyTools[name] {
+// childTool returns the child instance of an allowed tool. Tools that carry
+// the right to edit are rebuilt on the child's own anchor registry, so a
+// child read cannot serve an edit the parent has the right to make.
+// Everything else is stateless between runs and keeps the parent's instance,
+// which is also the one that carries the backends the harness may not have.
+func (r *Runner) childTool(name string) (tools.Tool, bool) {
+	if !r.role.Allows(name) {
 		return nil, false
 	}
 	parent, ok := r.parent.Tools().Get(name)
@@ -276,32 +275,22 @@ func (r *Runner) readOnlyTool(name string) (tools.Tool, bool) {
 			WithVision(func() bool { return provider.SupportsVision(r.parent.Model()) }), true
 	case "grep":
 		return tools.NewGrep(r.opts.Root, "", r.opts.Anchors), true
-	case "find":
-		return tools.NewFind(r.opts.Root, ""), true
-	case "lsp_diagnostics":
-		if r.opts.Diagnostics == nil {
-			return parent, true
-		}
-
-		return tools.NewDiagnostics(r.opts.Root, r.opts.Diagnostics), true
-	case "web_fetch":
-		if r.opts.Web == nil {
-			return parent, true
-		}
-
-		return tools.NewWebFetch(r.opts.Web), true
-	case "web_search":
-		if r.opts.Web == nil {
-			return parent, true
-		}
-
-		return tools.NewWebSearch(r.opts.Web), true
+	case "replace":
+		return tools.NewReplace(r.opts.Root, r.opts.Anchors), true
+	case "replace_match":
+		return tools.NewReplaceMatch(r.opts.Root, r.opts.Anchors), true
+	case "insert":
+		return tools.NewInsert(r.opts.Root, r.opts.Anchors), true
+	case "undo_last_change":
+		return tools.NewUndo(r.opts.Root, r.opts.Anchors), true
+	case "write":
+		return tools.NewWrite(r.opts.Root, r.opts.Anchors), true
 	default:
 		return parent, true
 	}
 }
 
-// sessionPath names a child session file: the research directory of the
+// sessionPath names a child session file: the role's directory of the
 // project's session family, named after the project so a run is traceable to
 // the project that asked for it.
 func (r *Runner) sessionPath() string {
@@ -312,8 +301,8 @@ func (r *Runner) sessionPath() string {
 	sum := sha256.Sum256([]byte(r.opts.Root))
 	stamp := r.clock().UTC().Format("20060102-150405.000")
 
-	return filepath.Join(dir, "research",
-		fmt.Sprintf("research-%s-%s%s", hex.EncodeToString(sum[:4]), stamp, sessionExt))
+	return filepath.Join(dir, r.role.Name,
+		fmt.Sprintf("%s-%s-%s%s", r.role.Name, hex.EncodeToString(sum[:4]), stamp, sessionExt))
 }
 
 // wait blocks until the child run settles. A cancelled parent aborts the child
@@ -337,6 +326,7 @@ func prefixBoundary() int {
 // stays, the execution does not.
 type refused struct {
 	spec provider.ToolSpec
+	text string
 }
 
 // Name implements tools.Tool.
@@ -357,17 +347,12 @@ func (t refused) Schema() json.RawMessage {
 // Execute implements tools.Tool. The refusal is a tool result, not an error out
 // of the run: the model reads it and keeps working with the tools it has.
 func (t refused) Execute(ctx context.Context, args json.RawMessage, emit func(chunk string)) (tools.Result, error) {
-	text := refusalText
-	if t.spec.Name == "research" {
-		text = refusalDepth
-	}
-
-	return tools.Result{Content: text, IsError: true}, nil
+	return tools.Result{Content: t.text, IsError: true}, nil
 }
 
 // drain consumes an event stream so a run never blocks on a full buffer, and
 // closes the returned channel when the run settles. The loop ends on the settled
-// event: a goroutine that outlived the run would leak one per research call.
+// event: a goroutine that outlived the run would leak one per child call.
 func drain(events <-chan protocol.Event) chan struct{} {
 	settled := make(chan struct{})
 
