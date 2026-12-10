@@ -4,16 +4,27 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
-// Budgets of the sticky todo panel: a short terminal folds it into one line,
-// the expanded form previews the active stage's open tasks and the titles of
-// the stages after it, the way pi docks the plan above the composer.
+// Budgets of the todo panel: a short terminal folds it into one line, the
+// expanded form previews the active stage's open tasks and the titles of the
+// stages after it, the way pi docks the plan above the composer. A wide terminal
+// moves the same plan into a column beside the transcript, where it is not
+// rationed by rows.
 const (
 	todoCompactTermHeight = 18
 	todoDockOpenTasks     = 4
 	todoDockStages        = 2
 	todoDockMaxRows       = 10
+	// todoSidebarMinTermWidth is the terminal width from which the plan gets its
+	// own column: below it the column would eat the text the user is reading.
+	todoSidebarMinTermWidth = 120
+	todoSidebarMinCols      = 32
+	todoSidebarMaxCols      = 48
+	// todoSidebarEdgeCols is the gap, the rule and the space the column hangs on.
+	todoSidebarEdgeCols = 3
 )
 
 // The lifecycle states a todo task carries on the panel.
@@ -133,21 +144,8 @@ func todoRowStatus(marker, tag string) int {
 // terminal too short for the tree folds the plan into one line. An empty plan
 // and a finished one show nothing.
 func todoDockRows(phases []todoPhase, s skin, width, termHeight int) []string {
-	var live []todoPhase
-	closed, total := 0, 0
-	for _, phase := range phases {
-		if len(phase.tasks) == 0 {
-			continue
-		}
-		live = append(live, phase)
-		for _, task := range phase.tasks {
-			total++
-			if task.status == todoClosed || task.status == todoDropped {
-				closed++
-			}
-		}
-	}
-	if len(live) == 0 || closed == total {
+	live, closed, total := todoLivePhases(phases)
+	if closed == total {
 		return nil
 	}
 
@@ -221,19 +219,130 @@ func todoDockRows(phases []todoPhase, s skin, width, termHeight int) []string {
 	return rows
 }
 
+// todoLivePhases returns the stages that carry tasks, with the settled and the
+// total task counts the header shows.
+func todoLivePhases(phases []todoPhase) (live []todoPhase, closed, total int) {
+	for _, phase := range phases {
+		if len(phase.tasks) == 0 {
+			continue
+		}
+		live = append(live, phase)
+		for _, task := range phase.tasks {
+			total++
+			if task.status == todoClosed || task.status == todoDropped {
+				closed++
+			}
+		}
+	}
+
+	return live, closed, total
+}
+
+// todoPlanOpen reports whether a plan still has work the panel keeps on screen:
+// an empty plan and a finished one have nothing to show.
+func todoPlanOpen(phases []todoPhase) bool {
+	live, closed, total := todoLivePhases(phases)
+
+	return len(live) > 0 && closed != total
+}
+
 // todoDockTask paints one task row: the same markers the tool card uses, so
 // the panel and the transcript read as one list.
 func todoDockTask(s skin, task todoTask) string {
+	marker, text := todoTaskPaint(s, task)
+
+	return marker + " " + text
+}
+
+// todoTaskPaint is a task's marker and its text as the panel paints them: the
+// dock joins the two into one row, the column wraps the text under the marker.
+func todoTaskPaint(s skin, task todoTask) (marker, text string) {
 	switch task.status {
 	case todoClosed:
-		return s.success("[x]") + " " + s.strike(task.content)
+		return s.success("[x]"), s.strike(task.content)
 	case todoActive:
-		return s.accent("[/] " + task.content)
+		return s.accent("[/]"), s.accent(task.content)
 	case todoDropped:
-		return s.dim("[-] " + s.strike(task.content))
+		return s.dim("[-]"), s.dim(s.strike(task.content))
 	default:
-		return s.dim("[ ]") + " " + task.content
+		return s.dim("[ ]"), task.content
 	}
+}
+
+// todoSidebarWidth is the content width of the plan column over a terminal of
+// the given width: a quarter of the screen, bounded so a very wide terminal does
+// not get a wall of checkboxes and a narrow one a useless strip.
+func todoSidebarWidth(termWidth int) int {
+	return min(max(termWidth/4, todoSidebarMinCols), todoSidebarMaxCols)
+}
+
+// todoSidebarRows renders the plan as a column: every stage with every task,
+// word-wrapped to the column, cut to the rows the column has. The column starts
+// at the top of the plan and moves to the stage in progress when the plan is too
+// long to reach it; rows hidden at either end are counted, not dropped.
+func todoSidebarRows(phases []todoPhase, s skin, width, height int) []string {
+	live, closed, total := todoLivePhases(phases)
+	if closed == total || height < 3 {
+		return nil
+	}
+
+	var body []string
+	activeRow := 0
+	active := firstActiveStage(live)
+	for i, phase := range live {
+		if i == active {
+			activeRow = len(body)
+		}
+		body = append(body, s.bold(s.accent(phase.name))+s.dim(fmt.Sprintf(" · %d/%d", phaseClosed(phase), len(phase.tasks))))
+		for _, task := range phase.tasks {
+			body = append(body, todoSidebarTask(s, task, width)...)
+		}
+	}
+
+	rows := []string{s.bold(s.accent("TODO")) + " " + s.dim(fmt.Sprintf("%d/%d", closed, total))}
+	budget := height - 1
+	start := 0
+	if activeRow > budget-1 {
+		// The stage in progress sits below what the column can show: the window
+		// moves to it, and the rows it leaves behind are counted.
+		start = activeRow
+		budget--
+	}
+	visible := body[start:]
+	hidden := len(visible) - budget
+	if hidden > 0 {
+		hidden++
+		visible = visible[:max(budget-1, 0)]
+	}
+	if start > 0 {
+		rows = append(rows, s.dim(fmt.Sprintf("%s +%d above", glyphEllipsis, start)))
+	}
+	rows = append(rows, visible...)
+	if hidden > 0 {
+		rows = append(rows, s.dim(fmt.Sprintf("%s +%d more", glyphEllipsis, hidden)))
+	}
+	for len(rows) < height {
+		rows = append(rows, "")
+	}
+
+	return rows[:height]
+}
+
+// todoSidebarTask paints one task wrapped to the column: the marker holds its
+// row, the text flows under it.
+func todoSidebarTask(s skin, task todoTask, width int) []string {
+	marker, text := todoTaskPaint(s, task)
+	indent := "  "
+	inner := max(width-ansi.StringWidth(indent+marker+" "), 12)
+	lines := strings.Split(ansi.Wordwrap(text, inner, ""), "\n")
+
+	out := make([]string, 0, len(lines))
+	out = append(out, indent+marker+" "+lines[0])
+	for _, line := range lines[1:] {
+		out = append(out, indent+strings.Repeat(" ", ansi.StringWidth(marker)+1)+line)
+	}
+
+	return out
 }
 
 // todoNextTask is the task the plan is on: the one in progress, else the

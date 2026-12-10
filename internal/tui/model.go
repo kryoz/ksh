@@ -558,9 +558,6 @@ func (m *Model) applyFileList(msg fileListMsg) {
 func (m *Model) resize(msg tea.WindowSizeMsg) {
 	m.termHeight = msg.Height
 	m.termWidth = msg.Width
-	// The scrollbar lane takes the rightmost column, so the transcript wraps one
-	// cell narrower and the lane never pushes a row into a wrap.
-	m.viewport.Width = max(msg.Width-scrollbarLaneCols, 0)
 	m.input.SetWidth(max(msg.Width-composerChromeCols, 0))
 	m.layout()
 }
@@ -573,6 +570,11 @@ func (m *Model) layout() {
 		return
 	}
 	m.input.SetHeight(draftLines(m.input.LineCount()))
+	// The scrollbar lane takes the rightmost column, and a plan with a column of
+	// its own takes the rest of the right edge: the transcript wraps narrower
+	// than the terminal so neither the lane nor the column pushes a row into a
+	// wrap.
+	m.viewport.Width = max(m.termWidth-scrollbarLaneCols-m.sidebarCols(), 0)
 	m.viewport.Height = max(m.termHeight-m.composerHeight()-statusHeight-noticeHeight-m.menuHeight()-len(m.todoDockView()), 1)
 	m.refresh()
 }
@@ -1443,13 +1445,47 @@ func (m *Model) setTodo(content string) {
 	m.layout()
 }
 
-// todoDockView is the sticky panel above the composer, or nothing when the
-// user hid it or the plan has nothing open to show.
+// todoDockView is the sticky panel above the composer, or nothing when the user
+// hid it, the plan has nothing open to show, or the plan already has its column
+// beside the transcript.
 func (m Model) todoDockView() []string {
-	if m.todoHidden {
+	if m.todoHidden || m.sidebarCols() > 0 {
 		return nil
 	}
+
 	return todoDockRows(m.todo, skin{styled: true}, m.termWidth, m.termHeight)
+}
+
+// sidebarCols is what the plan column costs the transcript: zero when the plan
+// is hidden, has nothing open, or the terminal is too narrow to spare a column.
+func (m Model) sidebarCols() int {
+	if m.todoHidden || m.termWidth < todoSidebarMinTermWidth || !todoPlanOpen(m.todo) {
+		return 0
+	}
+
+	return todoSidebarWidth(m.termWidth) + todoSidebarEdgeCols
+}
+
+// sidebarView is the plan column: the whole plan, cut and padded to the rows the
+// transcript has, so the column never pushes the composer out of the terminal.
+func (m Model) sidebarView() string {
+	cols := m.sidebarCols()
+	if cols == 0 {
+		return ""
+	}
+	content := cols - todoSidebarEdgeCols
+	rows := todoSidebarRows(m.todo, skin{styled: true}, content, m.viewport.Height)
+	if len(rows) == 0 {
+		return ""
+	}
+
+	s := skin{styled: true}
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, " "+s.dim(glyphTrack)+" "+fitLine(row, content))
+	}
+
+	return strings.Join(out, "\n")
 }
 
 // requestMessages asks the backend for the conversation, so the panel hydrates

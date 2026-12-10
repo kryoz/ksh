@@ -45,7 +45,7 @@ Keys:
   ctrl+up / down    scroll the transcript one line
   alt+pgup / down   jump to the previous or next prompt
   ctrl+home / end   scroll the transcript to its start, or to the end and follow it
-  ctrl+o            show or hide the todo panel above the composer
+  ctrl+o            show or hide the todo panel
   ctrl+d            quit
 `)
 	return b.String()
@@ -57,7 +57,14 @@ func (m Model) View() string {
 		return ""
 	}
 
-	parts := []string{m.transcriptView()}
+	// The plan column rides beside the transcript, so the text keeps the rows it
+	// has: the column is the height of the window it shares.
+	body := m.transcriptView()
+	if col := m.sidebarView(); col != "" {
+		body = lipgloss.JoinHorizontal(lipgloss.Top, body, col)
+	}
+
+	parts := []string{body}
 	if dock := m.todoDockView(); len(dock) > 0 {
 		parts = append(parts, strings.Join(dock, "\n"))
 	}

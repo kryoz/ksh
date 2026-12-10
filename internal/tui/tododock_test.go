@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/kryoz/ksh/internal/provider"
 )
 
@@ -227,5 +229,164 @@ func TestHydrateTodo(t *testing.T) {
 	})
 	if len(model.todo) != 2 {
 		t.Fatalf("todo phases = %d, want the plan before the interrupted call", len(model.todo))
+	}
+}
+
+// todoSidebarFixture is a plan wide enough to exercise the column: a task whose
+// text wraps, stages the window has to reach past, and the task in progress in
+// the last stage.
+const todoSidebarFixture = "Overall: 1/8 done, 7 open.\n" +
+	"Design:\n" +
+	"  - [X] sketch the layout\n" +
+	"  - [ ] write a task whose text is long enough to wrap inside a narrow plan column\n" +
+	"Build:\n" +
+	"  - [ ] one\n" +
+	"  - [ ] two\n" +
+	"  - [ ] three\n" +
+	"Ship:\n" +
+	"  - [ ] four\n" +
+	"  - [ ] five\n" +
+	"Fix:\n" +
+	"  - [ ] patch parser (in progress)\n"
+
+func TestTodoSidebarRowsShowsTheWholePlan(t *testing.T) {
+	t.Parallel()
+
+	rows := todoSidebarRows(parseTodoPhases(todoSidebarFixture), skin{}, 40, 30)
+	if len(rows) != 30 {
+		t.Fatalf("rows = %d, want the column padded to the height", len(rows))
+	}
+
+	joined := strings.Join(rows, "\n")
+	for _, want := range []string{"TODO 1/8", "Design", "Build", "Ship", "Fix", "sketch the layout", "five", "patch parser"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("column = %q, want %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "more") || strings.Contains(joined, "above") {
+		t.Fatalf("column = %q, want the whole plan with no hidden rows", joined)
+	}
+}
+
+func TestTodoSidebarRowsClipsToTheHeight(t *testing.T) {
+	t.Parallel()
+
+	rows := todoSidebarRows(parseTodoPhases(todoSidebarFixture), skin{}, 40, 6)
+	if len(rows) != 6 {
+		t.Fatalf("rows = %d, want 6", len(rows))
+	}
+
+	joined := strings.Join(rows, "\n")
+	// The plan is longer than the column: the stage in progress is what the
+	// reader must see, and the rows left behind are counted.
+	if !strings.Contains(joined, "patch parser") {
+		t.Fatalf("column = %q, want the stage in progress", joined)
+	}
+	if !strings.Contains(joined, "above") {
+		t.Fatalf("column = %q, want the count of the rows above", joined)
+	}
+}
+
+func TestTodoSidebarRowsWrapsLongTasks(t *testing.T) {
+	t.Parallel()
+
+	phases := []todoPhase{{name: "Ship", tasks: []todoTask{
+		{content: "carry the plan column to the right edge of a wide terminal", status: todoPending},
+	}}}
+	rows := todoSidebarRows(phases, skin{}, 20, 8)
+
+	joined := strings.Join(rows, "\n")
+	if !strings.Contains(joined, "carry the plan") {
+		t.Fatalf("column = %q, want the head of the task", joined)
+	}
+	if !strings.Contains(joined, "terminal") {
+		t.Fatalf("column = %q, want the wrapped tail of the task", joined)
+	}
+	for _, row := range rows {
+		if ansi.StringWidth(row) > 20 {
+			t.Fatalf("row = %q, want it inside the column", row)
+		}
+	}
+}
+
+func TestTodoSidebarRowsSilentOnNothingToShow(t *testing.T) {
+	t.Parallel()
+
+	finished := []todoPhase{{name: "Ship", tasks: []todoTask{
+		{content: "done", status: todoClosed},
+	}}}
+	if rows := todoSidebarRows(finished, skin{}, 40, 20); rows != nil {
+		t.Fatalf("rows = %q, want nothing for a finished plan", rows)
+	}
+	if rows := todoSidebarRows(parseTodoPhases(todoSidebarFixture), skin{}, 40, 2); rows != nil {
+		t.Fatalf("rows = %q, want nothing for a column with no room", rows)
+	}
+}
+
+func TestTodoSidebarWidth(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		termWidth int
+		want      int
+	}{
+		{termWidth: todoSidebarMinTermWidth, want: todoSidebarMinCols},
+		{termWidth: 160, want: 40},
+		{termWidth: 400, want: todoSidebarMaxCols},
+	}
+
+	for _, tc := range tests {
+		if got := todoSidebarWidth(tc.termWidth); got != tc.want {
+			t.Fatalf("todoSidebarWidth(%d) = %d, want %d", tc.termWidth, got, tc.want)
+		}
+	}
+}
+
+// TestTodoSidebarTakesTheColumnFromTheTranscript pins the layout switch: a wide
+// terminal gets the plan beside the text and gives up the sticky panel, a narrow
+// one keeps the panel above the composer.
+func TestTodoSidebarTakesTheColumnFromTheTranscript(t *testing.T) {
+	t.Parallel()
+
+	model := newModel(nil, "", "", "")
+	model.todo = parseTodoPhases(todoSidebarFixture)
+	model.termHeight = 30
+
+	model.termWidth = 100
+	model.layout()
+	if model.sidebarCols() != 0 {
+		t.Fatalf("sidebarCols() = %d, want no column on a narrow terminal", model.sidebarCols())
+	}
+	if model.viewport.Width != 100-scrollbarLaneCols {
+		t.Fatalf("viewport width = %d, want the whole terminal", model.viewport.Width)
+	}
+	if len(model.todoDockView()) == 0 {
+		t.Fatal("want the sticky panel while the terminal is narrow")
+	}
+
+	model.termWidth = 160
+	model.layout()
+	cols := todoSidebarWidth(160) + todoSidebarEdgeCols
+	if model.sidebarCols() != cols {
+		t.Fatalf("sidebarCols() = %d, want %d", model.sidebarCols(), cols)
+	}
+	if model.viewport.Width != 160-scrollbarLaneCols-cols {
+		t.Fatalf("viewport width = %d, want the terminal minus the column", model.viewport.Width)
+	}
+	if rows := model.todoDockView(); len(rows) != 0 {
+		t.Fatalf("todoDockView() = %q, want the panel to step aside for the column", rows)
+	}
+	column := strings.Split(model.sidebarView(), "\n")
+	if len(column) != model.viewport.Height {
+		t.Fatalf("column rows = %d, want the height of the transcript (%d)", len(column), model.viewport.Height)
+	}
+	if !strings.Contains(model.View(), "patch parser") {
+		t.Fatal("View() has no plan column")
+	}
+
+	model.todoHidden = true
+	model.layout()
+	if model.sidebarCols() != 0 || model.sidebarView() != "" {
+		t.Fatal("want the column hidden with the plan")
 	}
 }
