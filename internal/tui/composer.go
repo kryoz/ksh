@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"strings"
 )
 
@@ -138,6 +140,21 @@ func editorCommand(configured string) ([]string, bool) {
 	}
 
 	return strings.Fields(command), true
+}
+
+// editorProcess is the editor command ctrl+g runs, with the draft file as its
+// argument and the terminal as its stdin. The file goes to the child whole:
+// exec hands an *os.File as the descriptor, so the editor sees a terminal there.
+// Any other reader reaches the child as a pipe, and a full-screen editor that
+// checks for a terminal refuses to run on one, leaving the UI to read the keys
+// the editor never took.
+func editorProcess(program []string, draft string, in io.Reader) *exec.Cmd {
+	cmd := exec.Command(program[0], append(program[1:], draft)...)
+	if file, ok := in.(*os.File); ok {
+		cmd.Stdin = file
+	}
+
+	return cmd
 }
 
 // draftFromEditor reads the draft back after the editor has closed. Trailing

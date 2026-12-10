@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -505,6 +506,48 @@ func TestEditorCommandSplitsFlags(t *testing.T) {
 			}
 			if strings.Join(got, " ") != strings.Join(tc.want, " ") {
 				t.Fatalf("command = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestEditorProcessRunsOnTheTerminal pins what the editor gets on its stdin: the
+// terminal file itself, handed over whole so the child sees a terminal, while a
+// wrapped reader leaves stdin for the harness to fill.
+func TestEditorProcessRunsOnTheTerminal(t *testing.T) {
+	t.Parallel()
+
+	terminal, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("opening the stand-in terminal: %v", err)
+	}
+	t.Cleanup(func() { _ = terminal.Close() })
+
+	tests := []struct {
+		name     string
+		in       io.Reader
+		wantFile *os.File
+	}{
+		{name: "terminal", in: terminal, wantFile: terminal},
+		{name: "filtered reader", in: newKeyFilter(terminal)},
+		{name: "no terminal"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := editorProcess([]string{"nano", "-x"}, "draft.md", tc.in)
+
+			got, isFile := cmd.Stdin.(*os.File)
+			if isFile != (tc.wantFile != nil) {
+				t.Fatalf("stdin is a file = %v, want %v", isFile, tc.wantFile != nil)
+			}
+			if isFile && got != tc.wantFile {
+				t.Fatalf("stdin = %v, want the terminal file itself", got)
+			}
+			if strings.Join(cmd.Args, " ") != "nano -x draft.md" {
+				t.Fatalf("args = %v, want the editor flags and the draft file", cmd.Args)
 			}
 		})
 	}

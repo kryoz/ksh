@@ -322,6 +322,9 @@ type Model struct {
 	// editor is the external editor command line ctrl+g opens, empty when the
 	// caller named none.
 	editor string
+	// stdin is the terminal the UI reads its keys from, handed to the external
+	// editor as its stdin so the editor gets the terminal itself.
+	stdin io.Reader
 	// draftFile is the file the external editor is editing, while it runs.
 	draftFile string
 	// files is the project file list @ completion matches against, loaded once.
@@ -379,8 +382,9 @@ func responseCmd(responses <-chan protocol.Response) tea.Cmd {
 // newModel returns a Model wired to client. root is the project directory the @
 // completion lists files from; an empty root leaves file completion off. editor
 // is the command line ctrl+g opens; an empty editor leaves the key without an
-// editor to open.
-func newModel(client *Client, title, root, editor string) Model {
+// editor to open. stdin is the terminal the UI reads its keys from, the same
+// file the external editor runs on.
+func newModel(client *Client, title, root, editor string, stdin io.Reader) Model {
 	input := textarea.New()
 	input.Prompt = glyphUser + " "
 	input.FocusedStyle.Prompt = colorStyle(colorAccent)
@@ -411,6 +415,7 @@ func newModel(client *Client, title, root, editor string) Model {
 		history:   history{index: -1},
 		loadFiles: newFileLoader(root, "").load,
 		editor:    editor,
+		stdin:     stdin,
 	}
 }
 
@@ -885,7 +890,7 @@ func (m *Model) openEditor() tea.Cmd {
 	}
 
 	m.draftFile = path.Name()
-	editor := exec.Command(program[0], append(program[1:], path.Name())...)
+	editor := editorProcess(program, path.Name(), m.stdin)
 
 	return tea.ExecProcess(editor, func(err error) tea.Msg {
 		return editorFinishedMsg{err: err, path: path.Name()}
@@ -1738,7 +1743,7 @@ func runProgram(ctx context.Context, client *Client, opts Options) error {
 	defer popKeys()
 
 	program := tea.NewProgram(
-		newModel(client, opts.Title, opts.Root, opts.Editor),
+		newModel(client, opts.Title, opts.Root, opts.Editor, opts.Stdin),
 		tea.WithContext(ctx),
 		tea.WithInput(terminalInput(opts.Stdin)),
 		tea.WithOutput(opts.Stdout),

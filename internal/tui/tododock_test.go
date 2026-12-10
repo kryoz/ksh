@@ -154,7 +154,7 @@ func TestTodoDockRowsCapsHeight(t *testing.T) {
 func TestTodoDockViewHonorsTheToggle(t *testing.T) {
 	t.Parallel()
 
-	model := newModel(nil, "", "", "")
+	model := newModel(nil, "", "", "", nil)
 	model.termWidth = 80
 	model.termHeight = 30
 	model.todo = parseTodoPhases(todoDockFixture)
@@ -208,7 +208,7 @@ func TestHydrateTodo(t *testing.T) {
 		{Role: provider.RoleTool, Name: "todo", Content: todoDockFixture},
 	}
 
-	model := newModel(nil, "", "", "")
+	model := newModel(nil, "", "", "", nil)
 	model.termWidth = 80
 	model.termHeight = 30
 	model.hydrateTodo(messages)
@@ -348,7 +348,7 @@ func TestTodoSidebarWidth(t *testing.T) {
 func TestTodoSidebarTakesTheColumnFromTheTranscript(t *testing.T) {
 	t.Parallel()
 
-	model := newModel(nil, "", "", "")
+	model := newModel(nil, "", "", "", nil)
 	model.todo = parseTodoPhases(todoSidebarFixture)
 	model.termHeight = 30
 

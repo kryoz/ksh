@@ -22,7 +22,7 @@ func newTestModel(t *testing.T) (Model, *harness) {
 	t.Helper()
 
 	h := newHarness(t)
-	return newModel(h.client, "fake-model", t.TempDir(), ""), h
+	return newModel(h.client, "fake-model", t.TempDir(), "", nil), h
 }
 
 // transcript returns what the model has rendered so far, without colors.
