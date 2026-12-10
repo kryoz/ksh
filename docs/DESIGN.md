@@ -105,7 +105,7 @@ internal/prompt/                        слои, слоты, {{ var }}, пла�
 internal/langdetect/                    основной язык проекта по исходникам
 internal/analysis/                      правила, репорт, вердикт
 internal/provider/                      openai-совместимый, anthropic, llama.cpp, fake
-internal/tools/                         read, grep, find, replace, write, bash, lsp_diagnostics
+internal/tools/                         read, grep, find, replace, write, bash, lsp_diagnostics, todo
 internal/lsp/                           JSON-RPC по stdio, языковые серверы, кэш диагностик
 internal/ext/                           API расширений, шина событий, реестр
 internal/transport/                     stdio, ws

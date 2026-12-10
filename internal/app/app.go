@@ -50,6 +50,10 @@ type App struct {
 	Catalog *config.Catalog
 	Model   provider.Model
 
+	// Todos holds the session todo list the todo tool reads and commits; it
+	// hydrates from the active session branch on every session switch.
+	Todos *tools.TodoStore
+
 	// root, globalDir and projectDir are kept so a new session can name the
 	// next file of the same project family, and so /detect-lang knows which
 	// config file to write.
@@ -168,6 +172,7 @@ func New(opts Options) (*App, error) {
 	// The read tool is built out of the registry list because its vision reader
 	// points at the agent, which is wired after the registry exists.
 	reader := tools.NewRead(absRoot, anchors)
+	todos := tools.NewTodoStore()
 	registry := tools.NewRegistry(
 		reader,
 		tools.NewGrep(absRoot, "", anchors),
@@ -177,6 +182,7 @@ func New(opts Options) (*App, error) {
 		tools.NewInsert(absRoot, anchors),
 		tools.NewUndo(absRoot, anchors),
 		tools.NewWrite(absRoot, anchors),
+		tools.NewTodo(todos),
 		tools.NewBash(absRoot, "", 0).WithRewriter(optimizer.Rewriter()),
 	)
 	if servers.Enabled() {
@@ -211,6 +217,10 @@ func New(opts Options) (*App, error) {
 	// The read tool ships an image only when the running model sees images, and
 	// the model is switched mid-session, so the flag is read through the agent.
 	reader.WithVision(func() bool { return provider.SupportsVision(agent.Model()) })
+	// The todo store saves through the agent, so a session swap never leaves it
+	// writing into a closed file; the list of the opened session hydrates here.
+	todos.WithSave(todoSaver(agent))
+	hydrateTodos(todos, sess)
 	// The research tool rides on the agent it investigates with, so it is built
 	// after the wiring and added to the registry the agent already holds.
 	runner := research.New(agent, researchConfig, research.Options{
@@ -231,6 +241,7 @@ func New(opts Options) (*App, error) {
 		Agent:      agent,
 		Catalog:    catalog,
 		Model:      model,
+		Todos:      todos,
 		runner:     runner,
 		root:       absRoot,
 		globalDir:  globalDir,
@@ -486,6 +497,9 @@ func (a *App) openAsSession(path string) (string, error) {
 
 	previous := a.Agent.Session()
 	a.Agent.SetSession(sess)
+	// The todo list belongs to the conversation: the new branch's list replaces
+	// the old one, and a fresh session starts empty.
+	hydrateTodos(a.Todos, sess)
 	if previous != nil {
 		if err := previous.Close(); err != nil {
 			return sess.Path(), fmt.Errorf("switching session file: %w", err)

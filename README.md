@@ -501,6 +501,10 @@ id команды), `tool_end` (несёт `images` — имена, MIME и ра
 - `web_search` — поиск через SearXNG; появляется, только когда бэкенд настроен.
 - `research` — один прогон разведки: дочерний агент на префиксе родителя, только
   чтение, один отчёт в результат. Появляется, когда секция `research` включена.
+- `todo` — список задач сессии: `init`, `start`, `done`, `drop`, `rm`, `append`,
+  `view`; задачи в фазах со статусами, в работе всегда одна. Список пишется в
+  сессию отдельной записью, поэтому `resume` восстанавливает его активной ветки,
+  а новая сессия стартует с пустым списком.
 
 Отказ начинается с кода: `E_STALE_ANCHOR` и `E_RANGE_STALE` означают, что файл
 изменился и нужен свежий `read`; `E_MATCH_NOT_ISOLATED` — фрагмент примыкает к
@@ -520,7 +524,7 @@ internal/analysis    правила и репорт
 internal/core        цикл агента, очереди steer/follow_up
 internal/session     append-only JSONL-дерево
 internal/anchor      якоря строк: xxh32, аллокация, served-реестр, правки
-internal/tools       read, grep, find, replace, replace_match, insert, undo, write, bash, lsp_diagnostics
+internal/tools       read, grep, find, replace, replace_match, insert, undo, write, bash, lsp_diagnostics, todo
 internal/lsp         LSP поверх stdio: серверы, кэш диагностик, окно готовности
 internal/web         поиск через SearXNG и чтение страниц с охраной адресов
 internal/research    дочерний прогон разведки на префиксе родителя

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/kryoz/ksh/internal/app"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/tools"
 )
 
 func TestAppRunsWithFakeModel(t *testing.T) {
@@ -31,8 +33,8 @@ func TestAppRunsWithFakeModel(t *testing.T) {
 	// The page reader is always on, and so are the language server checks; the
 	// search tool needs a configured backend, which the isolated test home does
 	// not provide.
-	if got := application.Agent.Tools().Names(); len(got) != 11 {
-		t.Fatalf("Tools().Names() = %v, want eleven tools", got)
+	if got := application.Agent.Tools().Names(); len(got) != 12 {
+		t.Fatalf("Tools().Names() = %v, want twelve tools", got)
 	}
 
 	if err := application.Agent.Prompt(context.Background(), "hello"); err != nil {
@@ -460,7 +462,7 @@ func TestAppResearchWiring(t *testing.T) {
 	}
 	defer func() { _ = application.Close() }()
 
-	if got := application.Agent.Tools().Names(); len(got) != 12 {
+	if got := application.Agent.Tools().Names(); len(got) != 13 {
 		t.Fatalf("Tools().Names() = %v, want the research tool added", got)
 	}
 
@@ -551,4 +553,67 @@ func hasToolingNote(t *testing.T, application *app.App) bool {
 	}
 
 	return false
+}
+
+// TestAppTodoListSurvivesSessionSwitch covers the wiring of the todo tool:
+// a committed list lands in the session file, a reopened session hydrates it,
+// and a fresh session starts with a clean list.
+func TestAppTodoListSurvivesSessionSwitch(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	sessionPath := filepath.Join(root, "session.jsonl")
+	want := []tools.TodoPhase{
+		{Name: "A", Tasks: []tools.TodoTask{
+			{Content: "one", Status: tools.TodoInProgress},
+			{Content: "two", Status: tools.TodoPending},
+		}},
+	}
+
+	first, err := app.New(app.Options{Root: root, SessionPath: sessionPath})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	tool, ok := first.Agent.Tools().Get("todo")
+	if !ok {
+		t.Fatal("the todo tool is not registered")
+	}
+	result, err := tool.Execute(context.Background(),
+		json.RawMessage(`{"op":"init","list":[{"phase":"A","items":["one","two"]}]}`), func(string) {})
+	if err != nil || result.IsError {
+		t.Fatalf("Execute(init) = %+v, %v", result, err)
+	}
+	if got := first.Todos.Snapshot(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Todos.Snapshot() = %+v, want %+v", got, want)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	second, err := app.New(app.Options{Root: root, SessionPath: sessionPath})
+	if err != nil {
+		t.Fatalf("New() on the saved session error = %v", err)
+	}
+	defer func() { _ = second.Close() }()
+	if got := second.Todos.Snapshot(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("reopened Todos.Snapshot() = %+v, want %+v", got, want)
+	}
+
+	tool, ok = second.Agent.Tools().Get("todo")
+	if !ok {
+		t.Fatal("the reopened app lost the todo tool")
+	}
+	result, err = tool.Execute(context.Background(), json.RawMessage(`{"op":"done","task":"one"}`), func(string) {})
+	if err != nil || result.IsError {
+		t.Fatalf("Execute(done) = %+v, %v", result, err)
+	}
+
+	if _, err := second.NewSession(); err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+	if got := second.Todos.Snapshot(); len(got) != 0 {
+		t.Fatalf("Todos.Snapshot() after NewSession() = %+v, want empty", got)
+	}
 }
