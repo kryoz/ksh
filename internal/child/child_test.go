@@ -312,6 +312,9 @@ func TestRunCancelsWithTheParent(t *testing.T) {
 	if result.Report == "" {
 		t.Fatal("Report is empty, want the partial text of the cancelled run")
 	}
+	if !result.Cancelled {
+		t.Fatal("Cancelled = false, want the cancelled run to declare its report partial")
+	}
 	if calls := len(fake.Calls()); calls > 2 {
 		t.Fatalf("provider calls = %d, want the cancelled run to stop", calls)
 	}
@@ -424,7 +427,6 @@ func testOptions(root string, parent *core.Agent) child.Options {
 	return child.Options{
 		Root:        root,
 		SessionsDir: filepath.Dir(parent.Session().Path()),
-		Anchors:     anchor.NewRegistry(),
 	}
 }
 

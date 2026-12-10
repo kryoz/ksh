@@ -331,6 +331,37 @@ func TestTodoOps(t *testing.T) {
 			wantErr: "unknown todo op",
 			want:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}),
 		},
+		{
+			name:    "init rejects a blank task",
+			args:    `{"op":"init","items":["a","  "]}`,
+			wantErr: "text is empty",
+		},
+		{
+			name:    "init rejects a multi-line task",
+			args:    `{"op":"init","items":["a\nb"]}`,
+			wantErr: "text must be one line",
+		},
+		{
+			name:    "init rejects a phase without tasks",
+			args:    `{"op":"init","list":[{"phase":"A"}]}`,
+			wantErr: "has no tasks",
+		},
+		{
+			name:    "append rejects a blank task",
+			seed:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoInProgress}),
+			args:    `{"op":"append","items":[" "]}`,
+			wantErr: "text is empty",
+			want:    todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoInProgress}),
+		},
+		{
+			name: "the summary counts a dropped task apart from done",
+			seed: todoSeed(
+				tools.TodoTask{Content: "a", Status: tools.TodoAbandoned},
+				tools.TodoTask{Content: "b", Status: tools.TodoCompleted},
+			),
+			args:        `{"op":"view"}`,
+			wantContent: "Overall: 1/2 done, 0 open, 1 dropped.",
+		},
 	}
 
 	for _, test := range tests {

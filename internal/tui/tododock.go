@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -40,16 +41,43 @@ type todoPhase struct {
 // session shows the plan it ended with.
 type hydrateTodoMsg struct{}
 
+// todoDockLine is one row of the expanded panel: its tree depth fixes the
+// connector, the text arrives already styled.
+type todoDockLine struct {
+	depth int
+	text  string
+}
+
+// carriesTodoPlan reports whether a todo result states the list: every settled
+// summary carries the progress line, and a call the harness never settled
+// (interrupted, aborted) answers with a stub that has none.
+func carriesTodoPlan(content string) bool {
+	for _, line := range contentLines(content) {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "Overall:"),
+			trimmed == "Todo list is empty.",
+			trimmed == "Todo list cleared.":
+			return true
+		}
+	}
+
+	return false
+}
+
 // parseTodoPhases reads the plan out of a todo tool result: phase headings and
 // their checklist rows. The summary's remaining-items head and any line the
-// format does not define (a save note, an empty state) leave no phase behind.
+// format does not define (a save note, an empty state) leave no phase behind,
+// and neither does a child report, which starts behind a blank line.
 func parseTodoPhases(content string) []todoPhase {
 	var phases []todoPhase
 	inRemaining := false
 	for _, line := range contentLines(content) {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
-			continue
+			// A child report follows the plan behind a blank line: the plan
+			// ends there, and its headings are not phases.
+			break
 		}
 		switch {
 		case strings.HasPrefix(trimmed, "Errors: "):
@@ -100,13 +128,6 @@ func todoRowStatus(marker, tag string) int {
 	}
 }
 
-// todoDockLine is one row of the expanded panel: its tree depth fixes the
-// connector, the text arrives already styled.
-type todoDockLine struct {
-	depth int
-	text  string
-}
-
 // todoDockRows renders the panel: the plan header with its progress, the
 // active stage with its open tasks, and the titles of the stages after it. A
 // terminal too short for the tree folds the plan into one line. An empty plan
@@ -130,15 +151,7 @@ func todoDockRows(phases []todoPhase, s skin, width, termHeight int) []string {
 		return nil
 	}
 
-	active := 0
-	for i, phase := range live {
-		if phaseHasOpen(phase) {
-			active = i
-
-			break
-		}
-		active = i
-	}
+	active := firstActiveStage(live)
 
 	if termHeight > 0 && termHeight < todoCompactTermHeight {
 		next, has := todoNextTask(live)
@@ -240,14 +253,38 @@ func todoNextTask(phases []todoPhase) (todoTask, bool) {
 	return pending, pending.content != ""
 }
 
-// phaseHasOpen reports whether the stage still has pending or active work.
-func phaseHasOpen(phase todoPhase) bool {
+// firstActiveStage is the stage the panel centers on: the one holding the task
+// in progress, so the panel and the one-line form name the same work. Without
+// an active task it is the first stage with open work, else the last one.
+func firstActiveStage(live []todoPhase) int {
+	for i, phase := range live {
+		if phaseHasStatus(phase, todoActive) {
+			return i
+		}
+	}
+	for i, phase := range live {
+		if phaseHasOpen(phase) {
+			return i
+		}
+	}
+
+	return len(live) - 1
+}
+
+// phaseHasStatus reports whether a stage holds a task in one of the states.
+func phaseHasStatus(phase todoPhase, statuses ...int) bool {
 	for _, task := range phase.tasks {
-		if task.status == todoPending || task.status == todoActive {
+		if slices.Contains(statuses, task.status) {
 			return true
 		}
 	}
+
 	return false
+}
+
+// phaseHasOpen reports whether the stage still has pending or active work.
+func phaseHasOpen(phase todoPhase) bool {
+	return phaseHasStatus(phase, todoPending, todoActive)
 }
 
 // phaseClosed counts the settled tasks of a stage.

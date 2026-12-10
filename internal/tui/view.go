@@ -107,17 +107,9 @@ func fitLine(text string, width int) string {
 		return " "
 	}
 
-	runes := []rune(text)
-	used := 0
-	for index, r := range runes {
-		next := ansi.StringWidth(string(r))
-		if used+next > width-1 {
-			return strings.TrimRight(string(runes[:index]), " ") + glyphEllipsis
-		}
-		used += next
-	}
-
-	return text
+	// Truncate reads the cells of a styled line: counting runes would count the
+	// bytes of an escape sequence and cut a styled row short.
+	return ansi.Truncate(text, width, glyphEllipsis)
 }
 
 // hintLine is the one line under the draft: the keys that apply to what is

@@ -36,7 +36,10 @@ type RunReport struct {
 	PromptTokens     int
 	CompletionTokens int
 	BudgetExhausted  bool
-	Report           string
+	// Cancelled marks a run the parent aborted: the report is partial, and the
+	// edits a work role made are already in the project.
+	Cancelled bool
+	Report    string
 	// SessionPath is the child session file, named so the parent can point at
 	// the transcript it does not carry.
 	SessionPath string
@@ -124,6 +127,9 @@ func RenderRun(r RunReport) string {
 		r.Requests, r.PromptTokens, r.CompletionTokens)
 	if r.BudgetExhausted {
 		out.WriteString("budget exhausted: this report is partial, the run stopped on its request budget\n")
+	}
+	if r.Cancelled {
+		out.WriteString("cancelled: the parent aborted this run; the report is partial and any edits the run made are already in the project\n")
 	}
 	if r.SessionPath != "" {
 		fmt.Fprintf(&out, "transcript: %s\n", r.SessionPath)

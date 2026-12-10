@@ -57,17 +57,23 @@ func TestTodoDockRows(t *testing.T) {
 		notWant    []string
 	}{
 		{
-			name:       "the active stage shows with its open work",
+			// The task in progress lives in Fix, so Fix is the stage the panel
+			// centers on: the same work the one-line form names.
+			name:       "the stage of the task in progress shows with its open work",
 			phases:     phases,
 			termHeight: 30,
 			want: []string{
 				"TODO 1/3",
-				"├─ Investigate · 1/2",
-				"│  ├─ [x] read config",
-				"│  ├─ [ ] reproduce bug",
-				"└─ Fix · 0/1",
+				"├─ Fix · 0/1",
+				"└─ [/] patch parser",
 			},
-			notWant: []string{"patch parser", "(in progress)"},
+			notWant: []string{"reproduce bug", "(in progress)"},
+		},
+		{
+			name:       "without a task in progress the first open stage shows",
+			phases:     []todoPhase{{name: "A", tasks: []todoTask{{content: "p", status: todoPending}}}, {name: "B", tasks: []todoTask{{content: "q", status: todoPending}}}},
+			termHeight: 30,
+			want:       []string{"TODO 0/2", "├─ A · 0/1", "│  ├─ [ ] p", "└─ B · 0/1"},
 		},
 		{
 			name: "a short terminal folds the plan into one line",
@@ -159,6 +165,37 @@ func TestTodoDockViewHonorsTheToggle(t *testing.T) {
 	}
 }
 
+// TestParseTodoPhasesStopsAtTheChildReport pins the boundary of a run result:
+// the plan ends at the blank line, and the report headings under it are not
+// phases of the plan.
+func TestParseTodoPhasesStopsAtTheChildReport(t *testing.T) {
+	t.Parallel()
+
+	content := todoDockFixture + "\n" +
+		"todoist mode: fresh\n" +
+		"model requests: 2, tokens: 30 prompt / 4 completion\n" +
+		"\n" +
+		"CHANGES\n" +
+		"  parser.go: patched the reader\n" +
+		"GAPS\n" +
+		"  no tests run\n"
+
+	phases := parseTodoPhases(content)
+	if len(phases) != 2 {
+		t.Fatalf("phases = %d, want the plan of the fixture alone: %+v", len(phases), phases)
+	}
+	for _, phase := range phases {
+		if phase.name == "CHANGES" || phase.name == "GAPS" {
+			t.Fatalf("phase %q is a report heading, not a stage of the plan", phase.name)
+		}
+		for _, task := range phase.tasks {
+			if strings.Contains(task.content, "parser.go") {
+				t.Fatalf("task %q is a report line, not a task", task.content)
+			}
+		}
+	}
+}
+
 // TestHydrateTodo takes the plan from the last todo result of the history.
 func TestHydrateTodo(t *testing.T) {
 	t.Parallel()
@@ -180,5 +217,15 @@ func TestHydrateTodo(t *testing.T) {
 	model.hydrateTodo(nil)
 	if len(model.todo) != 0 {
 		t.Fatalf("todo phases = %d, want none without a todo result", len(model.todo))
+	}
+
+	// A call the harness never settled carries no plan: the panel keeps the
+	// last list the model committed instead of going blank.
+	model.hydrateTodo([]provider.Message{
+		{Role: provider.RoleTool, Name: "todo", Content: todoDockFixture},
+		{Role: provider.RoleTool, Name: "todo", Content: "[interrupted: no result was recorded for this call]"},
+	})
+	if len(model.todo) != 2 {
+		t.Fatalf("todo phases = %d, want the plan before the interrupted call", len(model.todo))
 	}
 }

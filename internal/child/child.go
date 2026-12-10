@@ -24,7 +24,7 @@ import (
 const sessionExt = ".jsonl"
 
 // Options are the parts a child run needs that the parent does not hand over by
-// itself: the project location and the sources the role's tools share.
+// itself: the project location and the hooks the run reports through.
 type Options struct {
 	// Root is the project directory.
 	Root string
@@ -36,13 +36,6 @@ type Options struct {
 	// beside the parent session file, so a child transcript is never mistaken
 	// for a conversation.
 	SessionsDir string
-	// Anchors is the child anchor registry, kept apart from the parent's so a
-	// child read cannot serve an edit the parent has the right to make.
-	Anchors *anchor.Registry
-	// Diagnostics and Web are the sources of the read-only tools that need a
-	// backend. Nil leaves those tools refusing, as they do for the parent.
-	Diagnostics tools.DiagnosticSource
-	Web         tools.WebSource
 	// Analyze is the pre-flight analyzer of the child run, so K014 fires on a
 	// request whose boundary the engine did not confirm. Nil leaves the child
 	// requests unanalyzed.
@@ -72,6 +65,9 @@ type Result struct {
 	CompletionTokens int
 	// BudgetExhausted marks a run that stopped on its budget, not on an answer.
 	BudgetExhausted bool
+	// Cancelled marks a run the parent's context ended: the report is partial
+	// and the edits a work role made are already in the project.
+	Cancelled bool
 	// Report is the child's final message, cut to the configured limit.
 	Report string
 	// SessionPath is the child session file.
@@ -113,11 +109,6 @@ func (r *Runner) Config() Config {
 	return r.cfg
 }
 
-// Role returns the role the runner runs.
-func (r *Runner) Role() Role {
-	return r.role
-}
-
 // Run starts one child run and returns its report. Cancelling ctx kills the
 // child run: a parent that aborts does not leave a child burning requests.
 func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, error) {
@@ -141,7 +132,10 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, e
 	// The child compiler reads the same prompt files on the parent's frozen
 	// stamp, so the shared prefix is byte-identical and the provider cache holds.
 	compiler := prompt.New(parentCompiler.ChildOptions())
-	registry := r.childRegistry()
+	// The anchor registry lives for one run: the right to edit a file does not
+	// outlive the run that earned it, so a later run cannot undo an earlier one.
+	anchors := anchor.NewRegistry()
+	registry := r.childRegistry(anchors)
 	sess, err := session.Open(r.sessionPath())
 	if err != nil {
 		return Result{}, err
@@ -174,6 +168,9 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, e
 		return Result{}, fmt.Errorf("starting %s run: %w", r.role.Name, err)
 	}
 	r.wait(ctx, agent, settled)
+	// A run the parent's context ended leaves its report and its edits behind:
+	// the parent has to read that the run stopped short, not that it answered.
+	cancelled := ctx.Err() != nil
 
 	usage := agent.State().Usage
 	result := Result{
@@ -185,6 +182,7 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, e
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,
 		BudgetExhausted:  budget.Exhausted(),
+		Cancelled:        cancelled,
 		Report:           truncate(lastAssistant(agent.Messages()), r.cfg.ReportMaxChars),
 		SessionPath:      sess.Path(),
 	}
@@ -237,12 +235,12 @@ func (r *Runner) firstMessage(goal, scope, report string) (string, error) {
 
 // childRegistry keeps the parent's tool list whole and refuses what the role
 // does not allow.
-func (r *Runner) childRegistry() *tools.Registry {
+func (r *Runner) childRegistry(anchors *anchor.Registry) *tools.Registry {
 	parent := r.parent.Tools()
 	items := make([]tools.Tool, 0, len(parent.Names()))
 
 	for _, spec := range parent.Specs() {
-		if tool, ok := r.childTool(spec.Name); ok {
+		if tool, ok := r.childTool(spec.Name, anchors); ok {
 			items = append(items, tool)
 
 			continue
@@ -254,11 +252,11 @@ func (r *Runner) childRegistry() *tools.Registry {
 }
 
 // childTool returns the child instance of an allowed tool. Tools that carry
-// the right to edit are rebuilt on the child's own anchor registry, so a
+// the right to edit are rebuilt on the run's own anchor registry, so a
 // child read cannot serve an edit the parent has the right to make.
 // Everything else is stateless between runs and keeps the parent's instance,
 // which is also the one that carries the backends the harness may not have.
-func (r *Runner) childTool(name string) (tools.Tool, bool) {
+func (r *Runner) childTool(name string, anchors *anchor.Registry) (tools.Tool, bool) {
 	if !r.role.Allows(name) {
 		return nil, false
 	}
@@ -271,20 +269,20 @@ func (r *Runner) childTool(name string) (tools.Tool, bool) {
 	case "read":
 		// The child reads images with the parent's capability: the run shares the
 		// parent's model, so the same vision flag decides.
-		return tools.NewRead(r.opts.Root, r.opts.Anchors).
+		return tools.NewRead(r.opts.Root, anchors).
 			WithVision(func() bool { return provider.SupportsVision(r.parent.Model()) }), true
 	case "grep":
-		return tools.NewGrep(r.opts.Root, "", r.opts.Anchors), true
+		return tools.NewGrep(r.opts.Root, "", anchors), true
 	case "replace":
-		return tools.NewReplace(r.opts.Root, r.opts.Anchors), true
+		return tools.NewReplace(r.opts.Root, anchors), true
 	case "replace_match":
-		return tools.NewReplaceMatch(r.opts.Root, r.opts.Anchors), true
+		return tools.NewReplaceMatch(r.opts.Root, anchors), true
 	case "insert":
-		return tools.NewInsert(r.opts.Root, r.opts.Anchors), true
+		return tools.NewInsert(r.opts.Root, anchors), true
 	case "undo_last_change":
-		return tools.NewUndo(r.opts.Root, r.opts.Anchors), true
+		return tools.NewUndo(r.opts.Root, anchors), true
 	case "write":
-		return tools.NewWrite(r.opts.Root, r.opts.Anchors), true
+		return tools.NewWrite(r.opts.Root, anchors), true
 	default:
 		return parent, true
 	}

@@ -8,7 +8,6 @@ import (
 
 	"github.com/kryoz/ksh/internal/child"
 	"github.com/kryoz/ksh/internal/tools"
-	"github.com/kryoz/ksh/internal/web"
 )
 
 // childSource adapts a runner to the tools' Runner interface: the runner
@@ -33,6 +32,7 @@ func (s childSource) Run(ctx context.Context, req tools.RunRequest) (tools.RunRe
 		PromptTokens:     result.PromptTokens,
 		CompletionTokens: result.CompletionTokens,
 		BudgetExhausted:  result.BudgetExhausted,
+		Cancelled:        result.Cancelled,
 		Report:           result.Report,
 		SessionPath:      result.SessionPath,
 	}, nil
@@ -59,6 +59,7 @@ func (a *App) Research(ctx context.Context, goal, scope, report string) (json.Ra
 		"prompt_tokens":     result.PromptTokens,
 		"completion_tokens": result.CompletionTokens,
 		"budget_exhausted":  result.BudgetExhausted,
+		"cancelled":         result.Cancelled,
 		"text":              tools.RenderRun(result),
 	})
 	if err != nil {
@@ -71,14 +72,4 @@ func (a *App) Research(ctx context.Context, goal, scope, report string) (json.Ra
 // sessionsDir is the directory of a project's session family.
 func sessionsDir(globalDir string) string {
 	return filepath.Join(globalDir, "sessions")
-}
-
-// webSource returns the web layer for the child tools, nil when the page
-// reader is switched off: a child run gets exactly what the parent has.
-func webSource(pages *web.Service) tools.WebSource {
-	if pages == nil || !pages.Config().Enabled {
-		return nil
-	}
-
-	return pages
 }

@@ -37,7 +37,7 @@ internal/prompt      slots, layers, {{ var }} template, cache plan
 internal/langdetect  primary project language, counted by source bytes
 internal/analysis    rules K001-K012, report, verdict
 internal/provider    OpenAI-compatible SSE (qwen/openai/llama.cpp/vllm/ollama), fake
-internal/tools       read, grep, find, replace, replace_match, insert, undo_last_change, write, bash, lsp_diagnostics, web_search, web_fetch
+internal/tools       read, grep, find, replace, replace_match, insert, undo_last_change, write, bash, lsp_diagnostics, web_search, web_fetch, research, todo
 internal/anchor      line anchors: xxh32, allocation, served registry, edits
 internal/lsp         LSP over stdio, server pool, diagnostics window
 internal/web         SearXNG search + page fetch with private-address guard

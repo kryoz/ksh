@@ -331,7 +331,6 @@ type Model struct {
 	// filesFailed is why the list stayed empty, kept to say so once.
 	filesFailed string
 	// loadFiles lists the project files for @ completion. It is nil when the
-	// loadFiles lists the project files for @ completion. It is nil when the
 	// caller gave no project root, which leaves file completion off.
 	loadFiles func() ([]string, error)
 
@@ -1184,7 +1183,10 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		var messages []provider.Message
 		if decodeData(response.Data, &messages) {
 			m.hydrateTodo(messages)
+
+			break
 		}
+		m.notice = "the todo plan did not hydrate: the conversation did not answer"
 	}
 	return responseCmd(m.client.Responses())
 }
@@ -1408,11 +1410,11 @@ func (m *Model) updateTool(id, text string) {
 	m.refresh()
 }
 
-// finishTool settles a tool card with its result. A settled todo result also
-// feeds the sticky panel: the plan the model last committed is what the user
-// sees above the composer.
+// finishTool settles a tool card with its result. A todo result that carries a
+// plan also feeds the sticky panel: the list the model last committed is what
+// the user sees above the composer, and a failed op commits a state too.
 func (m *Model) finishTool(id, name, content string, isError bool) {
-	if name == "todo" && !isError {
+	if name == "todo" && carriesTodoPlan(content) {
 		m.setTodo(content)
 	}
 	tool := m.runningTool(id)
@@ -1465,15 +1467,18 @@ func (m *Model) requestMessages() tea.Cmd {
 	return nil
 }
 
-// hydrateTodo takes the plan from the last todo result the history carries.
+// hydrateTodo takes the plan from the last todo result the history carries. A
+// call the harness never settled (interrupted, aborted) carries no plan, so the
+// search passes it by and looks for the last result that states the list.
 func (m *Model) hydrateTodo(messages []provider.Message) {
 	for index := len(messages) - 1; index >= 0; index-- {
 		msg := messages[index]
-		if msg.Role == provider.RoleTool && msg.Name == "todo" {
-			m.setTodo(msg.Content)
-
-			return
+		if msg.Role != provider.RoleTool || msg.Name != "todo" || !carriesTodoPlan(msg.Content) {
+			continue
 		}
+		m.setTodo(msg.Content)
+
+		return
 	}
 	m.setTodo("")
 }

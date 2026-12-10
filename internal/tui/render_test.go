@@ -669,3 +669,29 @@ func TestTodoToolBodyFallsBackOnForeignText(t *testing.T) {
 		t.Fatalf("rendered = %q, want the generic preview", got)
 	}
 }
+
+// TestTodoToolBodyKeepsTheChildReportOutOfThePlan pins the boundary of a run
+// result: the checklist is the plan, and the report under it stays readable
+// text instead of becoming stages and tasks of the plan.
+func TestTodoToolBodyKeepsTheChildReportOutOfThePlan(t *testing.T) {
+	t.Parallel()
+
+	content := "Overall: 1/2 done, 1 open.\n" +
+		"Tasks:\n" +
+		"  - [X] read config\n" +
+		"  - [ ] patch parser (in progress)\n" +
+		"\n" +
+		"todoist mode: fresh\n" +
+		"CHANGES\n" +
+		"  parser.go: patched the reader\n"
+
+	got := (skin{}).toolBody(toolCall{name: "todo", state: toolDone, content: content})
+	for _, want := range []string{"[x] read config", "[/] patch parser", "CHANGES", "parser.go: patched the reader"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("rendered = %q, want it to contain %q", got, want)
+		}
+	}
+	if strings.Contains(got, "[ ] parser.go") {
+		t.Fatalf("rendered = %q, want the report line kept out of the checklist", got)
+	}
+}

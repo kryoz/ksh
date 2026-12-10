@@ -414,9 +414,19 @@ func todoInit(args todoArgs, errs *[]string) []TodoPhase {
 			*errs = append(*errs, fmt.Sprintf("duplicate phase %q in init list", name))
 		}
 		seenPhases[name] = true
+		if len(entry.Items) == 0 {
+			*errs = append(*errs, fmt.Sprintf("phase %q has no tasks; "+todoInitShapeHint, name))
+
+			continue
+		}
 
 		tasks := make([]TodoTask, 0, len(entry.Items))
 		for _, content := range entry.Items {
+			if problem := todoTaskProblem(content); problem != "" {
+				*errs = append(*errs, fmt.Sprintf("task %q: %s", content, problem))
+
+				continue
+			}
 			if seenTasks[content] {
 				*errs = append(*errs, fmt.Sprintf("duplicate task %q in init list", content))
 			}
@@ -544,6 +554,11 @@ func todoAppend(phases []TodoPhase, args todoArgs, errs *[]string) []TodoPhase {
 
 	seen := make(map[string]bool, len(args.Items))
 	for _, content := range args.Items {
+		if problem := todoTaskProblem(content); problem != "" {
+			*errs = append(*errs, fmt.Sprintf("task %q: %s", content, problem))
+
+			continue
+		}
 		// One error per item: in the batch twice, or already on the list.
 		_, _, onList := findTodoTask(phases, content)
 		if seen[content] || onList {
@@ -568,6 +583,20 @@ func todoAppend(phases []TodoPhase, args todoArgs, errs *[]string) []TodoPhase {
 		phases[phaseIdx].Tasks = append(phases[phaseIdx].Tasks, TodoTask{Content: content, Status: TodoPending})
 	}
 	return phases
+}
+
+// todoTaskProblem names what makes a task text unusable: the summary the model
+// and the TUI read is one line per task, so a blank or a multi-line text is
+// unaddressable and breaks that format.
+func todoTaskProblem(content string) string {
+	if strings.TrimSpace(content) == "" {
+		return "text is empty"
+	}
+	if strings.ContainsAny(content, "\n\r") {
+		return "text must be one line"
+	}
+
+	return ""
 }
 
 // todoTargets returns the task texts an op names: task, else items.
@@ -747,16 +776,18 @@ func formatTodoSummary(phases []TodoPhase, errs []string, readOnly bool) string 
 		lines = append(lines, "Errors: "+strings.Join(errs, "; "))
 	}
 
-	closed := 0
+	done, dropped := 0, 0
 	var remaining []string
 	for _, phase := range phases {
 		for _, task := range phase.Tasks {
-			if task.Status == TodoPending || task.Status == TodoInProgress {
+			switch task.Status {
+			case TodoPending, TodoInProgress:
 				remaining = append(remaining, fmt.Sprintf("  - %s [%s] (%s)", task.Content, task.Status, phase.Name))
-
-				continue
+			case TodoAbandoned:
+				dropped++
+			default:
+				done++
 			}
-			closed++
 		}
 	}
 	if len(remaining) == 0 {
@@ -765,7 +796,11 @@ func formatTodoSummary(phases []TodoPhase, errs []string, readOnly bool) string 
 		lines = append(lines, fmt.Sprintf("Remaining items (%d):", len(remaining)))
 		lines = append(lines, remaining...)
 	}
-	lines = append(lines, fmt.Sprintf("Overall: %d/%d done, %d open.", closed, tasks, len(remaining)))
+	overall := fmt.Sprintf("Overall: %d/%d done, %d open.", done, tasks, len(remaining))
+	if dropped > 0 {
+		overall = fmt.Sprintf("Overall: %d/%d done, %d open, %d dropped.", done, tasks, len(remaining), dropped)
+	}
+	lines = append(lines, overall)
 
 	for _, phase := range phases {
 		lines = append(lines, phase.Name+":")

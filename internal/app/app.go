@@ -238,9 +238,6 @@ func New(opts Options) (*App, error) {
 		GlobalDir:   globalDir,
 		ProjectDir:  projectDir,
 		SessionsDir: sessionsDir(globalDir),
-		Anchors:     anchor.NewRegistry(),
-		Diagnostics: checks,
-		Web:         webSource(pages),
 		Analyze:     analyzer,
 	}
 	runner := child.New(agent, child.ResearchRole(), researchConfig, childOpts, nil)

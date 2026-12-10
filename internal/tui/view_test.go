@@ -79,3 +79,30 @@ func TestSpeedSummaryColors(t *testing.T) {
 		})
 	}
 }
+
+// TestFitLineFitsAStyledRow pins the fitting of a panel row: a styled row is
+// cut to the cells of the terminal, not to the bytes of its escape sequences.
+func TestFitLineFitsAStyledRow(t *testing.T) {
+	// The profile is global, so the test takes it for its own body.
+	profile := lipgloss.DefaultRenderer().ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(profile)
+
+	if got := fitLine("plain text", 80); got != "plain text" {
+		t.Fatalf("fitLine() = %q, want a short plain line untouched", got)
+	}
+
+	s := skin{styled: true}
+	row := " " + s.dim("├─ ") + s.accent(strings.Repeat("t", 90)) + s.dim(" · 1/2")
+	if width := ansi.StringWidth(row); width <= 80 {
+		t.Fatalf("the fixture row is %d cells, want it wider than the terminal", width)
+	}
+
+	fitted := fitLine(row, 80)
+	if width := ansi.StringWidth(fitted); width != 80 {
+		t.Fatalf("fitted row is %d cells, want 80: %q", width, ansi.Strip(fitted))
+	}
+	if plain := ansi.Strip(fitted); !strings.HasSuffix(plain, glyphEllipsis) {
+		t.Fatalf("fitted row = %q, want it to end with the ellipsis", plain)
+	}
+}

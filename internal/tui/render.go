@@ -16,10 +16,13 @@ const (
 	previewLinesCollapsed = 4
 	previewLinesError     = 16
 	todoListRows          = 16
-	diffLinesCollapsed    = 16
-	diffLinesExpanded     = 40
-	argsSummaryRunes      = 100
-	groupNoteRunes        = 60
+	// todoReportRows bounds the child report a run op returns, shown under the
+	// checklist of the card.
+	todoReportRows     = 12
+	diffLinesCollapsed = 16
+	diffLinesExpanded  = 40
+	argsSummaryRunes   = 100
+	groupNoteRunes     = 60
 	// streamLinesCollapsed is how many rows of a payload a card follows while
 	// the model writes it: the tail, the way pi keeps a streaming write in view.
 	streamLinesCollapsed = 12
@@ -445,16 +448,18 @@ func (s skin) toolBody(tool toolCall) string {
 }
 
 // todoBody renders the settled result of a todo call as the checklist it is:
-// phase titles, one row per task with its status marker, the progress line.
+// phase titles, one row per task with its status marker, the progress line,
+// and, under the plan, the report a run op brought back.
 // The "Remaining items" head is dropped: the checklist carries the same list.
 // Rows the summary format does not define (an empty state, a save note) stay
 // as quiet text; a content nothing parses returns empty, and the card falls
 // back to the generic preview.
 func (s skin) todoBody(lines []string) string {
+	plan, report := splitTodoPlan(lines)
 	var out []string
 	items, overall := 0, false
 	inRemaining := false
-	for _, line := range lines {
+	for _, line := range plan {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
@@ -494,11 +499,55 @@ func (s skin) todoBody(lines []string) string {
 		hidden := len(out) - todoListRows
 		out = append(out[:todoListRows], s.dim(fmt.Sprintf("%s %d more", glyphEllipsis, hidden)))
 	}
+	out = append(out, s.todoReport(report)...)
+
 	return strings.Join(out, "\n")
 }
 
-// todoRow paints one checklist row: the status marker carries the state, the
-// text carries only what the state does not already say.
+// todoReport is the report a run op returns, shown under the plan: it gets its
+// own row budget, so a long report cannot push the checklist out of the card.
+func (s skin) todoReport(lines []string) []string {
+	if len(lines) == 0 {
+		return nil
+	}
+
+	shown, hidden := lines, 0
+	if len(lines) > todoReportRows {
+		shown, hidden = lines[:todoReportRows], len(lines)-todoReportRows
+	}
+	out := make([]string, 0, len(shown)+1)
+	out = append(out, shown...)
+	if hidden > 0 {
+		out = append(out, s.dim(fmt.Sprintf("%s %d more %s", glyphEllipsis, hidden, pluralize(hidden, "line"))))
+	}
+
+	return out
+}
+
+// splitTodoPlan cuts a todo result at the blank line that separates the plan
+// from a child report: the rows after it are the report, not the plan.
+func splitTodoPlan(lines []string) (plan, report []string) {
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			return lines[:i], trimBlankLines(lines[i+1:])
+		}
+	}
+
+	return lines, nil
+}
+
+// trimBlankLines drops the empty rows around a block of text.
+func trimBlankLines(lines []string) []string {
+	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	return lines
+}
+
 // todoRow paints one checklist row: the status marker carries the state, the
 // text carries only what the state does not already say.
 func (s skin) todoRow(marker, content, tag string) string {
