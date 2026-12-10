@@ -59,6 +59,21 @@ type Optimizer interface {
 // so a test can script the answer; the app wires the provider probe.
 type SpeedProbe func(context.Context, provider.Model) (provider.Speed, error)
 
+// Reminders is the voice of the request tail: the volatile notes a run sends
+// with a request. The app wires it over the session todo list; nil keeps the
+// run silent. The notes are never persisted, so the model sees each one in a
+// single request.
+type Reminders interface {
+	// ResetCycle starts a prompt's reminder budget from zero.
+	ResetCycle()
+	// Observe records one finished tool result: name is the tool that ran,
+	// mutated says the result changed a file.
+	Observe(name string, mutated bool)
+	// Completion returns the note that continues a run which stopped with open
+	// work, "" when the run should end. final is the answer the model just gave.
+	Completion(final string) string
+}
+
 // Config wires one agent.
 type Config struct {
 	Model    provider.Model
@@ -72,6 +87,10 @@ type Config struct {
 	// leaves every result as the tool wrote it.
 	Optimize Optimizer
 	Tail     func() string
+	// Reminders speaks the tail: it watches the tool results and asks for the
+	// note that continues a run which stopped with open work. Nil keeps the run
+	// silent and the tail to whatever Tail returns.
+	Reminders Reminders
 	// Budget bounds the model calls of this run. It travels in the context the
 	// run was started with; the field is here so the loop can read the counter
 	// it shares with whoever built the run. Nil means no bound.
@@ -125,6 +144,11 @@ type Agent struct {
 	followUps []queued
 	usage     provider.Usage
 	speed     provider.Speed
+
+	// pendingTail is the one-shot tail note of the run in flight: the loop
+	// writes it, the next buildPlan consumes it. The run goroutine owns it, so
+	// it needs no lock.
+	pendingTail string
 }
 
 // New returns an agent bound to the given session.
@@ -360,6 +384,11 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 			return false
 		}
 	}
+	// A prompt starts the reminder budget from zero: the notes are rationed
+	// per request cycle, not per session.
+	if a.cfg.Reminders != nil {
+		a.cfg.Reminders.ResetCycle()
+	}
 
 	for ctx.Err() == nil {
 		a.drainSteers()
@@ -417,9 +446,19 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 			// A steer that landed while the model wrote its final answer is
 			// still the user's instruction: it starts the next turn instead
 			// of waiting for a prompt that may never come.
-			if !a.pendingSteers() {
-				break
+			if a.pendingSteers() {
+				continue
 			}
+			// Work the model left open on the list calls the run back with the
+			// list in the tail. The budget of notes belongs to the reminders:
+			// when they run out, the run ends.
+			if note := a.completionNote(assistant.Content); note != "" {
+				a.pendingTail = note
+
+				continue
+			}
+
+			break
 		}
 	}
 
@@ -447,7 +486,7 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 	stream, err := a.cfg.Provider.Stream(ctx, provider.Request{
 		Model:          plan.Model,
 		System:         plan.System,
-		Messages:       plan.History,
+		Messages:       requestMessages(plan),
 		Tools:          a.cfg.Tools.Specs(),
 		MaxTokens:      plan.Model.MaxOutput,
 		PrefixMessages: a.cfg.PrefixMessages,
@@ -619,6 +658,7 @@ func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall) {
 		a.emit(protocol.EventToolStart, protocol.ToolStartData{ID: call.ID, Name: call.Name, Args: call.Args})
 
 		result := a.runTool(ctx, call)
+		a.observe(call.Name, result)
 		if err := a.appendMessage(provider.Message{
 			Role:       provider.RoleTool,
 			ToolCallID: call.ID,
@@ -636,6 +676,27 @@ func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall) {
 			Images:  imageRefs(result.Images),
 		})
 	}
+}
+
+// observe hands one finished result to the reminders. A result that names a
+// file changed it; a bash run can change files without saying so, so it counts
+// as a mutation too.
+func (a *Agent) observe(name string, result tools.Result) {
+	if a.cfg.Reminders == nil {
+		return
+	}
+
+	a.cfg.Reminders.Observe(name, !result.IsError && (result.Path != "" || name == "bash"))
+}
+
+// completionNote asks the reminders for the note that continues a run which
+// stopped with open work. "" means the run ends here.
+func (a *Agent) completionNote(final string) string {
+	if a.cfg.Reminders == nil {
+		return ""
+	}
+
+	return a.cfg.Reminders.Completion(final)
 }
 
 // answerUnrun records a result for tool calls that were not run, so the
@@ -687,8 +748,11 @@ func (a *Agent) runTool(ctx context.Context, call provider.ToolCall) tools.Resul
 }
 
 func (a *Agent) buildPlan() (prompt.Plan, error) {
-	tail := ""
-	if a.cfg.Tail != nil {
+	// A note the loop left for this request outranks the standing tail: it is
+	// the answer to what the model just did, the standing tail is not.
+	tail := a.pendingTail
+	a.pendingTail = ""
+	if tail == "" && a.cfg.Tail != nil {
 		tail = a.cfg.Tail()
 	}
 	plan, err := a.cfg.Compiler.Compile(a.cfg.Tools.Specs(), a.session().Messages(), tail)
@@ -863,4 +927,18 @@ func usagePayload(usage provider.Usage) json.RawMessage {
 		return nil
 	}
 	return raw
+}
+
+// requestMessages is the message list of one request: the history, plus the
+// tail note as a trailing user message. The tail is the volatile layer of the
+// request and it is never persisted, so a note rides exactly one call.
+func requestMessages(plan prompt.Plan) []provider.Message {
+	if plan.Tail == "" {
+		return plan.History
+	}
+
+	messages := make([]provider.Message, 0, len(plan.History)+1)
+	messages = append(messages, plan.History...)
+
+	return append(messages, provider.Message{Role: provider.RoleUser, Content: plan.Tail})
 }

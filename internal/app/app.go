@@ -182,6 +182,10 @@ func New(opts Options) (*App, error) {
 	reader := tools.NewRead(absRoot, anchors)
 	todos := tools.NewTodoStore()
 	todoTool := tools.NewTodo(todos)
+	// The reminders watch the store the tool writes: their notes ride the tail
+	// of the request, so a model that leaves the list behind is called back
+	// without a byte moving in the cached prefix.
+	reminders := tools.NewTodoReminders(todos)
 	registry := tools.NewRegistry(
 		reader,
 		tools.NewGrep(absRoot, "", anchors),
@@ -212,15 +216,17 @@ func New(opts Options) (*App, error) {
 	}
 
 	agent := core.New(core.Config{
-		Model:    model,
-		Provider: backend,
-		Session:  sess,
-		Tools:    registry,
-		Compiler: compiler,
-		Analyze:  analyzer,
-		Notify:   checks,
-		Optimize: optimizer,
-		Speed:    provider.ProbeSpeed,
+		Model:     model,
+		Provider:  backend,
+		Session:   sess,
+		Tools:     registry,
+		Compiler:  compiler,
+		Analyze:   analyzer,
+		Notify:    checks,
+		Optimize:  optimizer,
+		Reminders: reminders,
+		Tail:      reminders.MidRun,
+		Speed:     provider.ProbeSpeed,
 	})
 
 	// The read tool ships an image only when the running model sees images, and
