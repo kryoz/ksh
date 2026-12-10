@@ -45,10 +45,15 @@ func DefaultConfig() Config {
 }
 
 // DefaultTodoistConfig returns the built-in configuration of the todoist role:
-// the feature is off, and the budget is higher than research because a task
-// edits and runs checks instead of only reading.
+// the role ships on, so a session that keeps a todo list can delegate a task
+// without editing configuration. The budget is higher than research because a
+// task edits and runs checks instead of only reading. The switches back off are
+// the todoist section of config.json and KSH_TODOIST_ENABLED=0.
 func DefaultTodoistConfig() Config {
-	return defaults(16)
+	out := defaults(16)
+	out.Enabled = true
+
+	return out
 }
 
 func defaults(budgetRequests int) Config {

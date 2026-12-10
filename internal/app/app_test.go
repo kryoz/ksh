@@ -511,9 +511,10 @@ func TestAppResearchRefusedWhenOff(t *testing.T) {
 	if _, err := application.Research(context.Background(), "goal", "", ""); err == nil {
 		t.Fatal("Research() accepted a run while the mode is off")
 	}
-	if hasToolingNote(t, application) {
-		t.Fatal("the tooling note is present while the mode is off, so a plain run pays for a tool it has not")
-	}
+	// The tooling note is not the signal here: the todoist role ships on, so a
+	// plain run carries its note. The research signal is the registry and the
+	// command above; a run with no child roles at all is pinned by
+	// TestAppTodoistOffLeavesTheTodoSchemaWhole.
 }
 
 // enableResearch writes the project config section that switches the mode on.
@@ -553,9 +554,58 @@ func TestAppTodoistWiring(t *testing.T) {
 	}
 }
 
-// TestAppTodoistOffLeavesTheTodoSchemaWhole pins the default: without the
-// section, the todo tool stays a pure list manager and no child wiring exists.
+// TestAppTodoistOffLeavesTheTodoSchemaWhole pins the switch back off: with the
+// section disabled the todo tool is a pure list manager, and a run with no
+// child role at all pays nothing in the tooling layer.
 func TestAppTodoistOffLeavesTheTodoSchemaWhole(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	disableTodoist(t, root)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	tool, ok := application.Agent.Tools().Get("todo")
+	if !ok {
+		t.Fatalf("Tools().Names() = %v, want the todo tool", application.Agent.Tools().Names())
+	}
+	if strings.Contains(string(tool.Schema()), `"run"`) {
+		t.Fatal("the todo schema offers run while the role is switched off")
+	}
+	if hasToolingNote(t, application) {
+		t.Fatal("the tooling note is present while no child role is on, so a plain run pays for a tool it has not")
+	}
+}
+
+// enableTodoist writes the project config section that switches the role on.
+func enableTodoist(t *testing.T, root string) {
+	t.Helper()
+
+	body := `{"todoist":{"enabled":true,"budgetRequests":2}}`
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
+		t.Fatalf("writing the todoist config: %v", err)
+	}
+}
+
+// disableTodoist writes the project config section that switches the role off.
+func disableTodoist(t *testing.T, root string) {
+	t.Helper()
+
+	body := `{"todoist":{"enabled":false}}`
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
+		t.Fatalf("writing the todoist config: %v", err)
+	}
+}
+
+// TestAppTodoistOnByDefault pins the built-in default: a session that keeps a
+// todo list can delegate a task without editing configuration, so the run op is
+// in the schema and the model is told about it.
+func TestAppTodoistOnByDefault(t *testing.T) {
 	// t.Setenv forbids t.Parallel: the test isolates the global config.
 	root := t.TempDir()
 	isolateGlobalConfig(t)
@@ -571,18 +621,11 @@ func TestAppTodoistOffLeavesTheTodoSchemaWhole(t *testing.T) {
 	if !ok {
 		t.Fatalf("Tools().Names() = %v, want the todo tool", application.Agent.Tools().Names())
 	}
-	if strings.Contains(string(tool.Schema()), `"run"`) {
-		t.Fatal("the todo schema offers run while the role is off")
+	if !strings.Contains(string(tool.Schema()), `"run"`) {
+		t.Fatal("the todo schema hides run, want the work role on by default")
 	}
-}
-
-// enableTodoist writes the project config section that switches the role on.
-func enableTodoist(t *testing.T, root string) {
-	t.Helper()
-
-	body := `{"todoist":{"enabled":true,"budgetRequests":2}}`
-	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
-		t.Fatalf("writing the todoist config: %v", err)
+	if !hasToolingNote(t, application) {
+		t.Fatal("the tooling note layer is missing, so the model is never told about the run op")
 	}
 }
 

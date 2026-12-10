@@ -20,6 +20,9 @@ func TestLoadTodoistDefaults(t *testing.T) {
 	if cfg == child.DefaultConfig().Normalized() {
 		t.Fatal("todoist defaults = research defaults, want the higher task budget")
 	}
+	if !cfg.Enabled {
+		t.Fatal("enabled = false, want the work role to ship on: a session with a todo list can delegate")
+	}
 }
 
 func TestLoadTodoistMergesItsOwnSection(t *testing.T) {
@@ -52,5 +55,20 @@ func TestLoadTodoistEnvOverride(t *testing.T) {
 	}
 	if !cfg.Enabled {
 		t.Fatal("enabled = false, want the environment override to switch the role on")
+	}
+}
+
+// TestLoadTodoistEnvOverrideOff pins the kill switch of a role that ships on.
+func TestLoadTodoistEnvOverrideOff(t *testing.T) {
+	// t.Setenv is process-wide, so this test does not run in parallel.
+
+	t.Setenv(EnvTodoistEnabled, "0")
+
+	cfg, err := LoadTodoist()
+	if err != nil {
+		t.Fatalf("LoadTodoist: %v", err)
+	}
+	if cfg.Enabled {
+		t.Fatal("enabled = true, want the environment override to switch the role off")
 	}
 }
