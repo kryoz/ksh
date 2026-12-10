@@ -1,0 +1,285 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Budgets of the sticky todo panel: a short terminal folds it into one line,
+// the expanded form previews the active stage's open tasks and the titles of
+// the stages after it, the way pi docks the plan above the composer.
+const (
+	todoCompactTermHeight = 18
+	todoDockOpenTasks     = 4
+	todoDockStages        = 2
+	todoDockMaxRows       = 10
+)
+
+// The lifecycle states a todo task carries on the panel.
+const (
+	todoPending = iota
+	todoActive
+	todoClosed
+	todoDropped
+)
+
+// todoTask is one task of the plan as the panel shows it.
+type todoTask struct {
+	content string
+	status  int
+}
+
+// todoPhase is one named stage of the plan.
+type todoPhase struct {
+	name  string
+	tasks []todoTask
+}
+
+// hydrateTodoMsg asks the model to pull the plan out of the conversation: the
+// panel hydrates from the last todo result the history carries, so a resumed
+// session shows the plan it ended with.
+type hydrateTodoMsg struct{}
+
+// parseTodoPhases reads the plan out of a todo tool result: phase headings and
+// their checklist rows. The summary's remaining-items head and any line the
+// format does not define (a save note, an empty state) leave no phase behind.
+func parseTodoPhases(content string) []todoPhase {
+	var phases []todoPhase
+	inRemaining := false
+	for _, line := range contentLines(content) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(trimmed, "Errors: "):
+			// A failed op never reaches the panel: the harness only hands
+			// over settled results, and this one changed nothing.
+			inRemaining = false
+		case strings.HasPrefix(trimmed, "Overall:"):
+			inRemaining = false
+		case strings.HasPrefix(trimmed, "Remaining items"):
+			// The checklist below lists the same tasks.
+			inRemaining = true
+		case inRemaining:
+		default:
+			inRemaining = false
+			marker, text, tag, ok := parseTodoRow(line)
+			if ok {
+				if len(phases) == 0 {
+					// Checklist rows always follow a heading; without one the
+					// content is not a plan the panel can keep.
+					continue
+				}
+				phases[len(phases)-1].tasks = append(phases[len(phases)-1].tasks, todoTask{
+					content: text,
+					status:  todoRowStatus(marker, tag),
+				})
+
+				continue
+			}
+			if strings.HasSuffix(trimmed, ":") {
+				phases = append(phases, todoPhase{name: strings.TrimSuffix(trimmed, ":")})
+			}
+		}
+	}
+	return phases
+}
+
+// todoRowStatus maps a checklist row's marker and tag onto a panel state.
+func todoRowStatus(marker, tag string) int {
+	switch {
+	case marker == "X":
+		return todoClosed
+	case tag == todoTagActive:
+		return todoActive
+	case tag == todoTagDropped:
+		return todoDropped
+	default:
+		return todoPending
+	}
+}
+
+// todoDockLine is one row of the expanded panel: its tree depth fixes the
+// connector, the text arrives already styled.
+type todoDockLine struct {
+	depth int
+	text  string
+}
+
+// todoDockRows renders the panel: the plan header with its progress, the
+// active stage with its open tasks, and the titles of the stages after it. A
+// terminal too short for the tree folds the plan into one line. An empty plan
+// and a finished one show nothing.
+func todoDockRows(phases []todoPhase, s skin, width, termHeight int) []string {
+	var live []todoPhase
+	closed, total := 0, 0
+	for _, phase := range phases {
+		if len(phase.tasks) == 0 {
+			continue
+		}
+		live = append(live, phase)
+		for _, task := range phase.tasks {
+			total++
+			if task.status == todoClosed || task.status == todoDropped {
+				closed++
+			}
+		}
+	}
+	if len(live) == 0 || closed == total {
+		return nil
+	}
+
+	active := 0
+	for i, phase := range live {
+		if phaseHasOpen(phase) {
+			active = i
+
+			break
+		}
+		active = i
+	}
+
+	if termHeight > 0 && termHeight < todoCompactTermHeight {
+		next, has := todoNextTask(live)
+		if !has {
+			return nil
+		}
+		line := s.bold(s.accent("TODO")) + " " + s.dim(fmt.Sprintf("%d/%d", closed, total)) + " " + s.accent(next.content)
+		return []string{fitLine(line, width)}
+	}
+
+	var lines []todoDockLine
+	stage := live[active]
+	name := s.bold(s.accent(stage.name)) + s.dim(fmt.Sprintf(" · %d/%d", phaseClosed(stage), len(stage.tasks)))
+	lines = append(lines, todoDockLine{depth: 0, text: name})
+
+	tasks := stageOpenTasks(stage)
+	if lead, ok := stageLastClosed(stage); ok {
+		lines = append(lines, todoDockLine{depth: 1, text: todoDockTask(s, lead)})
+	}
+	hidden := 0
+	for i, task := range tasks {
+		if i >= todoDockOpenTasks {
+			hidden = len(tasks) - todoDockOpenTasks
+
+			break
+		}
+		lines = append(lines, todoDockLine{depth: 1, text: todoDockTask(s, task)})
+	}
+	if hidden > 0 {
+		lines = append(lines, todoDockLine{depth: 1, text: s.dim(fmt.Sprintf("%s %d more", glyphEllipsis, hidden))})
+	}
+
+	following := len(live) - active - 1
+	shown := min(following, todoDockStages)
+	for i := 1; i <= shown; i++ {
+		phase := live[active+i]
+		lines = append(lines, todoDockLine{depth: 0, text: s.muted(phase.name) + s.dim(fmt.Sprintf(" · %d/%d", phaseClosed(phase), len(phase.tasks)))})
+	}
+	if rest := following - shown; rest > 0 {
+		lines = append(lines, todoDockLine{depth: 0, text: s.dim(fmt.Sprintf("%s %d more %s", glyphEllipsis, rest, pluralize(rest, "stage")))})
+	}
+
+	rows := []string{s.bold(s.accent("TODO")) + " " + s.dim(fmt.Sprintf("%d/%d", closed, total))}
+	if extra := len(lines) - (todoDockMaxRows - len(rows)); extra > 0 {
+		lines = lines[:len(lines)-extra]
+	}
+
+	for i, line := range lines {
+		last := i == len(lines)-1
+		if line.depth == 0 {
+			connector := glyphFork
+			if last {
+				connector = glyphBranch
+			}
+			rows = append(rows, fitLine(" "+s.dim(connector+" ")+line.text, width))
+
+			continue
+		}
+		spine := s.dim(glyphTrack) + "  "
+		connector := glyphFork
+		if last {
+			connector = glyphBranch
+			spine = "   "
+		}
+		rows = append(rows, fitLine(" "+spine+s.dim(connector+" ")+line.text, width))
+	}
+	return rows
+}
+
+// todoDockTask paints one task row: the same markers the tool card uses, so
+// the panel and the transcript read as one list.
+func todoDockTask(s skin, task todoTask) string {
+	switch task.status {
+	case todoClosed:
+		return s.success("[x]") + " " + s.strike(task.content)
+	case todoActive:
+		return s.accent("[/] " + task.content)
+	case todoDropped:
+		return s.dim("[-] " + s.strike(task.content))
+	default:
+		return s.dim("[ ]") + " " + task.content
+	}
+}
+
+// todoNextTask is the task the plan is on: the one in progress, else the
+// first pending one.
+func todoNextTask(phases []todoPhase) (todoTask, bool) {
+	var pending todoTask
+	for _, phase := range phases {
+		for _, task := range phase.tasks {
+			if task.status == todoActive {
+				return task, true
+			}
+			if task.status == todoPending && pending.content == "" {
+				pending = task
+			}
+		}
+	}
+	return pending, pending.content != ""
+}
+
+// phaseHasOpen reports whether the stage still has pending or active work.
+func phaseHasOpen(phase todoPhase) bool {
+	for _, task := range phase.tasks {
+		if task.status == todoPending || task.status == todoActive {
+			return true
+		}
+	}
+	return false
+}
+
+// phaseClosed counts the settled tasks of a stage.
+func phaseClosed(phase todoPhase) int {
+	count := 0
+	for _, task := range phase.tasks {
+		if task.status == todoClosed || task.status == todoDropped {
+			count++
+		}
+	}
+	return count
+}
+
+// stageOpenTasks lists the unsettled tasks of a stage in plan order.
+func stageOpenTasks(stage todoPhase) []todoTask {
+	var open []todoTask
+	for _, task := range stage.tasks {
+		if task.status == todoPending || task.status == todoActive {
+			open = append(open, task)
+		}
+	}
+	return open
+}
+
+// stageLastClosed is the settled task a stage shows as context above its open
+// work, so a finished step stays visible while the plan is mid-flight.
+func stageLastClosed(stage todoPhase) (todoTask, bool) {
+	for i := len(stage.tasks) - 1; i >= 0; i-- {
+		status := stage.tasks[i].status
+		if status == todoClosed || status == todoDropped {
+			return stage.tasks[i], true
+		}
+	}
+	return todoTask{}, false
+}

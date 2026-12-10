@@ -45,6 +45,7 @@ Keys:
   ctrl+up / down    scroll the transcript one line
   alt+pgup / down   jump to the previous or next prompt
   ctrl+home / end   scroll the transcript to its start, or to the end and follow it
+  ctrl+o            show or hide the todo panel above the composer
   ctrl+d            quit
 `)
 	return b.String()
@@ -56,7 +57,11 @@ func (m Model) View() string {
 		return ""
 	}
 
-	parts := []string{m.transcriptView(), m.composerView()}
+	parts := []string{m.transcriptView()}
+	if dock := m.todoDockView(); len(dock) > 0 {
+		parts = append(parts, strings.Join(dock, "\n"))
+	}
+	parts = append(parts, m.composerView())
 	if m.menu.open() {
 		parts = append(parts, m.menuView())
 	}

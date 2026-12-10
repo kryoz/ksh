@@ -15,6 +15,7 @@ import (
 const (
 	previewLinesCollapsed = 4
 	previewLinesError     = 16
+	todoListRows          = 16
 	diffLinesCollapsed    = 16
 	diffLinesExpanded     = 40
 	argsSummaryRunes      = 100
@@ -24,6 +25,13 @@ const (
 	streamLinesCollapsed = 12
 	// streamingLabel is the footer fact of a card whose arguments are arriving.
 	streamingLabel = "streaming"
+)
+
+// Status tags the todo summary appends to a checklist row: the marker holds
+// the checkbox, the tag tells pending from the two open states.
+const (
+	todoTagActive  = "in progress"
+	todoTagDropped = "dropped"
 )
 
 // codeIndent shifts a fenced block out of the prose, the way pi pads a code
@@ -401,6 +409,14 @@ func (s skin) toolBody(tool toolCall) string {
 		return strings.Join(out, "\n")
 	}
 
+	if tool.name == "todo" {
+		// A result nothing in the todo summary parses falls back to the
+		// generic preview below.
+		if body := s.todoBody(lines); body != "" {
+			return body
+		}
+	}
+
 	summary := s.muted(glyphArrow + " " + resultSummary(tool))
 	previewLimit := previewLinesCollapsed
 	if tool.state == toolError {
@@ -426,6 +442,76 @@ func (s skin) toolBody(tool toolCall) string {
 		out = append(out, s.dim(fmt.Sprintf("%s %d more %s", glyphEllipsis, hidden, pluralize(hidden, "line"))))
 	}
 	return strings.Join(out, "\n")
+}
+
+// todoBody renders the settled result of a todo call as the checklist it is:
+// phase titles, one row per task with its status marker, the progress line.
+// The "Remaining items" head is dropped: the checklist carries the same list.
+// Rows the summary format does not define (an empty state, a save note) stay
+// as quiet text; a content nothing parses returns empty, and the card falls
+// back to the generic preview.
+func (s skin) todoBody(lines []string) string {
+	var out []string
+	items, overall := 0, false
+	inRemaining := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(trimmed, "Errors: "):
+			inRemaining = false
+			out = append(out, s.failure(trimmed))
+		case strings.HasPrefix(trimmed, "Overall:"):
+			overall = true
+			inRemaining = false
+			out = append(out, s.dim(trimmed))
+		case strings.HasPrefix(trimmed, "Remaining items"):
+			// The checklist below lists the same tasks.
+			inRemaining = true
+		case inRemaining:
+		default:
+			inRemaining = false
+			if marker, content, tag, ok := parseTodoRow(line); ok {
+				out = append(out, s.todoRow(marker, content, tag))
+				items++
+
+				continue
+			}
+			if strings.HasSuffix(trimmed, ":") {
+				out = append(out, s.accent(strings.TrimSuffix(trimmed, ":")))
+
+				continue
+			}
+			out = append(out, s.dim(trimmed))
+		}
+	}
+	if items == 0 && !overall {
+		return ""
+	}
+	if len(out) > todoListRows {
+		hidden := len(out) - todoListRows
+		out = append(out[:todoListRows], s.dim(fmt.Sprintf("%s %d more", glyphEllipsis, hidden)))
+	}
+	return strings.Join(out, "\n")
+}
+
+// todoRow paints one checklist row: the status marker carries the state, the
+// text carries only what the state does not already say.
+// todoRow paints one checklist row: the status marker carries the state, the
+// text carries only what the state does not already say.
+func (s skin) todoRow(marker, content, tag string) string {
+	switch {
+	case marker == "X":
+		return s.success("[x]") + " " + content
+	case tag == todoTagActive:
+		return s.accent("[/] " + content)
+	case tag == todoTagDropped:
+		return s.dim("[-] " + content)
+	default:
+		return s.dim("[ ]") + " " + content
+	}
 }
 
 // Columns of a served row, as the harness emits them: the line number, the
@@ -1230,6 +1316,8 @@ func toolArgsSummary(name string, args map[string]any) string {
 		return clipped(oneLine(stringField(args, "query"), argsSummaryRunes), argsSummaryRunes)
 	case "web_fetch":
 		return clipped(stringField(args, "url"), argsSummaryRunes)
+	case "todo":
+		return clipped(todoArgsSummary(args), argsSummaryRunes)
 	default:
 		return clipped(argsInline(args), argsSummaryRunes)
 	}
@@ -1325,4 +1413,77 @@ func argsInline(args map[string]any) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// todoArgsSummary names the op and its target: the task text it addresses, the
+// count of a list payload, or the phase.
+func todoArgsSummary(args map[string]any) string {
+	op := stringField(args, "op")
+	if tasks := todoStringList(args["task"]); len(tasks) > 0 {
+		label := fmt.Sprintf("%q", tasks[0])
+		if len(tasks) > 1 {
+			label += fmt.Sprintf(" +%d", len(tasks)-1)
+		}
+		return op + " " + label
+	}
+	if items := todoStringList(args["items"]); len(items) > 0 {
+		summary := fmt.Sprintf("%s %d %s", op, len(items), pluralize(len(items), "task"))
+		if phase := stringField(args, "phase"); phase != "" {
+			summary += " in " + phase
+		}
+		return summary
+	}
+	if phase := stringField(args, "phase"); phase != "" {
+		return op + " " + phase
+	}
+	if list, ok := args["list"].([]any); ok && len(list) > 0 {
+		return fmt.Sprintf("%s %d %s", op, len(list), pluralize(len(list), "phase"))
+	}
+	return op
+}
+
+// todoStringList reads a JSON string or an array of strings, the two shapes
+// the todo tool accepts for task and items.
+func todoStringList(value any) []string {
+	switch typed := value.(type) {
+	case string:
+		if typed == "" {
+			return nil
+		}
+		return []string{typed}
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text, ok := item.(string); ok && text != "" {
+				out = append(out, text)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// parseTodoRow cuts a checklist row of the todo summary into its marker, task
+// text and status tag. A row that is not a checklist row does not parse, and
+// a suffix that is not a status tag stays part of the text.
+func parseTodoRow(line string) (marker, content, tag string, ok bool) {
+	rest, found := strings.CutPrefix(line, "  - [")
+	if !found || len(rest) < 2 || rest[1] != ']' {
+		return "", "", "", false
+	}
+	marker = string(rest[0])
+	content = strings.TrimSpace(rest[2:])
+	if content == "" {
+		return "", "", "", false
+	}
+	switch {
+	case strings.HasSuffix(content, " ("+todoTagActive+")"):
+		content = strings.TrimSuffix(content, " ("+todoTagActive+")")
+		tag = todoTagActive
+	case strings.HasSuffix(content, " ("+todoTagDropped+")"):
+		content = strings.TrimSuffix(content, " ("+todoTagDropped+")")
+		tag = todoTagDropped
+	}
+	return marker, content, tag, true
 }

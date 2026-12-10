@@ -25,7 +25,15 @@ func TestToolArgsSummary(t *testing.T) {
 		{name: "grep scope", tool: "grep", args: `{"pattern":"anchor","path":"internal","glob":"*.go"}`, want: "anchor in internal (*.go)"},
 		{name: "edit path", tool: "replace", args: `{"path":"a.go","remove_from":"abcde","remove_to":"fghij"}`, want: "a.go"},
 		{name: "search query", tool: "web_search", args: `{"query":"lipgloss word wrap"}`, want: "lipgloss word wrap"},
+		{name: "search query", tool: "web_search", args: `{"query":"lipgloss word wrap"}`, want: "lipgloss word wrap"},
 		{name: "scalar pairs", tool: "lsp_diagnostics", args: `{"paths":["a.go"],"scope":"file"}`, want: "scope=file"},
+		{name: "todo start names the task", tool: "todo", args: `{"op":"start","task":"read config"}`, want: `start "read config"`},
+		{name: "todo done counts extra tasks", tool: "todo", args: `{"op":"done","task":["a","b","c"]}`, want: `done "a" +2`},
+		{name: "todo append counts into its phase", tool: "todo", args: `{"op":"append","items":["x","y"],"phase":"Fix"}`, want: "append 2 tasks in Fix"},
+		{name: "todo flat init counts tasks", tool: "todo", args: `{"op":"init","items":["a","b"]}`, want: "init 2 tasks"},
+		{name: "todo phased init counts phases", tool: "todo", args: `{"op":"init","list":[{"phase":"A","items":["a"]},{"phase":"B","items":["b"]}]}`, want: "init 2 phases"},
+		{name: "todo rm names the phase", tool: "todo", args: `{"op":"rm","phase":"Investigate"}`, want: "rm Investigate"},
+		{name: "todo view is bare", tool: "todo", args: `{"op":"view"}`, want: "view"},
 		{name: "no args", tool: "read", args: ``, want: ""},
 	}
 
@@ -556,5 +564,108 @@ func TestMarkdownBlocks(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTodoToolBody(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		content string
+		want    []string
+		notWant []string
+	}{
+		{
+			name: "a settled list renders as its checklist",
+			content: "Remaining items (3):\n" +
+				"  - reproduce bug [pending] (Investigate)\n" +
+				"  - patch parser [in_progress] (Fix)\n" +
+				"  - drop idea [abandoned] (Fix)\n" +
+				"Overall: 1/4 done, 3 open.\n" +
+				"Investigate:\n" +
+				"  - [X] read config\n" +
+				"  - [ ] reproduce bug\n" +
+				"Fix:\n" +
+				"  - [ ] patch parser (in progress)\n" +
+				"  - [ ] drop idea (dropped)\n",
+			want: []string{
+				"Investigate\n[x] read config\n[ ] reproduce bug\nFix\n[/] patch parser\n[-] drop idea",
+				"Overall: 1/4 done, 3 open.",
+			},
+			notWant: []string{"Remaining items", "[pending] (Investigate)", "(in progress)", "(dropped)"},
+		},
+		{
+			name:    "an error line stays on the card",
+			content: "Errors: task \"x\" not found\nOverall: 0/0 done, 0 open.\n",
+			want:    []string{"Errors: task \"x\" not found"},
+		},
+		{
+			name:    "an empty state stays as typed",
+			content: "Todo list is empty.\n",
+			want:    []string{"Todo list is empty."},
+		},
+		{
+			name:    "a save note stays as typed",
+			content: "Overall: 1/1 done, 0 open.\nNote: the session save failed, the list lives in memory only: boom\n",
+			want:    []string{"Note: the session save failed, the list lives in memory only: boom"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			tool := toolCall{name: "todo", state: toolDone, content: test.content}
+			got := skin{}.toolBody(tool)
+			for _, want := range test.want {
+				if !strings.Contains(got, want) {
+					t.Fatalf("rendered = %q, want it to contain %q", got, want)
+				}
+			}
+			for _, notWant := range test.notWant {
+				if strings.Contains(got, notWant) {
+					t.Fatalf("rendered = %q, want it without %q", got, notWant)
+				}
+			}
+		})
+	}
+}
+
+func TestTodoToolBodyCapsRows(t *testing.T) {
+	t.Parallel()
+
+	var content strings.Builder
+	content.WriteString("Remaining items (30):\n")
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&content, "  - task %d [pending] (Tasks)\n", i)
+	}
+	content.WriteString("Overall: 0/30 done, 30 open.\n")
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&content, "Tasks:\n  - [ ] task %d\n", i)
+	}
+
+	tool := toolCall{name: "todo", state: toolDone, content: content.String()}
+	got := skin{}.toolBody(tool)
+	rows := strings.Split(got, "\n")
+	if len(rows) != todoListRows+1 {
+		t.Fatalf("rows = %d, want %d body rows plus the count row", len(rows), todoListRows)
+	}
+	if tail := rows[len(rows)-1]; !strings.Contains(tail, fmt.Sprintf("%d more", 1+2*30-todoListRows)) {
+		t.Fatalf("tail = %q, want the hidden row count", tail)
+	}
+}
+
+func TestTodoToolBodyFallsBackOnForeignText(t *testing.T) {
+	t.Parallel()
+
+	// A content nothing in the todo summary parses drops the card into the
+	// generic preview instead of rendering noise as a checklist.
+	if got := (skin{}).todoBody([]string{"plain command output"}); got != "" {
+		t.Fatalf("todoBody = %q, want empty", got)
+	}
+	tool := toolCall{name: "todo", state: toolDone, content: "plain command output"}
+	if got := (skin{}).toolBody(tool); !strings.Contains(got, "1 line returned") {
+		t.Fatalf("rendered = %q, want the generic preview", got)
 	}
 }

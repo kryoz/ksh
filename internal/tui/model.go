@@ -60,6 +60,7 @@ const (
 	pendingNewSession    = "new_session"
 	pendingListSessions  = "list_sessions"
 	pendingResumeSession = "resume_session"
+	pendingMessages      = "get_messages"
 )
 
 // Options configures Run.
@@ -85,6 +86,7 @@ type keyMap struct {
 	Quit         key.Binding
 	Submit       key.Binding
 	Thinking     key.Binding
+	Todo         key.Binding
 	Complete     key.Binding
 	CompleteBack key.Binding
 	MenuUp       key.Binding
@@ -110,6 +112,7 @@ func newKeyMap() keyMap {
 		Quit:         key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "quit")),
 		Submit:       key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
 		Thinking:     key.NewBinding(key.WithKeys("ctrl+t"), key.WithHelp("ctrl+t", "expand or collapse thinking")),
+		Todo:         key.NewBinding(key.WithKeys("ctrl+o"), key.WithHelp("ctrl+o", "show or hide the todo panel")),
 		Complete:     key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "complete, cycle the menu")),
 		CompleteBack: key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "cycle the menu back")),
 		MenuUp:       key.NewBinding(key.WithKeys("up"), key.WithHelp("up", "previous completion")),
@@ -328,8 +331,14 @@ type Model struct {
 	// filesFailed is why the list stayed empty, kept to say so once.
 	filesFailed string
 	// loadFiles lists the project files for @ completion. It is nil when the
+	// loadFiles lists the project files for @ completion. It is nil when the
 	// caller gave no project root, which leaves file completion off.
 	loadFiles func() ([]string, error)
+
+	// todo is the plan the sticky panel above the composer shows, parsed from
+	// the last todo result; todoHidden is the ctrl+o choice the user made.
+	todo       []todoPhase
+	todoHidden bool
 }
 
 // filesCmd lists the project files for @ completion in the background: walking
@@ -406,11 +415,13 @@ func newModel(client *Client, title, root, editor string) Model {
 	}
 }
 
-// Init starts listening to the protocol streams.
+// Init starts listening to the protocol streams and hydrates the todo panel
+// from the conversation the backend opened with.
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		eventCmd(m.client.Events()),
 		responseCmd(m.client.Responses()),
+		func() tea.Msg { return hydrateTodoMsg{} },
 	)
 }
 
@@ -424,6 +435,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.pumpCommands(m.handleEvent(msg.event))
 	case responseMsg:
 		return m, m.pumpCommands(m.handleResponse(msg.response))
+	case hydrateTodoMsg:
+		return m, m.requestMessages()
 	case streamEndMsg:
 		m.notice = "backend stream closed"
 		m.quitting = true
@@ -561,7 +574,7 @@ func (m *Model) layout() {
 		return
 	}
 	m.input.SetHeight(draftLines(m.input.LineCount()))
-	m.viewport.Height = max(m.termHeight-m.composerHeight()-statusHeight-noticeHeight-m.menuHeight(), 1)
+	m.viewport.Height = max(m.termHeight-m.composerHeight()-statusHeight-noticeHeight-m.menuHeight()-len(m.todoDockView()), 1)
 	m.refresh()
 }
 
@@ -580,6 +593,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case key.Matches(msg, m.keys.Thinking):
 		m.toggleThinking()
+		return m, nil
+	case key.Matches(msg, m.keys.Todo):
+		m.todoHidden = !m.todoHidden
+		m.layout()
+
 		return m, nil
 	case key.Matches(msg, m.keys.EditDraft):
 		return m, m.openEditor()
@@ -1141,6 +1159,7 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		m.notice = "abort sent"
 	case pendingNewSession:
 		var data newSessionResponse
+		m.setTodo("")
 		if decodeData(response.Data, &data) {
 			m.clearTranscript()
 			m.appendMeta("new session " + data.SessionPath)
@@ -1154,10 +1173,17 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		}
 	case pendingResumeSession:
 		var data resumeSessionResponse
+		m.setTodo("")
 		if decodeData(response.Data, &data) {
 			m.clearTranscript()
 			m.appendMeta("resumed " + data.SessionPath)
 			m.notice = "session resumed"
+			m.requestMessages()
+		}
+	case pendingMessages:
+		var messages []provider.Message
+		if decodeData(response.Data, &messages) {
+			m.hydrateTodo(messages)
 		}
 	}
 	return responseCmd(m.client.Responses())
@@ -1382,8 +1408,13 @@ func (m *Model) updateTool(id, text string) {
 	m.refresh()
 }
 
-// finishTool settles a tool card with its result.
+// finishTool settles a tool card with its result. A settled todo result also
+// feeds the sticky panel: the plan the model last committed is what the user
+// sees above the composer.
 func (m *Model) finishTool(id, name, content string, isError bool) {
+	if name == "todo" && !isError {
+		m.setTodo(content)
+	}
 	tool := m.runningTool(id)
 	if tool == nil {
 		m.appendBlock(block{
@@ -1401,6 +1432,50 @@ func (m *Model) finishTool(id, name, content string, isError bool) {
 	m.size += len(content)
 	m.trim()
 	m.refresh()
+}
+
+// setTodo re-parses the plan the panel shows and relayouts, because the rows
+// the transcript has to share the terminal with changed.
+func (m *Model) setTodo(content string) {
+	m.todo = parseTodoPhases(content)
+	m.layout()
+}
+
+// todoDockView is the sticky panel above the composer, or nothing when the
+// user hid it or the plan has nothing open to show.
+func (m Model) todoDockView() []string {
+	if m.todoHidden {
+		return nil
+	}
+	return todoDockRows(m.todo, skin{styled: true}, m.termWidth, m.termHeight)
+}
+
+// requestMessages asks the backend for the conversation, so the panel hydrates
+// from the last todo result of the session it opened or resumed.
+func (m *Model) requestMessages() tea.Cmd {
+	m.seq++
+	id := fmt.Sprintf("%s-%d", protocol.CmdGetMessages, m.seq)
+	m.pending[id] = pendingMessages
+	if err := m.client.Send(protocol.Command{ID: id, Type: protocol.CmdGetMessages}); err != nil {
+		delete(m.pending, id)
+		m.notice = fmt.Sprintf("sending get_messages: %v", err)
+
+		return nil
+	}
+	return nil
+}
+
+// hydrateTodo takes the plan from the last todo result the history carries.
+func (m *Model) hydrateTodo(messages []provider.Message) {
+	for index := len(messages) - 1; index >= 0; index-- {
+		msg := messages[index]
+		if msg.Role == provider.RoleTool && msg.Name == "todo" {
+			m.setTodo(msg.Content)
+
+			return
+		}
+	}
+	m.setTodo("")
 }
 
 // runningTool is the open card of a call, matched by id. A result whose start
