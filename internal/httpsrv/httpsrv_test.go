@@ -326,8 +326,8 @@ func TestIndexPageNeedsAToken(t *testing.T) {
 }
 
 // TestPageShipsTheSessionPicker guards the session surface of the web client: the
-// picker, the switch and the history read are all in the page the server ships,
-// so a client that lists sessions also opens one and draws its conversation.
+// picker, the switch, the removal and the history read are all in the page the
+// server ships, so a client that lists sessions also opens one and deletes one.
 func TestPageShipsTheSessionPicker(t *testing.T) {
 	t.Parallel()
 
@@ -338,9 +338,40 @@ func TestPageShipsTheSessionPicker(t *testing.T) {
 		"function showSessions(",
 		"function sessionRow(",
 		`command("resume_session"`,
+		`command("delete_session"`,
+		`command("delete_all_sessions"`,
+		"function deleteAllSessions(",
 		"function loadHistory(",
 		"function startSession(",
 		`case "resume": resumeSlash(args); break;`,
+		`case "delete": deleteSlash(args); break;`,
+		`case "delete-all": deleteAllSessions(); break;`,
+		"function deleteSlash(",
+	}
+	for _, want := range wants {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+}
+
+// TestPageShipsTheSheet guards the chrome of the page: the sheet is a list of
+// variables a theme replaces, and the controls of the footer and of the modal are
+// drawn marks, not the browser's own widgets.
+func TestPageShipsTheSheet(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	wants := []string{
+		`html[data-theme="light"] {`,
+		`localStorage.getItem("ksh.theme")`,
+		"function cycleTheme(",
+		`<button id="attach"`,
+		`<button id="modalClose" title="close"`,
+		`icon("close")`,
+		`function showAttachCount(`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {
@@ -362,7 +393,8 @@ func TestPageShipsAttachmentRendering(t *testing.T) {
 		"function imageTags(",
 		`if (!/^image\//.test(mime) || !data) {`,
 		"imageTags(entry.body, images)",
-		`imageTags(meta("> " + draft), images)`,
+		`imageTags(userBlock(draft), images)`,
+		`const entry = block("user", "user");`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {
@@ -443,6 +475,22 @@ func TestPageParsesTheTodoSummary(t *testing.T) {
 	}
 	if strings.Contains(page, "JSON.parse(content)") {
 		t.Fatal("the todo plan is parsed as JSON: the tool writes a text summary")
+	}
+}
+
+// TestPageShipsChipArgumentsAsText guards the face of a replayed call: the
+// history hands the arguments as a decoded object while a live run hands them
+// as text, and the face reads them as text. An object that reaches the face
+// shows as its shape name, so the page turns it into text at the chip.
+func TestPageShipsChipArgumentsAsText(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	pg := page(t, server.URL)
+
+	const guard = `const argsText = typeof args === "string" ? args : (args ? JSON.stringify(args) : "");`
+	if !strings.Contains(pg, guard) {
+		t.Fatalf("the page is missing the chip arguments normalizer %q", guard)
 	}
 }
 

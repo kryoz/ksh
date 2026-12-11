@@ -6,12 +6,70 @@
 <title>ksh</title>
 <style>
 :root {
+  color-scheme: dark;
   --bg: #14161a; --panel: #1b1e24; --line: #2a2f38; --text: #d8dce3;
   --dim: #8b94a3; --accent: #7aa2f7; --warn: #e0af68; --err: #f7768e; --ok: #9ece6a;
   --head: #c8d3f5; --violet: #bb9af7; --cyan: #7dcfff; --quote: #b6c2d9;
   --code-text: #c0caf5; --sans: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* The surfaces of the sheet: the field a control sits in, the sunken box a
+     result sits in, the soft rule a table row sits on. A theme names them. */
+  --field: #23272f; --sunken: #111317; --line-soft: #23272f;
+  --code-bg: #1e222b; --code-line: #303846; --head-bg: #20242c; --row: #181b21;
+  --scroll: #3a4150; --scroll-hover: #4c5666; --backdrop: rgba(0, 0, 0, .6);
+  /* A wash is the tint a block of the transcript takes: the voice of the block
+     is its own hue, so a theme repaints the page by naming the washes. */
+  --wash-user: rgba(125, 207, 255, .17); --wash-user-soft: rgba(125, 207, 255, .05);
+  --line-user: rgba(125, 207, 255, .34);
+  --wash-answer: rgba(158, 206, 106, .06); --wash-report: rgba(187, 154, 247, .06);
+  --wash-quote: rgba(187, 154, 247, .07); --wash-active: rgba(122, 162, 247, .10);
+  --strike: rgba(139, 148, 163, .55);
+  /* The border of a chip is the hue of its tool family. */
+  --chip-term: rgba(158, 206, 106, .42); --chip-read: rgba(125, 207, 255, .42);
+  --chip-search: rgba(122, 162, 247, .42); --chip-edit: rgba(187, 154, 247, .42);
+  --chip-web: rgba(224, 175, 104, .42); --chip-child: rgba(200, 211, 245, .36);
+  --chip-plan: rgba(247, 118, 142, .42);
+  /* --radius is the one corner of the page: every box rounds by it, so the
+     softness of the sheet is a change of one line. */
+  --radius: 3px;
+  /* The two rails of the page: the width of the todo rail and the height of the
+     input box. A drag writes them, and the page keeps them between reloads. */
+  --dock: 300px; --input-h: 65px;
+}
+/* The light sheet is the same page in daylight: every rule reads a variable, so
+   a theme is a list of names and nothing else. */
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f5f7; --panel: #ffffff; --line: #d7dbe3; --text: #24272e;
+  --dim: #6b7280; --accent: #2d6cdf; --warn: #a16207; --err: #c8372f; --ok: #2f7d3b;
+  --head: #1b2130; --violet: #6b3fd4; --cyan: #0d6f8a; --quote: #4b5563;
+  --code-text: #1f2430;
+  --field: #ffffff; --sunken: #f0f2f6; --line-soft: #e5e8ef;
+  --code-bg: #eef1f6; --code-line: #d3d9e4; --head-bg: #eceff5; --row: #f7f9fc;
+  --scroll: #c2c8d4; --scroll-hover: #a7afbe; --backdrop: rgba(23, 26, 33, .35);
+  --wash-user: rgba(13, 111, 138, .12); --wash-user-soft: rgba(13, 111, 138, .04);
+  --line-user: rgba(13, 111, 138, .34);
+  --wash-answer: rgba(47, 125, 59, .07); --wash-report: rgba(107, 63, 212, .07);
+  --wash-quote: rgba(107, 63, 212, .08); --wash-active: rgba(45, 108, 223, .10);
+  --strike: rgba(107, 114, 128, .55);
+  --chip-term: rgba(47, 125, 59, .38); --chip-read: rgba(13, 111, 138, .38);
+  --chip-search: rgba(45, 108, 223, .38); --chip-edit: rgba(107, 63, 212, .38);
+  --chip-web: rgba(161, 98, 7, .38); --chip-child: rgba(27, 33, 48, .30);
+  --chip-plan: rgba(200, 55, 47, .38);
 }
 * { box-sizing: border-box; }
+/* The scrollbar is the one piece of chrome the page does not own: the platform
+   paints a bright bar over the dark sheet. Every scroll box takes a thin thumb of
+   the line color over a transparent track. The standard pair wins where the
+   browser knows it; the -webkit block below is the fallback of the rest. */
+* { scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--scroll); border: 3px solid transparent; border-radius: 999px;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--scroll-hover); background-clip: content-box; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -26,34 +84,94 @@ header .state { color: var(--dim); font-size: 12px; white-space: nowrap; }
 header .state.warn { color: var(--warn); }
 main { flex: 1; display: flex; min-height: 0; }
 #transcript { flex: 1; overflow-y: auto; padding: 12px; overflow-anchor: none; }
-#dock { width: 240px; border-left: 1px solid var(--line); padding: 12px; overflow-y: auto; }
+/* The dock is a rail the drag sizes: it never goes under 240px, and the drag
+   leaves the transcript a reading column of its own. The splitter is its edge. */
+#dock { flex: 0 0 var(--dock); min-width: 240px; padding: 12px; overflow-y: auto; }
 button, select, textarea, input[type=file] {
-  background: #23272f; color: var(--text); border: 1px solid var(--line);
-  border-radius: 6px; font: inherit; padding: 4px 8px;
+  background: var(--field); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--radius); font: inherit; padding: 4px 8px;
 }
 button:hover { border-color: var(--accent); cursor: pointer; }
-footer { display: flex; gap: 8px; padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--line); align-items: flex-end; }
-#input { flex: 1; min-height: 44px; max-height: 200px; resize: vertical; }
-.block { margin: 0 0 8px; padding: 6px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
+footer { display: flex; gap: 8px; padding: 10px 12px; background: var(--panel); align-items: flex-end; }
+#input { flex: 1; height: var(--input-h); min-height: 44px; max-height: 70vh; }
+/* The footer box is the only frame the page owns: its focus ring is noise. */
+#input:focus { outline: none; }
+/* A splitter is a pane edge you can grab: a thin line inside a wide band, so the
+   pointer finds it without the page showing a bar of chrome. It is a separator
+   to the assistive tech and takes the arrow keys of one. */
+.split {
+  flex: 0 0 5px; position: relative; z-index: 2;
+  background: none; border: none; padding: 0; margin: 0 -2px;
+}
+.split::after { content: ""; position: absolute; background: var(--line); }
+.split.v { cursor: col-resize; }
+.split.v::after { top: 0; bottom: 0; left: 2px; width: 1px; }
+.split.h { cursor: row-resize; margin: -2px 0; }
+.split.h::after { left: 0; right: 0; top: 2px; height: 1px; }
+.split:hover::after, .split.drag::after { background: var(--accent); }
+.split:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+/* A drag owns the pointer: the panes stop answering it and the text stops
+   selecting, so the rail never leaves a blue smear of the transcript behind. */
+body.resizing { user-select: none; }
+body.resizing.v { cursor: col-resize; }
+body.resizing.h { cursor: row-resize; }
+body.resizing #transcript, body.resizing #dock, body.resizing footer { pointer-events: none; }
+/* Send and stop ride the footer, next to the box they act on: an icon-only
+   button is a square, and its glyph takes the hue of what it does. */
+footer button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0;
+}
+footer button svg { width: 15px; height: 15px; }
+#send svg { color: var(--accent); }
+#abort svg { color: var(--dim); }
+#abort:hover { border-color: var(--err); }
+#abort:hover svg { color: var(--err); }
+.block { --tint: var(--panel); margin: 0 0 8px; padding: 6px 10px; border-radius: var(--radius); background: var(--tint); border: 1px solid var(--line); }
 .body { white-space: pre-wrap; word-break: break-word; }
-.block.user { border-left: 3px solid var(--accent); }
-.block.assistant { border-left: 3px solid var(--ok); }
+/* A block of the transcript is colored by its role: the left rule and the wash
+   of the panel name whose voice the text is. */
+/* The prompt is the reader's own voice: it takes the shape of the other blocks
+   and the cyan of the page, so it stands apart from the answer that follows. */
+.block.user {
+  border-color: var(--line-user); border-left: 3px solid var(--cyan);
+  --tint: linear-gradient(90deg, var(--wash-user), var(--wash-user-soft));
+}
+.block.user .role { color: var(--cyan); font-weight: 600; }
+.block.assistant { border-left: 3px solid var(--ok); --tint: var(--wash-answer); }
 .block.meta { color: var(--dim); font-size: 12px; background: none; border: none; padding: 0 10px; }
 .block.meta.error { color: var(--err); }
 /* An attachment of a message: the picture itself, kept off the reading measure. */
 img.attach {
   display: block; max-width: min(360px, 100%); max-height: 260px; margin: 6px 0;
-  border: 1px solid var(--line); border-radius: 6px;
+  border: 1px solid var(--line); border-radius: var(--radius);
 }
 .strip { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
 .chip {
+  /* --chip is the border of the pill and --mark the color of its icon: a tool
+     family sets both with one class, so the type of a call is its own hue. */
+  --chip: var(--line); --mark: var(--accent);
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   min-width: 30px; max-width: 100%;
-  padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px;
+  padding: 2px 7px; border: 1px solid var(--chip); border-radius: var(--radius);
   background: var(--panel); color: var(--dim); font: inherit; font-size: 12px; cursor: pointer;
 }
+/* Type color of a call: the tool family names its own hue, so a run of calls
+   reads as a sequence of kinds. A state rule below paints over the border, so
+   the state of a call still wins over its type, and the hover rule above
+   answers a pointer over a chip of any type. */
+.chip.term { --chip: var(--chip-term); --mark: var(--ok); }
+.chip.read { --chip: var(--chip-read); --mark: var(--cyan); }
+.chip.search { --chip: var(--chip-search); --mark: var(--accent); }
+.chip.edit { --chip: var(--chip-edit); --mark: var(--violet); }
+.chip.web { --chip: var(--chip-web); --mark: var(--warn); }
+.chip.child { --chip: var(--chip-child); --mark: var(--head); }
+.chip.plan { --chip: var(--chip-plan); --mark: var(--err); }
+.chip.think { --chip: var(--chip-edit); --mark: var(--violet); }
+/* A plan call that closes tasks is a green mark, not the red of a plan. */
+.chip.done { --chip: var(--chip-term); --mark: var(--ok); }
 .chip:hover { border-color: var(--accent); }
-.chip svg { width: 12px; height: 12px; flex: 0 0 auto; color: var(--accent); }
+.chip svg { width: 12px; height: 12px; flex: 0 0 auto; color: var(--mark); }
 .chip .label {
   max-width: 160px; min-width: 0; color: var(--text);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -77,30 +195,51 @@ img.attach {
 .chip.cancelled svg, .chip.cancelled .state { color: var(--dim); }
 dialog#modal {
   margin: auto; max-width: min(900px, 90vw); max-height: 80vh; padding: 0; overflow: hidden;
-  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
 }
 dialog#modal[open] { display: flex; flex-direction: column; }
-dialog#modal::backdrop { background: rgba(0, 0, 0, .6); }
+dialog#modal::backdrop { background: var(--backdrop); }
 #modal .head { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 #modal .head span { flex: 1; color: var(--accent); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #modal .body { flex: 1; min-height: 0; overflow: auto; padding: 4px 12px 12px; }
 #modal h4 { margin: 10px 0 4px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
 /* The session picker: one row per session file, the title is its first line and
-   the facts line is what a picker shows. The active row is the open session. */
-button.session {
-  display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
-  background: none; border: 1px solid var(--line); border-radius: 6px;
-  padding: 6px 8px; margin: 0 0 6px;
+   the facts line is what a picker shows. The active row is the open session, and
+   every row carries the mark that removes it. */
+.session { display: flex; align-items: stretch; gap: 4px; margin: 0 0 6px; }
+.session .open {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left;
+  background: none; border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 6px 8px;
 }
-button.session:hover { border-color: var(--accent); }
-button.session:disabled { border-color: var(--line); color: var(--dim); cursor: default; }
-button.session.active { border-color: var(--accent); }
-button.session .title {
+.session .open:hover { border-color: var(--accent); }
+.session .open:disabled { border-color: var(--line); color: var(--dim); cursor: default; }
+.session.active .open { border-color: var(--accent); }
+.session .title {
   color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-button.session .facts { color: var(--dim); font-size: 12px; }
-.block.report { border-left: 3px solid var(--accent); }
-pre { margin: 6px 0; padding: 8px; background: #111317; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+.session .facts { color: var(--dim); font-size: 12px; }
+.session .kill { flex: 0 0 auto; width: 30px; padding: 0; }
+.session .kill svg { width: 14px; height: 14px; color: var(--dim); }
+.session .kill:hover { border-color: var(--err); }
+.session .kill:hover svg { color: var(--err); }
+.block.report { border-left: 3px solid var(--violet); --tint: var(--wash-report); }
+/* A subagent at work: the live activity of a child run, one line per event.
+   The sigil at the head of a line is its type, and the row is styled by it. */
+.sub {
+  display: flex; flex-direction: column; gap: 2px; margin: 6px 0; padding: 6px 8px;
+  max-height: 320px; overflow: auto; background: var(--sunken); border-left: 3px solid var(--violet);
+  border-radius: var(--radius); font-size: 12px;
+}
+.sub .row { display: flex; gap: 8px; white-space: pre-wrap; word-break: break-word; }
+.sub .row .kind { flex: 0 0 54px; color: var(--dim); }
+.sub .row.note { color: var(--violet); }
+.sub .row.turn { color: var(--dim); }
+.sub .row.call { color: var(--text); }
+.sub .row.call .kind { color: var(--accent); }
+.sub .row.result { color: var(--dim); }
+.sub .row.text { color: var(--ok); }
+pre { margin: 6px 0; padding: 8px; background: var(--sunken); border-radius: var(--radius); overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 /* Markdown of an answer: the markers are dropped by the renderer, so the form
    has to come from the sheet. Everything is scoped to .body, the one place
    model text is written, so a chip, a report and the modal keep their shape.
@@ -114,7 +253,7 @@ pre { margin: 6px 0; padding: 8px; background: #111317; border-radius: 6px; over
   font-weight: 650; line-height: 1.3; letter-spacing: -.01em;
 }
 .body h1 { font-size: 22px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
-.body h2 { font-size: 18px; padding-bottom: 4px; border-bottom: 1px solid #23272f; }
+.body h2 { font-size: 18px; padding-bottom: 4px; border-bottom: 1px solid var(--line-soft); }
 .body h3 { font-size: 16px; color: var(--accent); }
 .body h4 { font-size: 14.5px; color: var(--violet); }
 .body h5, .body h6 {
@@ -125,8 +264,8 @@ pre { margin: 6px 0; padding: 8px; background: #111317; border-radius: 6px; over
 .body li::marker { color: var(--accent); }
 .body blockquote {
   margin: 0 0 10px; padding: 6px 12px; color: var(--quote); font-style: italic;
-  background: rgba(187, 154, 247, .07); border-left: 3px solid var(--violet);
-  border-radius: 0 6px 6px 0;
+  background: var(--wash-quote); border-left: 3px solid var(--violet);
+  border-radius: 0 var(--radius) var(--radius) 0;
 }
 .body hr {
   border: none; height: 1px; margin: 14px 0;
@@ -138,60 +277,129 @@ pre { margin: 6px 0; padding: 8px; background: #111317; border-radius: 6px; over
 .body a:hover { border-bottom-color: var(--cyan); }
 .body code {
   padding: 1px 5px; color: var(--code-text); font-size: 13px;
-  background: #1e222b; border: 1px solid #303846; border-radius: 4px;
+  background: var(--code-bg); border: 1px solid var(--code-line); border-radius: var(--radius);
 }
 .body pre {
   margin: 8px 0; padding: 8px 10px; color: var(--code-text);
-  background: #111317; border: 1px solid #23272f; border-radius: 6px;
+  background: var(--sunken); border: 1px solid var(--line-soft); border-radius: var(--radius);
 }
 .body table {
   display: block; max-width: 100%; overflow-x: auto; margin: 0 0 10px;
-  border: 1px solid var(--line); border-collapse: collapse; border-radius: 8px;
+  border: 1px solid var(--line); border-collapse: collapse; border-radius: var(--radius);
 }
 .body th, .body td { padding: 4px 10px; text-align: left; border-right: 1px solid var(--line); }
 .body th:last-child, .body td:last-child { border-right: none; }
 .body thead th {
-  padding-top: 5px; padding-bottom: 5px; color: var(--accent); background: #20242c;
+  padding-top: 5px; padding-bottom: 5px; color: var(--accent); background: var(--head-bg);
   font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
 }
-.body tbody tr:nth-child(even) { background: #181b21; }
+.body tbody tr:nth-child(even) { background: var(--row); }
 .body .code {
-  margin: 8px 0; background: #111317; border: 1px solid #23272f;
-  border-radius: 8px; overflow: hidden;
+  margin: 8px 0; background: var(--sunken); border: 1px solid var(--line-soft);
+  border-radius: var(--radius); overflow: hidden;
 }
 .body .code .lang {
-  display: block; padding: 4px 10px; color: var(--accent); background: #1b1e24;
-  border-bottom: 1px solid #23272f; font: 11px/1.4 var(--sans);
+  display: block; padding: 4px 10px; color: var(--accent); background: var(--panel);
+  border-bottom: 1px solid var(--line-soft); font: 11px/1.4 var(--sans);
   text-transform: uppercase; letter-spacing: .07em;
 }
 .body .code pre { margin: 0; border: none; border-radius: 0; }
 .role { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
 summary { cursor: pointer; color: var(--dim); font-size: 12px; }
-#dock h3 { font-size: 12px; color: var(--dim); text-transform: uppercase; margin: 0 0 6px; }
-#dock ul { margin: 0; padding-left: 18px; }
-#dock li.done { color: var(--dim); text-decoration: line-through; }
-#dock li.active { color: var(--accent); }
-#todo { white-space: pre-wrap; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); display: inline-block; }
+#dock h3 {
+  display: flex; align-items: baseline; gap: 6px; margin: 0 0 8px;
+  color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
+}
+#todo { color: var(--text); }
+#todo.empty { color: var(--dim); }
+/* The progress bar is the plan in one line: closed tasks over the whole. */
+#todo .progress { height: 3px; margin: 0 0 10px; background: var(--line-soft); border-radius: 999px; overflow: hidden; }
+#todo .progress > i {
+  display: block; height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--violet));
+  transition: width .2s ease;
+}
+#todo ul { margin: 0; padding: 0; list-style: none; }
+#todo .phase {
+  margin: 10px 0 3px; color: var(--dim); font-size: 11px;
+  text-transform: uppercase; letter-spacing: .06em;
+}
+#todo .phase:first-child { margin-top: 0; }
+/* A task is a row of its own: the mark of its status is drawn, not a bullet. */
+#todo li {
+  display: flex; gap: 8px; align-items: flex-start;
+  padding: 3px 6px; border-left: 2px solid transparent; border-radius: var(--radius);
+}
+#todo li svg { width: 12px; height: 12px; flex: 0 0 auto; margin-top: 5px; color: var(--dim); }
+#todo li .text { min-width: 0; white-space: pre-wrap; word-break: break-word; }
+#todo li.done { color: var(--dim); }
+#todo li.done .text { text-decoration: line-through; text-decoration-color: var(--strike); }
+#todo li.done svg { color: var(--ok); }
+#todo li.dropped { color: var(--dim); }
+#todo li.dropped .text { text-decoration: line-through; }
+#todo li.active { color: var(--head); background: var(--wash-active); border-left-color: var(--accent); }
+#todo li.active svg { color: var(--accent); animation: chipBreath 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { #todo li.active svg { animation: none; } }
+/* An icon-only button of the header is a square, so the header stays one line of
+   controls of the same height. The theme mark rides it. */
+header button.icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 26px; padding: 0;
+}
+header button.icon svg { width: 15px; height: 15px; color: var(--dim); }
+header button.icon:hover svg { color: var(--accent); }
+/* The head of the modal carries the tools of its view: the action of the list,
+   then the mark that closes the sheet. */
+#modal .head button {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 26px; height: 26px; padding: 0;
+}
+/* The square above is a display rule, and it is stronger than the hidden
+   attribute the page sets: a tool the view does not own stays out by name. */
+#modal .head button[hidden] { display: none; }
+#modal .head button svg { width: 14px; height: 14px; color: var(--dim); }
+#modal .head button:hover { border-color: var(--accent); }
+#modal .head button:hover svg { color: var(--text); }
+#modal .head button.danger:hover { border-color: var(--err); }
+#modal .head button.danger:hover svg { color: var(--err); }
+/* The attachment mark is a square like its neighbours of the footer, and its
+   badge counts the pictures the draft carries. */
+#attach { position: relative; }
+#attach svg { color: var(--dim); }
+#attach.has { border-color: var(--accent); }
+#attach.has svg { color: var(--accent); }
+#attach .count {
+  position: absolute; top: -6px; right: -6px; min-width: 15px; padding: 0 3px;
+  border-radius: 999px; background: var(--accent); color: var(--bg);
+  font: 600 10px/15px var(--sans); text-align: center;
+}
 .dot.on { background: var(--ok); }
 </style>
+<script>
+/* The theme is read before the sheet paints: a page that paints dark and then
+   flips to light shows a flash the user did not ask for. */
+(function () {
+  try {
+    var stored = localStorage.getItem("ksh.theme") || "auto";
+    document.documentElement.dataset.theme = stored === "auto"
+      ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+      : stored;
+  } catch (e) {
+    document.documentElement.dataset.theme = "dark";
+  }
+})();
+</script>
 </head>
 <body>
 <header>
   <span class="dot" id="runstate"></span>
   <select id="models" title="model"></select>
-  <select id="mode" title="prompt mode">
-    <option value="">prompt</option>
-    <option value="steer">steer</option>
-    <option value="follow_up">follow up</option>
-  </select>
-  <button id="send">Send</button>
-  <button id="abort">Abort</button>
   <button id="new">New session</button>
   <button id="sessions">Sessions</button>
   <button id="inspector">Inspector</button>
   <button id="rtk">RTK</button>
   <button id="lang">Detect lang</button>
+  <button id="theme" class="icon" title="theme" aria-label="theme"></button>
   <span class="grow"></span>
   <span class="state" id="speed" title="token rates"></span>
   <span class="state" id="ctx" title="context window"></span>
@@ -199,19 +407,30 @@ summary { cursor: pointer; color: var(--dim); font-size: 12px; }
 </header>
 <main>
   <div id="transcript"></div>
+  <div id="splitDock" class="split v" role="separator" aria-orientation="vertical"
+       aria-label="todo rail" tabindex="0"
+       title="Drag to size the todo rail, double-click to reset"></div>
   <aside id="dock">
     <h3 id="todoTitle">Todo</h3>
     <div id="todo">no plan</div>
   </aside>
 </main>
+<div id="splitFoot" class="split h" role="separator" aria-orientation="horizontal"
+     aria-label="input height" tabindex="0"
+     title="Drag to size the input, double-click to reset"></div>
 <footer>
+  <button id="attach" title="attach an image" aria-label="attach an image"></button>
   <textarea id="input" placeholder="message, or /help for commands (Enter sends, Shift+Enter newline)"></textarea>
-  <input type="file" id="image" accept="image/*" multiple>
+  <button id="abort" title="stop the running turn" aria-label="stop"></button>
+  <button id="send" title="send" aria-label="send"></button>
+  <input type="file" id="image" accept="image/*" multiple hidden>
 </footer>
 <dialog id="modal">
   <div class="head">
     <span id="modalTitle"></span>
-    <button id="modalClose">Close</button>
+    <button id="sessionsDeleteAll" class="danger" title="delete every session of this project"
+            aria-label="delete all sessions" hidden></button>
+    <button id="modalClose" title="close" aria-label="close"></button>
   </div>
   <div class="body" id="modalBody"></div>
 </dialog>
@@ -234,6 +453,18 @@ const ICONS = {
   globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18",
   list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
   brain: "M9 3a3 3 0 0 0-3 3 3 3 0 0 0-1 5 3 3 0 0 0 2 5 3 3 0 0 0 3 2zM15 3a3 3 0 0 1 3 3 3 3 0 0 1 1 5 3 3 0 0 1-2 5 3 3 0 0 1-3 2z",
+  check: "M4 12l5 5L20 6",
+  drop: "M6 6l12 12M18 6L6 18",
+  run: "M8 5l11 7-11 7z",
+  send: "M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z",
+  stop: "M7 7h10v10H7z",
+  circle: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
+  close: "M6 6l12 12M18 6L6 18",
+  clip: "M20.5 11.5l-8 8a4.6 4.6 0 0 1-6.5-6.5l8-8a3.2 3.2 0 0 1 4.5 4.5l-8 8a1.8 1.8 0 0 1-2.5-2.5l7-7",
+  trash: "M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6",
+  sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4",
+  moon: "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z",
+  auto: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18M12 3a9 9 0 0 1 0 18",
 };
 
 // TOOL_ICON is the mark of a tool call. A call the page does not know takes the
@@ -266,6 +497,42 @@ const FILE_TOOL = {
   lsp_diagnostics: true,
 };
 
+// TOOL_COLOR is the color group of a call: the tool family names the hue of its
+// chip, so a run of calls reads as a sequence of kinds. A tool the page does not
+// know keeps the plain border of an unknown call.
+const TOOL_COLOR = {
+  bash: "term",
+  read: "read",
+  grep: "search",
+  find: "search",
+  lsp_diagnostics: "search",
+  research: "child",
+  write: "edit",
+  replace: "edit",
+  replace_match: "edit",
+  insert: "edit",
+  undo_last_change: "edit",
+  web_search: "web",
+  web_fetch: "web",
+  todo: "plan",
+};
+
+// chipColor is the color group of one call. The todo tool names its own hue by
+// the op its arguments carry: a call that closes tasks is a green mark, not the
+// red of a plan being written.
+function chipColor(name, argsText) {
+  if (name === "todo" && todoOp(argsText) === "done") return "done";
+  return TOOL_COLOR[name] || "";
+}
+
+// todoOp is the op of a todo call, read as far as the arguments have arrived.
+function todoOp(argsText) {
+  const args = argsOf(argsText);
+  const op = args && args.op;
+
+  return typeof op === "string" ? op : "";
+}
+
 let seq = 0;
 let slash = [];
 // running is the agent's state, kept for the controls that must not act during
@@ -290,8 +557,8 @@ let frame = 0;
 // reasoning chip closes as soon as anything else lands after it.
 let stripEl = null;
 let thinkChip = null;
-function command(type, params) {
-  const body = { id: "w" + (++seq), type };
+function command(type, params, id) {
+  const body = { id: id || "w" + (++seq), type };
   if (params !== undefined) body.params = params;
   return fetch("/command", {
     method: "POST",
@@ -343,6 +610,16 @@ function block(role, label) {
   transcript().appendChild(node);
   scrollDown();
   return { node, body };
+}
+
+// userBlock echoes the prompt the reader just sent: the block a replayed
+// conversation draws for the same message, so the prompt on the screen is the
+// voice itself and not a note about it.
+function userBlock(text) {
+  const entry = block("user", "user");
+  render(entry.body, text);
+
+  return entry.body;
 }
 
 // render writes text into a block body, turning fenced code into pre blocks.
@@ -729,7 +1006,7 @@ function openAssistant() {
 // so thinking runs in sequence with the calls instead of one glued block.
 function thinkingChip() {
   if (thinkChip) return thinkChip;
-  thinkChip = chip("brain", "thinking", payload("thinking", ""));
+  thinkChip = chip("brain", "thinking", payload("thinking", ""), "", "think");
   return thinkChip;
 }
 
@@ -899,11 +1176,13 @@ function breakStrip() {
 // chip is one compact pill: an icon, a size, and the click that opens the payload
 // behind it. The face carries a mark and a size only; a label goes on it for the
 // tools whose name the user reads off the row, and the full description rides the
-// title attribute.
-function chip(kind, title, key, label) {
+// title attribute. The type is the color class of the tool family.
+function chip(kind, title, key, label, type) {
   const node = document.createElement("button");
   node.type = "button";
-  node.className = "chip";
+  let base = "chip" + (type ? " " + type : "");
+  let markCls = "";
+  node.className = base;
   node.title = title;
   node.appendChild(icon(kind));
   const state = document.createElement("span");
@@ -927,10 +1206,26 @@ function chip(kind, title, key, label) {
     node.insertBefore(labelEl, state);
   }
 
+  function paint() {
+    node.className = base + (markCls ? " " + markCls : "");
+  }
+
   return {
     node: node,
     state: state,
     key: key,
+    // mark is the state class of the chip. The color of the tool family rides
+    // under it, so a call that starts, ends or stops keeps its own hue.
+    mark(cls) {
+      markCls = cls;
+      paint();
+    },
+    // type is the color group of the call. The arguments can name it after the
+    // chip opened, so a plan call that closes tasks turns green with them.
+    type(cls) {
+      base = "chip" + (cls ? " " + cls : "");
+      paint();
+    },
     grow(chunk) {
       const data = full.get(key);
       if (!data) return;
@@ -947,7 +1242,7 @@ function chip(kind, title, key, label) {
       const data = full.get(key);
       if (data) data.result = content;
       state.textContent = sizeText(String(content || "").length);
-      node.className = "chip" + (isErr ? " error" : "");
+      this.mark(isErr ? "error" : "");
     },
     // setLabel puts the file name on the face and opens the slot for a chip that
     // started without one: the name of a write arrives with its arguments.
@@ -958,14 +1253,15 @@ function chip(kind, title, key, label) {
     },
     // form is the chip of a call the model is writing: the face follows the
     // arguments as far as they have arrived, and the size counts the arguments.
-    form(name, argsText, bytes, lines) {
+    form(name, argsText, bytes) {
       const data = full.get(key);
       if (data) data.args = argsText;
       const face = faceOf(name, argsText);
       node.title = face.title;
       this.setLabel(face.label);
-      state.textContent = sizeText(Number(bytes) || 0) + (lines > 1 ? " " + lines + " l" : "");
-      node.className = "chip forming";
+      this.type(chipColor(name, argsText));
+      state.textContent = sizeText(Number(bytes) || 0);
+      this.mark("forming");
     },
     // settle is the call starting: the arguments are the settled ones, the
     // breathing stops, and the size of the running call takes the face.
@@ -975,12 +1271,15 @@ function chip(kind, title, key, label) {
       const face = faceOf(name, argsText);
       node.title = face.title;
       this.setLabel(face.label);
-      state.textContent = "";
-      node.className = "chip running";
+      this.type(chipColor(name, argsText));
+      // The size of the arguments stays on the face: a call that starts must not
+      // lose the volume the reader watched grow, and the result takes it over.
+      state.textContent = sizeText(String(argsText || "").length);
+      this.mark("running");
     },
     // cancel is a call the model wrote and never ran.
     cancel() {
-      node.className = "chip cancelled";
+      this.mark("cancelled");
       state.textContent = "not run";
     },
   };
@@ -988,11 +1287,15 @@ function chip(kind, title, key, label) {
 
 // toolChip is the mark of a call: the tool icon, the file name for a file tool,
 // and the running state on the border. The command of a bash call is not written
-// on the face: it opens on click.
-function toolChip(id, name, argsText) {
+// on the face: it opens on click. A replayed call carries its arguments as a
+// decoded object and a live one as text, so the object is turned into text here:
+// the face reads the arguments as a string, and String() of an object is a shape.
+function toolChip(id, name, args) {
+  const argsText = typeof args === "string" ? args : (args ? JSON.stringify(args) : "");
   const face = faceOf(name, argsText);
-  const made = chip(TOOL_ICON[name || "tool"] || "hammer", face.title, payload(face.title, argsText), face.label);
-  made.node.className = "chip running";
+  const made = chip(TOOL_ICON[name || "tool"] || "hammer", face.title, payload(face.title, argsText),
+    face.label, chipColor(name, argsText));
+  made.mark("running");
   return made;
 }
 
@@ -1034,12 +1337,12 @@ function growTool(data) {
   if (fresh) {
     closeStream();
     made = toolChip(data.id, data.name, data.args || "");
-    made.form(data.name, data.args || "", data.bytes, data.lines);
+    made.form(data.name, data.args || "", data.bytes);
   }
   forming.set(key, made);
   if (fresh) return;
 
-  growPending.set(made, { name: data.name, args: data.args || "", bytes: data.bytes, lines: data.lines });
+  growPending.set(made, { name: data.name, args: data.args || "", bytes: data.bytes });
   if (!growFrame) growFrame = requestAnimationFrame(flushGrow);
 }
 
@@ -1049,7 +1352,7 @@ function flushGrow() {
   // payload must not poison every frame after it.
   const batch = new Map(growPending);
   growPending.clear();
-  batch.forEach((state, made) => made.form(state.name, state.args, state.bytes, state.lines));
+  batch.forEach((state, made) => made.form(state.name, state.args, state.bytes));
 }
 
 // takeForming hands the chip of a forming call to the run that settled it, and
@@ -1090,45 +1393,117 @@ function formingKey(id, name) {
 
 // openDetail is the click target of a chip: the chip carries a mark the user
 // scans, the modal carries the args, the live output and the result in full.
+let modalKey = null;
+
 function openDetail(key) {
-  const data = full.get(key);
+  modalKey = key;
+  // The tools of the session picker belong to that view alone.
+  $("sessionsDeleteAll").hidden = true;
+  buildModal();
+  $("modal").showModal();
+}
+
+// buildModal fills the modal from the data a chip carries: the args, the live
+// output, the result. The output of a child run is a stream of events, not a
+// text, so it reads as rows; every other tool keeps the plain form.
+function buildModal() {
+  const data = full.get(modalKey);
   if (!data) return;
   const body = $("modalBody");
   body.textContent = "";
-  const section = (title, text) => {
-    if (!text) return;
+  const textNode = (text) => {
+    if (!text) return null;
+    const pre = document.createElement("pre");
+    pre.textContent = text;
+
+    return pre;
+  };
+  const section = (title, node) => {
+    if (!node) return;
     const h = document.createElement("h4");
     h.textContent = title;
     body.appendChild(h);
-    const pre = document.createElement("pre");
-    pre.textContent = text;
-    body.appendChild(pre);
+    body.appendChild(node);
   };
-  section("args", prettyJSON(data.args));
-  section("output", data.live);
-  section("result", data.result);
-  if (!body.childNodes.length) section("result", "(empty)");
+  section("args", textNode(prettyJSON(data.args)));
+  section("output", isSubagent(data.live) ? subagentPanel(data.live) : textNode(data.live));
+  section("result", textNode(data.result));
+  if (!body.childNodes.length) section("result", textNode("(empty)"));
   $("modalTitle").textContent = data.title;
-  $("modal").showModal();
+}
+
+// refreshModal keeps an open modal of a running call current: a subagent at
+// work is worth watching while it works, not only after it settles.
+function refreshModal() {
+  if (modalKey && $("modal").open) buildModal();
 }
 
 const cards = new Map();
 
+// cmdLive is the live sink of a streaming command: /bash and /research stream
+// keyed by the command id, which no chip carries, so the panel is keyed here.
+const cmdLive = new Map();
+
+// TODO_MARK and TODO_CLASS are the face of a task status: the plan is a
+// checklist, so a row carries its drawn mark, and the class the sheet paints.
+const TODO_MARK = {
+  completed: "check",
+  abandoned: "drop",
+  in_progress: "run",
+  pending: "circle",
+};
+
+const TODO_CLASS = {
+  completed: "done",
+  abandoned: "dropped",
+  in_progress: "active",
+};
+
 function setTodo(plan) {
   const items = (plan && plan.items) || [];
   const closed = items.filter((item) => item.status === "completed" || item.status === "abandoned").length;
+  const todo = $("todo");
   $("todoTitle").textContent = items.length ? "Todo " + closed + "/" + items.length : "Todo";
-  if (!items.length) { $("todo").textContent = "no plan"; return; }
-  const list = document.createElement("ul");
+  todo.textContent = "";
+  todo.className = "";
+  if (!items.length) {
+    todo.className = "empty";
+    todo.textContent = "no plan";
+    return;
+  }
+  todo.appendChild(todoBar(closed, items.length));
+  const list = mk("ul");
+  let phase = "";
   items.forEach((item) => {
-    const li = document.createElement("li");
-    li.textContent = item.phase ? item.phase + ": " + item.text : item.text;
-    if (item.status === "completed" || item.status === "abandoned") li.className = "done";
-    if (item.status === "in_progress") li.className = "active";
-    list.appendChild(li);
+    // A phase is a heading of its own, so a task row carries only its text.
+    if (item.phase && item.phase !== phase) {
+      phase = item.phase;
+      const head = mk("li", "phase");
+      head.textContent = phase;
+      list.appendChild(head);
+    }
+    list.appendChild(todoItem(item));
   });
-  $("todo").textContent = "";
-  $("todo").appendChild(list);
+  todo.appendChild(list);
+}
+
+// todoBar is the progress of the plan: closed tasks over the whole.
+function todoBar(closed, total) {
+  const bar = mk("div", "progress");
+  const fill = document.createElement("i");
+  fill.style.width = Math.round((closed / total) * 100) + "%";
+  bar.appendChild(fill);
+  return bar;
+}
+
+// todoItem is one row of the plan: the mark of its status drawn, the text plain.
+function todoItem(item) {
+  const li = mk("li", TODO_CLASS[item.status] || "");
+  li.appendChild(icon(TODO_MARK[item.status] || "circle"));
+  const text = mk("span", "text");
+  text.textContent = item.text;
+  li.appendChild(text);
+  return li;
 }
 
 // carriesTodoPlan reports whether a todo result states the list: every settled
@@ -1242,6 +1617,47 @@ function replay(messages, offset) {
     });
   });
   hydrateTodo(messages);
+}
+
+// A subagent stream is the live activity of a child run: one line per event,
+// the sigil at the head of the line naming its type. The head line carries the
+// word below, which is how a client tells a child's work from a tool's output.
+const SUB_HEAD = "# subagent ";
+const SUB_KIND = { "#": "note", t: "turn", ">": "call", "<": "result", "|": "text" };
+
+function isSubagent(text) {
+  return String(text || "").startsWith(SUB_HEAD);
+}
+
+// subagentRows turns the stream into styled rows. Everything is a text node:
+// a child's output is data and never becomes markup here.
+function subagentRows(text) {
+  const rows = document.createDocumentFragment();
+  for (const line of String(text || "").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const kind = SUB_KIND[trimmed[0]] || "";
+    const row = mk("div", "row" + (kind ? " " + kind : ""));
+    const mark = mk("span", "kind");
+    mark.textContent = kind;
+    const body = document.createElement("span");
+    body.textContent = kind ? trimmed.slice(1).trim() : trimmed;
+    row.appendChild(mark);
+    row.appendChild(body);
+    rows.appendChild(row);
+  }
+
+  return rows;
+}
+
+// subagentPanel is the box a stream lives in. It opens scrolled to the newest
+// line, so a running child keeps its last moves on screen.
+function subagentPanel(text) {
+  const box = mk("div", "sub");
+  box.appendChild(subagentRows(text));
+  box.scrollTop = box.scrollHeight;
+
+  return box;
 }
 
 // report shows a server report as a collapsed block: it is there when asked
@@ -1360,10 +1776,10 @@ function submit() {
     return;
   }
 
-  const params = { message: draft, mode: $("mode").value || undefined };
+  const params = { message: draft };
   attachImages().then((images) => {
     if (images.length) params.images = images;
-    imageTags(meta("> " + draft), images);
+    imageTags(userBlock(draft), images);
     command("prompt", params).then((r) => {
       if (!r.success) meta(r.error.code + ": " + r.error.message, "error");
       refreshState();
@@ -1374,6 +1790,7 @@ function submit() {
 function attachImages() {
   const files = Array.from($("image").files || []);
   $("image").value = "";
+  showAttachCount();
   return Promise.all(files.map((file) => new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -1405,16 +1822,37 @@ function runSlash(line) {
     report("/" + name, JSON.stringify(r.data, null, 2));
   };
 
+  // A streaming command shows its work while it runs: the child activity of
+  // /research arrives as rows of a subagent stream, the output of /bash as text.
+  const stream = (type, params) => {
+    const id = "w" + (++seq);
+    const panel = mk("div", "sub");
+    breakStrip();
+    transcript().appendChild(panel);
+    cmdLive.set(id, (chunk) => {
+      if (type === "research") panel.appendChild(subagentRows(chunk));
+      else append(panel, chunk);
+      panel.scrollTop = panel.scrollHeight;
+      scrollDown();
+    });
+    command(type, params, id).then((r) => {
+      cmdLive.delete(id);
+      done(r);
+    });
+  };
+
   switch (name) {
     case "inspector": command("analyze_request").then(done); break;
     case "model": command("set_model", { model: args }).then(done); loadModels(); break;
     case "models": command("list_models").then(done); break;
-    case "bash": command("bash", { command: args }).then(done); break;
+    case "bash": stream("bash", { command: args }); break;
     case "rtk": command("rtk", { action: args }).then(done); break;
-    case "research": command("research", { goal: args }).then(done); break;
+    case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
     case "new": newSession(); break;
     case "resume": resumeSlash(args); break;
+    case "delete": deleteSlash(args); break;
+    case "delete-all": deleteAllSessions(); break;
     case "abort": command("abort").then(refreshState); break;
     case "help": report("/help", slash.map((s) => "/" + s.name + (s.args ? " " + s.args : "") + " - " + s.help).join("\n")); break;
     case "quit": meta("close this tab to quit"); break;
@@ -1471,6 +1909,7 @@ function noteRow(text) {
 // showSessions is the picker: the list command describes every session file of
 // this project, and one click on a row switches the conversation to it. A running
 // turn is refused by the server, so the rows say so instead of dying on a click.
+// The head of the view carries the mark that empties the family.
 function showSessions() {
   return command("list_sessions").then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
@@ -1483,21 +1922,26 @@ function showSessions() {
     sessions.forEach((s) => body.appendChild(sessionRow(s)));
     $("modalTitle").textContent = "sessions (" + sessions.length + ")"
       + (running ? " - a turn is running" : "");
+    $("sessionsDeleteAll").hidden = sessions.length < 2;
     $("modal").showModal();
   });
 }
 
 // sessionRow is one pickable session: its title is the first line of the
-// conversation, its facts line is the date, the size and the model.
+// conversation, its facts line is the date, the size and the model. The row is a
+// container and not a button: the mark that removes a session sits beside the one
+// that opens it, and a button cannot hold a button.
 function sessionRow(s) {
-  const row = mk("button", "session" + (s.active ? " active" : ""));
-  row.type = "button";
+  const row = mk("div", "session" + (s.active ? " active" : ""));
   row.title = s.path;
-  row.disabled = running;
+
+  const open = mk("button", "open");
+  open.type = "button";
+  open.disabled = running;
 
   const title = mk("span", "title");
   title.textContent = s.first_text || s.name;
-  row.appendChild(title);
+  open.appendChild(title);
 
   const facts = mk("span", "facts");
   facts.textContent = [
@@ -1506,14 +1950,45 @@ function sessionRow(s) {
     s.model || "",
     s.active ? "active" : "",
   ].filter(Boolean).join("  |  ");
-  row.appendChild(facts);
+  open.appendChild(facts);
 
-  row.onclick = () => {
+  open.onclick = () => {
     $("modal").close();
     resumeSession(s.path);
   };
+  row.appendChild(open);
+
+  const kill = mk("button", "kill");
+  kill.type = "button";
+  kill.title = "delete this session";
+  kill.setAttribute("aria-label", "delete this session");
+  kill.appendChild(icon("trash"));
+  kill.onclick = () => deleteSessionFile(s);
+  row.appendChild(kill);
 
   return row;
+}
+
+// deleteSessionFile takes one row of the picker. The removal is asked for in
+// plain words first: a session file is a history nobody can rebuild.
+function deleteSessionFile(s) {
+  const name = s.first_text || s.name;
+  if (!window.confirm("Delete this session?\n" + name)) return;
+  command("delete_session", { path: s.path }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    showSessions();
+  });
+}
+
+// deleteAllSessions empties the family. The open session stays: the server
+// refuses to cut the conversation a client is standing in.
+function deleteAllSessions() {
+  if (!window.confirm("Delete every session of this project except the open one?")) return;
+  command("delete_all_sessions").then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    meta("sessions deleted: " + (r.data.removed || 0));
+    showSessions();
+  });
 }
 
 function resumeSession(path) {
@@ -1542,13 +2017,196 @@ function resumeSlash(args) {
   resumeSession(sessions[pos - 1].path);
 }
 
+// deleteSlash is /delete: no argument opens the picker, a number removes the row
+// of the list the picker last showed, the way the terminal resolves it.
+function deleteSlash(args) {
+  if (!args) { showSessions(); return; }
+  const pos = parseInt(args, 10);
+  if (!Number.isInteger(pos) || pos < 1 || pos > sessions.length) {
+    meta("usage: /delete opens the picker, /delete <number> removes one");
+    return;
+  }
+  deleteSessionFile(sessions[pos - 1]);
+}
+
+// SPLIT is the pair of draggable rails. Each names the property it writes, the
+// key that keeps its size, and the bounds of the drag: the todo rail leaves the
+// transcript a column to read, the input box leaves the transcript on screen.
+const SPLIT = {
+  dock: {
+    prop: "--dock", key: "ksh.dock", def: 300, min: 240, axis: "x",
+    max: () => Math.max(240, window.innerWidth - 380),
+  },
+  foot: {
+    prop: "--input-h", key: "ksh.input", def: 65, min: 44, axis: "y",
+    max: () => Math.max(44, Math.round(window.innerHeight * 0.7)),
+  },
+};
+
+// sizes is the live size of every rail, kept in step with the property it writes.
+const sizes = {};
+
+// keep and read carry a rail size across reloads: a browser that refuses
+// localStorage gets the default rails and no error on the screen.
+function keep(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (e) { /* nothing to keep the size in */ }
+}
+
+function read(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch (e) {
+    return null;
+  }
+}
+
+function clampSize(name, px) {
+  const cfg = SPLIT[name];
+  return Math.round(Math.min(cfg.max(), Math.max(cfg.min, px)));
+}
+
+function setSize(name, px) {
+  const cfg = SPLIT[name];
+  const size = clampSize(name, px);
+  sizes[name] = size;
+  document.documentElement.style.setProperty(cfg.prop, size + "px");
+  keep(cfg.key, String(size));
+  return size;
+}
+
+function storedSize(name) {
+  const raw = Number(read(SPLIT[name].key));
+  return setSize(name, Number.isFinite(raw) && raw > 0 ? raw : SPLIT[name].def);
+}
+
+// splitter wires one rail: the pointer drags it, the arrows nudge it, a
+// double-click gives the default back. Both rails grow away from the pane they
+// push, so the delta of a drag is inverted.
+function splitter(id, name) {
+  const el = $(id);
+  const cfg = SPLIT[name];
+  const dir = cfg.axis === "x" ? { ArrowLeft: 1, ArrowRight: -1 } : { ArrowUp: 1, ArrowDown: -1 };
+  let grab = 0;
+  let base = 0;
+
+  const at = (e) => (cfg.axis === "x" ? e.clientX : e.clientY);
+  const held = () => el.classList.contains("drag");
+
+  el.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    el.classList.add("drag");
+    document.body.classList.add("resizing", cfg.axis === "x" ? "v" : "h");
+    grab = at(e);
+    base = sizes[name];
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!held()) return;
+    el.setAttribute("aria-valuenow", setSize(name, base + (grab - at(e))));
+  });
+  const release = (e) => {
+    if (!held()) return;
+    el.classList.remove("drag");
+    document.body.classList.remove("resizing", "v", "h");
+    el.releasePointerCapture(e.pointerId);
+  };
+  el.addEventListener("pointerup", release);
+  el.addEventListener("pointercancel", release);
+  el.addEventListener("dblclick", () => setSize(name, cfg.def));
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Home") {
+      e.preventDefault();
+      setSize(name, cfg.def);
+    } else if (e.key in dir) {
+      e.preventDefault();
+      setSize(name, sizes[name] + dir[e.key] * (e.shiftKey ? 64 : 12));
+      el.setAttribute("aria-valuenow", sizes[name]);
+    }
+  });
+
+  el.setAttribute("aria-valuemin", cfg.min);
+  el.setAttribute("aria-valuemax", cfg.max());
+  el.setAttribute("aria-valuenow", storedSize(name));
+}
+
+// A window can shrink under a stored rail, so a resize pulls both back inside.
+window.addEventListener("resize", () => {
+  Object.keys(SPLIT).forEach((name) => setSize(name, sizes[name]));
+});
+
+// THEME is the sheet the page paints: auto follows the system, dark and light are
+// the two sheets the page owns. The setting is kept, the resolved sheet is a data
+// attribute the stylesheet reads, so a theme stays a list of variables.
+const THEME_ORDER = ["auto", "dark", "light"];
+const THEME_MARK = { auto: "auto", dark: "moon", light: "sun" };
+let theme = read("ksh.theme") || "auto";
+if (THEME_ORDER.indexOf(theme) < 0) theme = "auto";
+
+function systemTheme() {
+  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = theme === "auto" ? systemTheme() : theme;
+  const mark = $("theme");
+  mark.textContent = "";
+  mark.appendChild(icon(THEME_MARK[theme]));
+  mark.title = "theme: " + theme + " (click to change)";
+  keep("ksh.theme", theme);
+}
+
+function cycleTheme() {
+  theme = THEME_ORDER[(THEME_ORDER.indexOf(theme) + 1) % THEME_ORDER.length];
+  applyTheme();
+}
+
+// A system that flips its own scheme moves a page left on auto.
+window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+  if (theme === "auto") applyTheme();
+});
+
+// showAttachCount puts the number of picked pictures on the attachment mark: the
+// file list of the hidden input is not a thing the sheet can show.
+function showAttachCount() {
+  const files = Array.from($("image").files || []);
+  const mark = $("attach");
+  mark.classList.toggle("has", files.length > 0);
+  mark.title = files.length ? files.map((file) => file.name).join(", ") : "attach an image";
+
+  const badge = mark.querySelector(".count");
+  if (!files.length) {
+    if (badge) badge.remove();
+    return;
+  }
+  if (badge) {
+    badge.textContent = String(files.length);
+    return;
+  }
+  mark.appendChild(mk("span", "count"));
+  mark.querySelector(".count").textContent = String(files.length);
+}
+
+// The footer carries the two marks of the draft: the send glyph and the stop
+// glyph, drawn like every other icon of the page.
+$("send").appendChild(icon("send"));
+$("abort").appendChild(icon("stop"));
+$("attach").appendChild(icon("clip"));
+$("modalClose").appendChild(icon("close"));
+$("sessionsDeleteAll").appendChild(icon("trash"));
 $("send").onclick = submit;
 $("input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
 });
 $("abort").onclick = () => command("abort").then(refreshState);
+// The attachment mark opens the picker the hidden input owns, and its badge
+// counts what the draft carries: the file list itself stays off the sheet.
+$("attach").onclick = () => $("image").click();
+$("image").onchange = showAttachCount;
 $("new").onclick = newSession;
 $("sessions").onclick = showSessions;
+$("sessionsDeleteAll").onclick = deleteAllSessions;
 $("inspector").onclick = () => command("analyze_request").then((r) => {
   if (r.success) report("verdict " + r.data.verdict, JSON.stringify(r.data.report, null, 2));
   else meta(r.error.message, "error");
@@ -1556,7 +2214,11 @@ $("inspector").onclick = () => command("analyze_request").then((r) => {
 $("rtk").onclick = () => command("rtk", { action: "stats" }).then((r) => report("rtk", JSON.stringify(r.data, null, 2)));
 $("lang").onclick = () => command("detect_lang").then((r) => report("language", JSON.stringify(r.data, null, 2)));
 $("models").onchange = (e) => command("set_model", { model: e.target.value }).then(refreshState);
+$("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
+applyTheme();
+splitter("splitDock", "dock");
+splitter("splitFoot", "foot");
 
 // The stream carries everything the agent does. The server keeps no per-connection
 // history to replay, so a reconnect keeps the transcript it has and a gap is
@@ -1606,7 +2268,13 @@ function apply(event) {
     }
     case "tool_update": {
       const card = cards.get(data.id);
-      if (card) card.live(data.text);
+      if (card) {
+        card.live(data.text);
+        if (modalKey === card.key) refreshModal();
+        break;
+      }
+      const sink = cmdLive.get(data.id);
+      if (sink) sink(data.text);
       break;
     }
     case "tool_end": {

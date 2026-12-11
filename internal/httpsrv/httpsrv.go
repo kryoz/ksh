@@ -180,6 +180,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The page is embedded in the binary, so a rebuilt server ships a new one:
+	// no-cache keeps a reload from reading the stale copy out of the browser.
+	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(indexPage)
 }
