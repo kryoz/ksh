@@ -1953,6 +1953,7 @@ function runSlash(line) {
     case "rtk": command("rtk", { action: args }).then(done); break;
     case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
+    case "compact": command("compact").then(done); break;
     case "new": newSession(); break;
     case "resume": resumeSlash(args); break;
     case "delete": deleteSlash(args); break;

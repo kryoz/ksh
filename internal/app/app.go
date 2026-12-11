@@ -17,6 +17,7 @@ import (
 
 	"github.com/kryoz/ksh/internal/analysis"
 	"github.com/kryoz/ksh/internal/anchor"
+	"github.com/kryoz/ksh/internal/blackhole"
 	"github.com/kryoz/ksh/internal/child"
 	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/core"
@@ -66,6 +67,8 @@ type App struct {
 	servers *lsp.Manager
 	// optimizer is the rtk feature: command rewriting and output compaction.
 	optimizer *rtk.Optimizer
+	// compactor is the blackhole feature: deterministic compaction and recall.
+	compactor *blackhole.Feature
 	// runner is the research mode: the child agent builder the /research
 	// command and the research tool share.
 	runner *child.Runner
@@ -115,6 +118,15 @@ func New(opts Options) (*App, error) {
 	optimizer := rtk.New(rtkConfig)
 	optimizer.SetConfigPaths(existingConfigPaths(globalDir, projectDir)...)
 
+	// The compaction feature is read here for the same reason: its guidance
+	// rides in the tooling layer, and its tool joins the tool schema.
+	blackholeConfig, err := config.LoadBlackhole(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
 	// The child-run modes are read here for the same reason: the tools they
 	// reach the model through join the tool schema, so the prompt names them
 	// in the same layer.
@@ -149,7 +161,7 @@ func New(opts Options) (*App, error) {
 		Root:        absRoot,
 		LenientVars: opts.LenientVars,
 		Model:       model,
-		ToolingNote: joinNotes(optimizer.Note(), childGuidance(researchConfig, todoistConfig)),
+		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig)),
 		PrimaryLang: primaryLang,
 	})
 
@@ -237,6 +249,13 @@ func New(opts Options) (*App, error) {
 	// writing into a closed file; the list of the opened session hydrates here.
 	todos.WithSave(todoSaver(agent))
 	hydrateTodos(todos, sess)
+	// The compaction feature reads the session through the agent, so /new and
+	// /resume leave it pointed at the file the agent writes to. Its tool joins
+	// the registry the agent already holds.
+	compactor := blackhole.New(blackholeConfig, agent.Session)
+	if blackholeConfig.Enabled {
+		registry.Add(tools.NewRecall(recallSource{feature: compactor}))
+	}
 	// The child runners ride on the agent they run against, so they are built
 	// after the wiring. The research tool joins the registry the agent already
 	// holds; the todoist reaches the model through the todo tool's run op.
@@ -274,6 +293,7 @@ func New(opts Options) (*App, error) {
 		projectDir: projectDir,
 		servers:    servers,
 		optimizer:  optimizer,
+		compactor:  compactor,
 	}, nil
 }
 

@@ -34,8 +34,8 @@ func TestAppRunsWithFakeModel(t *testing.T) {
 	// The page reader is always on, and so are the language server checks; the
 	// search tool needs a configured backend, which the isolated test home does
 	// not provide.
-	if got := application.Agent.Tools().Names(); len(got) != 12 {
-		t.Fatalf("Tools().Names() = %v, want twelve tools", got)
+	if got := application.Agent.Tools().Names(); len(got) != 13 {
+		t.Fatalf("Tools().Names() = %v, want thirteen tools", got)
 	}
 
 	if err := application.Agent.Prompt(context.Background(), "hello"); err != nil {
@@ -550,7 +550,7 @@ func TestAppResearchWiring(t *testing.T) {
 	}
 	defer func() { _ = application.Close() }()
 
-	if got := application.Agent.Tools().Names(); len(got) != 13 {
+	if got := application.Agent.Tools().Names(); len(got) != 14 {
 		t.Fatalf("Tools().Names() = %v, want the research tool added", got)
 	}
 
@@ -690,7 +690,9 @@ func enableTodoist(t *testing.T, root string) {
 func disableTodoist(t *testing.T, root string) {
 	t.Helper()
 
-	body := `{"todoist":{"enabled":false}}`
+	// The compaction feature is off here too: the test measures the tooling note
+	// the child roles add, and a plain run must pay for no feature guidance.
+	body := `{"todoist":{"enabled":false},"blackhole":{"enabled":false}}`
 	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
 		t.Fatalf("writing the todoist config: %v", err)
 	}

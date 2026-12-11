@@ -166,6 +166,49 @@ served-строкой, перечитай файл с явными `offset` и `
 `reset` (значения по умолчанию на этот запуск; `config.json` не трогается),
 `help`. В протоколе та же команда называется `rtk`.
 
+## Компакция истории (blackhole)
+
+`/compact` складывает живое окно ветки в структурную сводку и дописывает её в
+сессию записью `compaction`. Модель на этом шаге не вызывается: сводка
+детерминирована, поэтому компакция ничего не стоит и ничего не теряет по дороге —
+она раскладывает историю по секциям.
+
+Порядок секций фиксирован: цель сессии, затронутые файлы, коммиты, незакрытые
+ошибки, предпочтения пользователя, а после разделителя — сжатый транскрипт.
+Каждая строка смотрит на запись сессии номером `#N`. Повторная компакция
+объединяет секции с предыдущей сводкой, а не затирает их, и оставляет последнюю
+реплику пользователя сырой: ход, над которым работа идёт, не сворачивается.
+
+Срезанное не удаляется. Записи остаются в файле сессии, и их читает инструмент
+`recall`: ранжированный поиск по тексту, regex, `#N` (развернуть запись),
+`#N:text` и `#N:path` (страницы сохранённого тела сообщения и сохранённого
+содержимого файла — `:offset`, `:offset:limit`, `:full`), `mode:file` (только то,
+что записано в файлы), `mode:touched` (файлы, сгруппированные по путям), `page:N`.
+Ответ упирается в бюджет, и обрезка всегда называет, как продолжить.
+
+Наблюдательной памяти здесь нет намеренно: фоновые рабочие, которые записывают
+«что запомнилось», — это оплаченные вызовы модели, а вся польза компакции — в
+детерминизме и в нулевой цене.
+
+Секция `blackhole` в `config.json` — глобальной и проектной:
+
+```json
+{
+  "blackhole": {
+    "enabled": true,
+    "recallMaxChars": 48000
+  }
+}
+```
+
+`enabled: false` убирает инструмент `recall`, заметку о нём в слое инструментов и
+готовность компакции: префикс промпта остаётся тем же, что у запуска без функции.
+Переменные окружения: `KSH_BLACKHOLE_ENABLED` (`0`/`1`),
+`KSH_BLACKHOLE_RECALL_MAX_CHARS`.
+
+`/compact` в TUI и в line-режиме (в протоколе `compact`) отказывает, пока идёт
+ход: сводка встала бы поверх сообщений, которые этот ход ещё не дописал.
+
 ## Дочерние прогоны: разведка и todoist
 
 `research` — дочерний прогон на префиксе родителя: тот же системный промпт
@@ -518,7 +561,7 @@ ksh analyze | jq '.signals[] | {code, severity, fix}'
 Один JSON-объект на строку, разделитель LF. Команды: `prompt`, `steer`,
 `abort`, `get_state`, `get_messages`, `set_model`, `list_models`,
 `analyze_request`, `get_commands`, `list_files`, `bash`, `rtk`, `research`,
-`detect_lang`, `new_session`, `list_sessions`, `resume_session`, `delete_session`,
+`detect_lang`, `compact`, `new_session`, `list_sessions`, `resume_session`, `delete_session`,
 `delete_all_sessions`. Ответ коррелирует по `id`;
 `get_messages` принимает `offset`/`limit` и отвечает `{messages, total, offset}` —
 снимок истории постраничный, потому что сессия с картинками весит мегабайты;
@@ -623,6 +666,12 @@ DNS), а `bash` веб-клиенту закрыт — он открываетс
 - `web_fetch` — чтение страницы по http(s); приватные и loopback-адреса
   отклоняются, HTML отдаётся текстом.
 - `web_search` — поиск через SearXNG; появляется, только когда бэкенд настроен.
+- `recall` — поиск по сырой истории сессии: то, что сводка `/compact` срезала,
+  остаётся в файле сессии и читается отсюда. Ранжированный поиск по тексту, regex,
+  `#N` (развернуть запись), `#N:text` и `#N:path` со страницами (`:offset`,
+  `:offset:limit`, `:full`), `mode:file`, `mode:touched`, `page:N`. Ответ упирается
+  в бюджет `recallMaxChars`, и обрезка называет, как продолжить. Появляется, когда
+  секция `blackhole` включена.
 - `research` — один прогон разведки: дочерний агент на префиксе родителя, только
   чтение, один отчёт в результат. Появляется, когда секция `research` включена.
 - `todo` — список задач сессии: `init`, `start`, `done`, `drop`, `rm`, `append`,
@@ -662,12 +711,13 @@ internal/analysis    правила и репорт
 internal/core        цикл агента, очереди steer/follow_up
 internal/session     append-only JSONL-дерево
 internal/anchor      якоря строк: xxh32, аллокация, served-реестр, правки
-internal/tools       read, grep, find, replace, replace_match, insert, undo, write, bash, lsp_diagnostics, todo
+internal/tools       read, grep, find, replace, replace_match, insert, undo, write, bash, lsp_diagnostics, todo, recall
+internal/blackhole   детерминированная компакция сессии + recall по сырой истории
 internal/lsp         LSP поверх stdio: серверы, кэш диагностик, окно готовности
 internal/web         поиск через SearXNG и чтение страниц с охраной адресов
 internal/child       дочерние прогоны на префиксе родителя: роли research и todoist
 internal/transport   stdio-сервер
-internal/config      models.json, lsp, web, rtk, research, todoist
+internal/config      models.json, lsp, web, rtk, blackhole, research, todoist
 internal/app         сборка всех частей
 internal/tui         транскрипт из блоков: карточки инструментов, группы read, todo-чеклист, липкая панель задач, thinking, markdown
                      форма ввода: рамка с растущим черновиком, история, дополнение команд и файлов

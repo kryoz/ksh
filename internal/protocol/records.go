@@ -203,6 +203,7 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "rtk", Args: "[show|verify|stats|clear-stats|reset]", Help: "command rewrite and output compaction"},
 		{Name: "research", Args: "<goal>", Help: "investigate on a child agent, read-only"},
 		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
+		{Name: "compact", Help: "fold the old conversation into a deterministic summary; recall reads it back"},
 		{Name: "new", Help: "start a fresh session"},
 		{Name: "resume", Args: "<n>", Help: "resume a saved session"},
 		{Name: "delete", Args: "<n>", Help: "delete a session: /delete picks one, /delete <n> removes it"},

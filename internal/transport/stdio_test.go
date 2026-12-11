@@ -335,12 +335,87 @@ func TestServeAdvertisesDetectLang(t *testing.T) {
 	}
 }
 
+// TestServeCompactUnsupported covers the command on a server with no compaction
+// wired in: the refusal is a protocol error, not a silent no-op.
+func TestServeCompactUnsupported(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"compact"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
+			t.Fatalf("compact response = %+v, want an unsupported refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
+// TestServeAdvertisesCompact pins the protocol surface: a command clients can
+// send is the one get_commands lists.
+func TestServeAdvertisesCompact(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !strings.Contains(string(ev.Response.Data), protocol.CmdCompact) {
+			t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, protocol.CmdCompact)
+		}
+
+		break
+	}
+}
+
+// TestServeCompactReports drives the command with a compactor wired in: the
+// report the feature rendered reaches the client as the response data.
+func TestServeCompactReports(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServerWith(t, nil, func(d *transport.Deps) {
+		d.Compact = &stubCompactor{text: "compacted 12 entries"}
+	})
+
+	send(t, clientIn, `{"id":"1","type":"compact"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !ev.Response.Success {
+			t.Fatalf("compact response = %+v, want success", ev.Response)
+		}
+		if !strings.Contains(string(ev.Response.Data), "compacted 12 entries") {
+			t.Fatalf("compact data = %s, want the report the feature rendered", ev.Response.Data)
+		}
+
+		break
+	}
+}
+
+// stubCompactor is a compactor that answers with a fixed report.
+type stubCompactor struct {
+	text string
+}
+
+// Compact implements transport.Compactor.
+func (s *stubCompactor) Compact(_ context.Context) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{"text": s.text, "messages": 12})
+}
+
 // TestServeResearchRequiresGoal pins the argument check: a command without a
 // goal never reaches the runner.
 func TestServeResearchRequiresGoal(t *testing.T) {
 	t.Parallel()
 
-	clientIn, records, _ := startServerWithResearch(t, nil, &stubResearcher{})
+	clientIn, records, _ := startServerWith(t, nil, func(d *transport.Deps) { d.Research = &stubResearcher{} })
 
 	send(t, clientIn, `{"id":"1","type":"research","params":{}}`)
 	for ev := range records {
@@ -360,7 +435,7 @@ func TestServeResearchRequiresGoal(t *testing.T) {
 func TestServeResearchReports(t *testing.T) {
 	t.Parallel()
 
-	clientIn, records, _ := startServerWithResearch(t, nil, &stubResearcher{})
+	clientIn, records, _ := startServerWith(t, nil, func(d *transport.Deps) { d.Research = &stubResearcher{} })
 
 	send(t, clientIn, `{"id":"1","type":"research","params":{"goal":"how is x built"}}`)
 	for ev := range records {
@@ -679,12 +754,12 @@ func writeSessionFile(t *testing.T, path, text string) {
 func startServer(t *testing.T, turns []([]provider.Event)) (io.Writer, chan decoded, *rotator) {
 	t.Helper()
 
-	return startServerWithResearch(t, turns, nil)
+	return startServerWith(t, turns, nil)
 }
 
-// startServerWithResearch wires a server, optionally with a researcher, so the
-// research command can be driven with and without the feature.
-func startServerWithResearch(t *testing.T, turns []([]provider.Event), researcher transport.Researcher) (io.Writer, chan decoded, *rotator) {
+// startServerWith wires a server and lets the caller fill the optional
+// dependencies, so a feature command can be driven with and without its feature.
+func startServerWith(t *testing.T, turns []([]provider.Event), wire func(*transport.Deps)) (io.Writer, chan decoded, *rotator) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "SYSTEM.md"), []byte("system"), 0o600); err != nil {
@@ -732,7 +807,10 @@ func startServerWithResearch(t *testing.T, turns []([]provider.Event), researche
 	})
 
 	sessions := &rotator{agent: agent, dir: dir}
-	deps := transport.Deps{Agent: agent, Catalog: catalog, Sessions: sessions, Research: researcher}
+	deps := transport.Deps{Agent: agent, Catalog: catalog, Sessions: sessions}
+	if wire != nil {
+		wire(&deps)
+	}
 	hub := transport.NewHub(ctx, agent.Events())
 	server := transport.NewServer(deps, hub, serverIn, serverToClient)
 	go func() { _ = server.Serve(ctx) }()

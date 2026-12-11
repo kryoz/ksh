@@ -49,6 +49,13 @@ type Researcher interface {
 	Research(ctx context.Context, goal, scope, report string, emit func(string)) (json.RawMessage, error)
 }
 
+// Compactor answers the /compact command: fold the live window of the session
+// into a deterministic summary. It is the app's method, injected so the
+// transport does not import the app.
+type Compactor interface {
+	Compact(ctx context.Context) (json.RawMessage, error)
+}
+
 // LangDetector answers the /detect-lang command: scan the project for its
 // primary programming language and store it in the project config. It is the
 // app's method, injected so the transport does not import the app.
@@ -64,8 +71,8 @@ type FileLister interface {
 }
 
 // Deps is what a dispatcher needs: one agent, its model catalog, and the app
-// methods the extra commands call. Sessions, rtk, researcher, detector and
-// files may be nil, which leaves their commands unsupported.
+// methods the extra commands call. Sessions, rtk, researcher, detector,
+// compaction and files may be nil, which leaves their commands unsupported.
 type Deps struct {
 	Agent      *core.Agent
 	Catalog    *config.Catalog
@@ -73,6 +80,7 @@ type Deps struct {
 	RTK        RTKReporter
 	Research   Researcher
 	DetectLang LangDetector
+	Compact    Compactor
 	Files      FileLister
 }
 
@@ -126,6 +134,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.runResearch(ctx, cmd, sink)
 	case protocol.CmdDetectLang:
 		return d.runDetectLang(ctx, cmd)
+	case protocol.CmdCompact:
+		return d.runCompact(ctx)
 	case protocol.CmdNewSession:
 		return d.newSession()
 	case protocol.CmdListSessions:
@@ -286,7 +296,7 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
 			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdResearch,
-			protocol.CmdDetectLang, protocol.CmdNewSession, protocol.CmdListSessions,
+			protocol.CmdDetectLang, protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
 			protocol.CmdResumeSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
 		},
 		"slash":  protocol.SlashCommands(),
@@ -418,6 +428,25 @@ func (d *Dispatcher) runDetectLang(ctx context.Context, cmd protocol.Command) (a
 	report, err := d.deps.DetectLang.DetectLang(ctx)
 	if err != nil {
 		return nil, "detect_lang_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// runCompact answers the compact command. A running turn is refused: the summary
+// would stand in for messages the run has not written yet, and the model of that
+// turn would read a history that moved under it.
+func (d *Dispatcher) runCompact(ctx context.Context) (any, string, string) {
+	if d.deps.Compact == nil {
+		return nil, "unsupported", "session compaction is not active in this server"
+	}
+	if d.deps.Agent.State().Running {
+		return nil, "busy", "a turn is running: abort it before compacting the session"
+	}
+
+	report, err := d.deps.Compact.Compact(ctx)
+	if err != nil {
+		return nil, "compact_failed", err.Error()
 	}
 
 	return json.RawMessage(report), "", ""

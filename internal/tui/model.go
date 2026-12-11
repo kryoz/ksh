@@ -63,6 +63,7 @@ const (
 	pendingRTK            = "rtk"
 	pendingResearch       = "research"
 	pendingDetectLang     = "detect_lang"
+	pendingCompact        = "compact"
 	pendingAbort          = "abort"
 	pendingNewSession     = "new_session"
 	pendingListSessions   = "list_sessions"
@@ -179,6 +180,15 @@ type bashResponse struct {
 type rtkResponse struct {
 	Action string `json:"action"`
 	Text   string `json:"text"`
+}
+
+// compactResponse is the data of a compact response: the report is rendered by
+// the server, so the client prints it as it arrives.
+type compactResponse struct {
+	Messages int    `json:"messages"`
+	Kept     int    `json:"kept"`
+	Chars    int    `json:"chars"`
+	Text     string `json:"text"`
 }
 
 // researchResponse is the data of a research response: the report is rendered by
@@ -972,6 +982,9 @@ func (m *Model) runSlash(text string) tea.Cmd {
 	case "detect-lang":
 		m.notice = "scanning the project for its primary language"
 		m.send(protocol.CmdDetectLang, pendingDetectLang, nil)
+	case "compact":
+		m.notice = "compacting the session"
+		m.send(protocol.CmdCompact, pendingCompact, nil)
 	case "new":
 		m.send(protocol.CmdNewSession, pendingNewSession, nil)
 	case "resume":
@@ -1223,6 +1236,11 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		}
 	case pendingRTK:
 		var data rtkResponse
+		if decodeData(response.Data, &data) {
+			m.appendRaw(data.Text)
+		}
+	case pendingCompact:
+		var data compactResponse
 		if decodeData(response.Data, &data) {
 			m.appendRaw(data.Text)
 		}
@@ -2193,6 +2211,10 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 		l.printf("\n[detect-lang] scanning the project\n")
 		l.setPending(id, pendingDetectLang)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdDetectLang})
+	case "compact":
+		l.printf("\n[compact] folding the live window into a summary\n")
+		l.setPending(id, pendingCompact)
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdCompact})
 	default:
 		l.printf("unknown command: /%s\n", name)
 	}
@@ -2316,6 +2338,11 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		}
 	case pendingRTK:
 		var data rtkResponse
+		if decodeData(response.Data, &data) {
+			l.print(data.Text + "\n")
+		}
+	case pendingCompact:
+		var data compactResponse
 		if decodeData(response.Data, &data) {
 			l.print(data.Text + "\n")
 		}

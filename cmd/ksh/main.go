@@ -187,6 +187,7 @@ func (c *cli) serveCommand() *cobra.Command {
 				RTK:        application,
 				Research:   application,
 				DetectLang: application,
+				Compact:    application,
 				Files:      application,
 			}
 			hub := transport.NewHub(ctx, application.Agent.Events())

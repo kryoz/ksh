@@ -38,16 +38,17 @@ internal/langdetect  primary project language, counted by source bytes
 internal/analysis    rules K001-K012 + K014, report, verdict
 internal/provider    OpenAI-compatible SSE (qwen/openai/responses/llama.cpp/vllm/ollama/strata/gufo),
                      fake; vision flag per model
-internal/tools       read, grep, find, replace, replace_match, insert, undo_last_change, write, bash, lsp_diagnostics, web_search, web_fetch, research, todo
+internal/tools       read, grep, find, replace, replace_match, insert, undo_last_change, write, bash, lsp_diagnostics, web_search, web_fetch, research, todo, recall
 internal/anchor      line anchors: xxh32, allocation, served registry, edits
 internal/lsp         LSP over stdio, server pool, diagnostics window
 internal/web         SearXNG search + page fetch with private-address guard
 internal/child       child runs on the parent prefix: roles research and todoist, one task each
 internal/rtk         command rewriting via `rtk rewrite`, output compaction pipeline, savings metrics
+internal/blackhole   deterministic session compaction + recall over the raw history
 internal/transport   command dispatcher, stdio server, event fan-out hub
 internal/httpsrv     SSE event stream + POST command, embedded web page
 internal/files       project file index for @ completion, shared by TUI and web
-internal/config      ~/.ksh and .ksh, models.json, lsp, web, rtk, research, todoist, editor
+internal/config      ~/.ksh and .ksh, models.json, lsp, web, rtk, blackhole, research, todoist, editor
 internal/app         wiring of all parts
 internal/tui         bubbletea client
 cmd/ksh              CLI: tui | serve | print | analyze | models
@@ -103,11 +104,11 @@ cmd/ksh              CLI: tui | serve | print | analyze | models
 
 `transport.Dispatcher.Dispatch` answers: `prompt`, `steer`, `abort`, `get_state`,
 `get_messages`, `set_model`, `list_models`, `analyze_request`, `get_commands`,
-`list_files`, `bash`, `rtk`, `research`, `detect_lang`, `new_session`,
+`list_files`, `bash`, `rtk`, `research`, `detect_lang`, `compact`, `new_session`,
 `list_sessions`, `resume_session`. The same list is what `get_commands` returns, so
 a new command has to be added in both places.
-`CmdRunCommand` and `CmdCompact` are declared in `internal/protocol` and reach
-the `default` branch: they are not wired, do not document them as working.
+`CmdRunCommand` is declared in `internal/protocol` and reaches the `default`
+branch: it is not wired, do not document it as working.
 
 The slash-command table is `protocol.SlashCommands`: the TUI completes and prints
 from it, `get_commands` ships it to every other client, and the web page builds its
@@ -175,6 +176,14 @@ Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
   compaction is opt-in, and a paged read (offset/limit) is never compacted. A
   compacted result always says which stages ran, and a rewrite is always announced
   to the model: the model must see the command that actually executed.
+- The blackhole compaction is a built-in feature, not an extension: `internal/blackhole`
+  is the deterministic half of pi-blackhole, with no observational memory. `/compact`
+  folds the live window of the branch into a structural summary appended as a
+  `compaction` entry - no model call, and the folded entries stay in the file - and
+  the `recall` tool reads them back: ranked text, regex, `#N`, `#N:text`, `#N:path`,
+  `mode:file`, `mode:touched`, `page:N`, inside a response budget. Its config is the
+  `blackhole` section of `config.json` and the `KSH_BLACKHOLE_ENABLED` switch; off,
+  the tool, the command note and the prompt guidance are all absent.
 - Child runs are two roles over one mechanism: `research` investigates read-only and
   ships off, `todoist` executes one todo task and ships on. Their config is the
   `research` / `todoist` section of `config.json` (project wins) and the
