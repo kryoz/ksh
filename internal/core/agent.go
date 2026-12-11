@@ -453,6 +453,7 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 
 		a.addUsage(usage)
 		a.calibrate(plan, usage)
+		a.recordUsage(plan, usage)
 		a.emit(protocol.EventTurnEnd, protocol.TurnEndData{StopReason: stop, Usage: usagePayload(usage)})
 		a.emit(protocol.EventCacheReport, protocol.CacheReportData{Usage: usagePayload(usage)})
 
