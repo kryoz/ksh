@@ -36,7 +36,7 @@ Keys:
   enter             submit (shift+enter, alt+enter or ctrl+j inserts a newline)
   tab               complete a slash command, @ a file, cycle the candidates
   shift+tab         cycle the candidates back
-  up / down         prompt history (the completion selection while the menu is open)
+  up / down         prompt history (the menu selection while a menu is open)
   esc               close the menu, leave the ! shell and => queue modes
   ctrl+g            edit the draft in the editor (editor.command)
   ctrl+t            expand or collapse thinking blocks
@@ -129,6 +129,9 @@ func (m Model) hintLine() string {
 		return "=> queued after this turn · enter sends it · esc leaves the mode"
 	}
 
+	if m.menu.sessions {
+		return "up and down pick a session · enter opens it · esc closes"
+	}
 	if m.menu.open() {
 		return "tab cycles · enter keeps it · esc closes"
 	}
@@ -163,14 +166,17 @@ func renderMenu(list menu, styled bool) string {
 	}
 	end := min(start+maxMenuItems, len(list.items))
 
-	// A file candidate is a path, which needs more room than a command name.
 	column := completionColumn
-	if list.file {
+	switch {
+	case list.file:
+		// A file candidate is a path, which needs more room than a command name.
 		column = fileColumn
+	case list.sessions:
+		column = sessionColumn
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "  %s %s\n", s.accent(menuHeader(list)), s.dim("tab cycles, enter keeps it, esc closes"))
+	fmt.Fprintf(&b, "  %s %s\n", s.accent(menuHeader(list)), s.dim(menuHint(list)))
 	for index := start; index < end; index++ {
 		item := list.items[index]
 		name := fmt.Sprintf("%-*s", column, clipped(strings.TrimRight(item.value, " "), column))
@@ -191,11 +197,24 @@ func renderMenu(list menu, styled bool) string {
 // menuHeader names what the menu is offering, so the list is not a mystery
 // block of words under the draft.
 func menuHeader(list menu) string {
-	if list.file {
+	switch {
+	case list.file:
 		return "files"
+	case list.sessions:
+		return "sessions"
+	default:
+		return "commands"
+	}
+}
+
+// menuHint names the keys that drive the open menu: the picker opens a session
+// on enter, a completion only writes text, so the two say different things.
+func menuHint(list menu) string {
+	if list.sessions {
+		return "up and down pick, enter opens, esc closes"
 	}
 
-	return "commands"
+	return "tab cycles, enter keeps it, esc closes"
 }
 
 // statusBar is the one line the client keeps at the bottom: the model, the run
@@ -393,8 +412,9 @@ func renderModels(models []provider.Model) string {
 	return b.String()
 }
 
-// renderSessions lists the sessions of this project as a numbered picker: the
-// number is what "/resume <number>" takes, newest session first.
+// renderSessions is the line-mode list of this project's sessions: the number it
+// prints is what "/resume <number>" takes, newest session first. The interactive
+// UI has no need of it: there the same list opens as a picker the arrows walk.
 func renderSessions(sessions []session.Summary) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n  sessions (%d)\n", len(sessions))

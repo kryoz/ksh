@@ -157,6 +157,48 @@ func editorProcess(program []string, draft string, in io.Reader) *exec.Cmd {
 	return cmd
 }
 
+// editorRun is the editor as a bubbletea exec command. bubbletea releases the
+// terminal before running one, and that release knows nothing about the keyboard
+// protocols the UI asked for, so the editor would run with them on: nano, vim and
+// friends bind Ctrl+letter to the control byte, and under the protocol that key
+// arrives as a CSI-u sequence, which the editor shows as text and never as its
+// command. The claim is taken back for the length of the run and asked for again
+// when the editor closes.
+type editorRun struct {
+	cmd  *exec.Cmd
+	keys *keyReporter
+}
+
+// Run runs the editor with the terminal left as a plain one.
+func (e *editorRun) Run() error {
+	e.keys.pause()
+	err := e.cmd.Run()
+	e.keys.resume()
+
+	return err
+}
+
+// SetStdin, SetStdout and SetStderr are the setters bubbletea calls before Run.
+// A stream the caller set first, the terminal file of the editor's stdin, is left
+// alone: bubbletea would hand it the UI's own reader.
+func (e *editorRun) SetStdin(r io.Reader) {
+	if e.cmd.Stdin == nil {
+		e.cmd.Stdin = r
+	}
+}
+
+func (e *editorRun) SetStdout(w io.Writer) {
+	if e.cmd.Stdout == nil {
+		e.cmd.Stdout = w
+	}
+}
+
+func (e *editorRun) SetStderr(w io.Writer) {
+	if e.cmd.Stderr == nil {
+		e.cmd.Stderr = w
+	}
+}
+
 // draftFromEditor reads the draft back after the editor has closed. Trailing
 // newlines are the editor's own, not the user's.
 func draftFromEditor(path string) (string, error) {

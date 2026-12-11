@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/kryoz/ksh/internal/analysis"
+	"github.com/kryoz/ksh/internal/files"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/session"
@@ -46,6 +47,11 @@ const (
 // per streamed token.
 const maxTranscriptBytes = 256 << 10
 
+// historyWindow is how many messages a replayed conversation takes. The tail of
+// a session is what a reader arrived for, and a session with image attachments
+// is a snapshot of megabytes that must not come over the wire whole.
+const historyWindow = 80
+
 // Keys of pending commands, stored per command id so a response is rendered by
 // the command that asked for it.
 const (
@@ -61,6 +67,7 @@ const (
 	pendingListSessions  = "list_sessions"
 	pendingResumeSession = "resume_session"
 	pendingMessages      = "get_messages"
+	pendingHistoryTail   = "get_messages_tail"
 )
 
 // Options configures Run.
@@ -325,6 +332,9 @@ type Model struct {
 	// stdin is the terminal the UI reads its keys from, handed to the external
 	// editor as its stdin so the editor gets the terminal itself.
 	stdin io.Reader
+	// keyReport is the UI's claim on the terminal's keyboard protocols. The
+	// external editor runs with it taken back, so the editor's own keys reach it.
+	keyReport *keyReporter
 	// draftFile is the file the external editor is editing, while it runs.
 	draftFile string
 	// files is the project file list @ completion matches against, loaded once.
@@ -383,7 +393,8 @@ func responseCmd(responses <-chan protocol.Response) tea.Cmd {
 // completion lists files from; an empty root leaves file completion off. editor
 // is the command line ctrl+g opens; an empty editor leaves the key without an
 // editor to open. stdin is the terminal the UI reads its keys from, the same
-// file the external editor runs on.
+// file the external editor runs on. The key protocol reporter is the caller's to
+// replace: the one set here writes nothing, which is what a test model wants.
 func newModel(client *Client, title, root, editor string, stdin io.Reader) Model {
 	input := textarea.New()
 	input.Prompt = glyphUser + " "
@@ -413,9 +424,10 @@ func newModel(client *Client, title, root, editor string, stdin io.Reader) Model
 		pending:   make(map[string]string),
 		status:    status{modelID: title},
 		history:   history{index: -1},
-		loadFiles: newFileLoader(root, "").load,
+		loadFiles: func() ([]string, error) { return files.New(root, "").Load(context.Background()) },
 		editor:    editor,
 		stdin:     stdin,
+		keyReport: newKeyReporter(nil),
 	}
 }
 
@@ -892,7 +904,7 @@ func (m *Model) openEditor() tea.Cmd {
 	m.draftFile = path.Name()
 	editor := editorProcess(program, path.Name(), m.stdin)
 
-	return tea.ExecProcess(editor, func(err error) tea.Msg {
+	return tea.Exec(&editorRun{cmd: editor, keys: m.keyReport}, func(err error) tea.Msg {
 		return editorFinishedMsg{err: err, path: path.Name()}
 	})
 }
@@ -1174,8 +1186,10 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 	case pendingListSessions:
 		var data listSessionsResponse
 		if decodeData(response.Data, &data) {
+			// The list is cached so "/resume <number>" can still resolve a number
+			// typed after it, and it opens the picker the arrows walk.
 			m.sessions = data.Sessions
-			m.appendRaw(renderSessions(data.Sessions))
+			m.openSessionPicker(data.Sessions)
 		}
 	case pendingResumeSession:
 		var data resumeSessionResponse
@@ -1187,13 +1201,9 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 			m.requestMessages()
 		}
 	case pendingMessages:
-		var messages []provider.Message
-		if decodeData(response.Data, &messages) {
-			m.hydrateTodo(messages)
-
-			break
-		}
-		m.notice = "the todo plan did not hydrate: the conversation did not answer"
+		m.handleHistory(response, false)
+	case pendingHistoryTail:
+		m.handleHistory(response, true)
 	}
 	return responseCmd(m.client.Responses())
 }
@@ -1493,19 +1503,75 @@ func (m Model) sidebarView() string {
 	return strings.Join(out, "\n")
 }
 
-// requestMessages asks the backend for the conversation, so the panel hydrates
-// from the last todo result of the session it opened or resumed.
+// requestMessages asks the backend for the tail of the conversation: the panel
+// hydrates from the last todo result it carries, and the transcript replays it,
+// so a session that was opened from a file is on screen and not only in the
+// model's context.
 func (m *Model) requestMessages() tea.Cmd {
+	m.sendMessages(0, historyWindow, pendingMessages)
+
+	return nil
+}
+
+// sendMessages asks for one page of the conversation under a pending key, so the
+// response is rendered by the command that asked for it.
+func (m *Model) sendMessages(offset, limit int, pending string) {
 	m.seq++
 	id := fmt.Sprintf("%s-%d", protocol.CmdGetMessages, m.seq)
-	m.pending[id] = pendingMessages
-	if err := m.client.Send(protocol.Command{ID: id, Type: protocol.CmdGetMessages}); err != nil {
+	m.pending[id] = pending
+	command := protocol.Command{
+		ID:     id,
+		Type:   protocol.CmdGetMessages,
+		Params: paramsOf(protocol.MessagesParams{Offset: offset, Limit: limit}),
+	}
+	if err := m.client.Send(command); err != nil {
 		delete(m.pending, id)
 		m.notice = fmt.Sprintf("sending get_messages: %v", err)
-
-		return nil
 	}
-	return nil
+}
+
+// handleHistory renders one page of the conversation. The first window is also a
+// probe of the history's size: a session longer than the window answers with its
+// head, and then the tail is asked for under its own key, so the page that
+// reaches the screen is the one the reader arrived for.
+func (m *Model) handleHistory(response protocol.Response, tail bool) {
+	var page protocol.MessagesPage
+	if !decodeData(response.Data, &page) {
+		m.notice = "the conversation did not answer: its history is not on screen"
+
+		return
+	}
+	if !tail && page.Offset == 0 && page.Total > len(page.Messages) {
+		m.sendMessages(max(0, page.Total-historyWindow), historyWindow, pendingHistoryTail)
+
+		return
+	}
+
+	m.replayMessages(page)
+	m.hydrateTodo(page.Messages)
+}
+
+// replayMessages lays the conversation of a session out in the transcript: the
+// history the model already has has to be on screen as well, so a resumed
+// session reads from where it stopped. What the switch printed stays above it.
+func (m *Model) replayMessages(page protocol.MessagesPage) {
+	blocks := historyBlocks(page.Messages)
+	if page.Offset > 0 {
+		note := fmt.Sprintf("%d earlier messages are not shown", page.Offset)
+		blocks = append([]block{{kind: blockMeta, text: note}}, blocks...)
+	}
+
+	m.blocks = append(m.blocks, blocks...)
+	m.size = 0
+	for _, entry := range m.blocks {
+		m.size += blockSize(entry)
+	}
+	m.trim()
+	// The whole transcript was replaced, so the rows the trim dropped above are
+	// not a scroll-back the reader lost: the window goes to the new tail.
+	m.droppedRows = 0
+	m.following = true
+	m.refresh()
 }
 
 // hydrateTodo takes the plan from the last todo result the history carries. A
@@ -1558,6 +1624,132 @@ func stateOf(isError bool) toolState {
 		return toolError
 	}
 	return toolDone
+}
+
+// historyBlocks turns the stored conversation of a session into transcript
+// blocks: the shapes a live run draws, so a replayed session is not a
+// different-looking thing. A call the harness never settled keeps the stand-in
+// result the session stores for it.
+func historyBlocks(messages []provider.Message) []block {
+	var blocks []block
+
+	addTool := func(call toolCall) {
+		if groupableTool(call.name) {
+			// A group is one run of consecutive calls: any other block seals it,
+			// exactly as a live run does.
+			if last := len(blocks) - 1; last >= 0 && blocks[last].kind == blockToolGroup {
+				blocks[last].tools = append(blocks[last].tools, call)
+
+				return
+			}
+			blocks = append(blocks, block{kind: blockToolGroup, tools: []toolCall{call}})
+
+			return
+		}
+		blocks = append(blocks, block{kind: blockTool, tool: call})
+	}
+
+	for _, msg := range messages {
+		switch msg.Role {
+		case provider.RoleUser:
+			text := imageNote(msg)
+			if strings.TrimSpace(text) == "" {
+				// A message with neither text nor attachments has nothing to
+				// draw: a bare prompt marker is noise in the transcript.
+				continue
+			}
+			blocks = append(blocks, block{kind: blockUser, text: text})
+		case provider.RoleAssistant:
+			if strings.TrimSpace(msg.Content) != "" {
+				blocks = append(blocks, block{kind: blockText, text: msg.Content})
+			}
+			for _, call := range msg.ToolCalls {
+				addTool(toolCall{id: call.ID, name: call.Name, args: call.Args, state: toolRunning})
+			}
+		case provider.RoleTool:
+			card := findToolCard(blocks, msg.ToolCallID)
+			if card == nil {
+				addTool(toolCall{id: msg.ToolCallID, name: msg.Name, content: msg.Content, state: toolDone})
+
+				continue
+			}
+			card.content = msg.Content
+			card.state = toolDone
+		}
+	}
+	sealUnanswered(blocks)
+
+	return blocks
+}
+
+// imageNote is the text of a replayed message with its attachments marked: the
+// terminal draws no picture, so the name and the size of each one stand in for it.
+func imageNote(msg provider.Message) string {
+	text := msg.Content
+	for _, img := range msg.Images {
+		name := img.Filename
+		if name == "" {
+			name = img.MIME
+		}
+		if name == "" {
+			name = "attachment"
+		}
+		// The payload is base64: three of every four characters carry a byte, and
+		// the padding at its end carries none.
+		size := len(strings.TrimRight(img.DataB64, "=")) * 3 / 4
+		text += fmt.Sprintf("\n[attached %s, %s]", name, humanBytes(size))
+	}
+
+	return text
+}
+
+// findToolCard is the card of a call in a replayed history, matched by its id:
+// the result message follows the call and fills the card that belongs to it.
+func findToolCard(blocks []block, id string) *toolCall {
+	if id == "" {
+		return nil
+	}
+	for index := len(blocks) - 1; index >= 0; index-- {
+		entry := &blocks[index]
+		switch entry.kind {
+		case blockTool:
+			if entry.tool.id == id {
+				return &entry.tool
+			}
+		case blockToolGroup:
+			for at := len(entry.tools) - 1; at >= 0; at-- {
+				if entry.tools[at].id == id {
+					return &entry.tools[at]
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// sealUnanswered marks a call whose result the history does not carry as
+// cancelled: a card left running on screen claims work that stopped long ago.
+func sealUnanswered(blocks []block) {
+	for index := range blocks {
+		entry := &blocks[index]
+		var tools []*toolCall
+		switch entry.kind {
+		case blockTool:
+			tools = []*toolCall{&entry.tool}
+		case blockToolGroup:
+			for at := range entry.tools {
+				tools = append(tools, &entry.tools[at])
+			}
+		default:
+			continue
+		}
+		for _, tool := range tools {
+			if tool.state == toolRunning {
+				tool.state = toolCancelled
+			}
+		}
+	}
 }
 
 // blockSize is the footprint of a block on the transcript budget.
@@ -1738,12 +1930,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 func runProgram(ctx context.Context, client *Client, opts Options) error {
 	// A terminal reports Shift+Enter only under a keyboard protocol that
 	// disambiguates keys, so the request goes out before the program takes the
-	// screen and is taken back when it leaves.
-	popKeys := pushKeyReporting(opts.Stdout)
-	defer popKeys()
+	// screen and is taken back when it leaves. The model carries the same
+	// reporter: the external editor runs with the request taken back.
+	model := newModel(client, opts.Title, opts.Root, opts.Editor, opts.Stdin)
+	model.keyReport = newKeyReporter(opts.Stdout)
+	model.keyReport.resume()
+	defer model.keyReport.pause()
 
 	program := tea.NewProgram(
-		newModel(client, opts.Title, opts.Root, opts.Editor, opts.Stdin),
+		model,
 		tea.WithContext(ctx),
 		tea.WithInput(terminalInput(opts.Stdin)),
 		tea.WithOutput(opts.Stdout),

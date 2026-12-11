@@ -3,10 +3,12 @@ package transport_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,136 @@ import (
 	"github.com/kryoz/ksh/internal/tools"
 	"github.com/kryoz/ksh/internal/transport"
 )
+
+// TestServeCommandsAdvertisesSlashCommands drives get_commands: a web client
+// builds its command menu from the answer, so the table has to travel.
+func TestServeCommandsAdvertisesSlashCommands(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
+
+	response := awaitResponse(t, records, "1")
+	var data struct {
+		Commands []string                    `json:"commands"`
+		Slash    []protocol.SlashCommandSpec `json:"slash"`
+	}
+	if err := json.Unmarshal(response.Data, &data); err != nil {
+		t.Fatalf("get_commands data = %s: %v", response.Data, err)
+	}
+
+	if len(data.Slash) == 0 {
+		t.Fatal("slash commands = none, want the table every client lists")
+	}
+	for _, want := range []string{protocol.CmdListFiles, protocol.CmdGetMessages} {
+		if !slices.Contains(data.Commands, want) {
+			t.Fatalf("commands = %v, want %s advertised", data.Commands, want)
+		}
+	}
+}
+
+// TestServeListFilesNeedsALister keeps the command honest when the app gives no
+// file index: the client is told, and nothing is invented.
+func TestServeListFilesNeedsALister(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+	send(t, clientIn, `{"id":"1","type":"list_files"}`)
+
+	response := awaitResponse(t, records, "1")
+	if response.Success {
+		t.Fatalf("list_files without a lister = %+v, want a refusal", response)
+	}
+	if response.Error == nil || response.Error.Code != "unsupported" {
+		t.Fatalf("error = %+v, want unsupported", response.Error)
+	}
+}
+
+// TestServeMessagesPage bounds the snapshot: a client that asks for the tail gets
+// it, and the total tells it how much sits above. The bound cases are what a
+// hostile client sends: a limit at the integer ceiling must answer with a page,
+// not with the server dying on a slice bound.
+func TestServeMessagesPage(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, sessions := startServer(t, []([]provider.Event){
+		provider.TextTurn("hello", provider.Usage{}),
+	})
+	send(t, clientIn, `{"id":"1","type":"prompt","params":{"message":"hi"}}`)
+	for ev := range records {
+		if ev.Event != nil && ev.Event.Type == protocol.EventAgentSettled {
+			break
+		}
+	}
+
+	total := len(sessions.agent.Messages())
+	if total < 2 {
+		t.Fatalf("messages = %d, want a user message and an answer", total)
+	}
+
+	tests := []struct {
+		name       string
+		params     string
+		wantOffset int
+		wantCount  int
+		wantRole   string
+		wantFailed bool
+	}{
+		{name: "whole history", wantCount: total},
+		{name: "one message of the tail", params: `{"offset":1,"limit":1}`, wantOffset: 1, wantCount: 1, wantRole: provider.RoleAssistant},
+		{name: "limit past the end", params: `{"offset":1,"limit":99}`, wantOffset: 1, wantCount: total - 1},
+		{name: "offset past the end", params: `{"offset":99,"limit":1}`, wantOffset: 99},
+		{name: "limit at the integer ceiling", params: `{"offset":1,"limit":9223372036854775807}`, wantOffset: 1, wantCount: total - 1},
+		{name: "no limit reads the rest", params: `{"offset":1}`, wantOffset: 1, wantCount: total - 1},
+		{name: "negative offset", params: `{"offset":-1}`, wantFailed: true},
+	}
+
+	for _, tc := range tests {
+		id := "page-" + tc.name
+		record := `{"id":"` + id + `","type":"get_messages"}`
+		if tc.params != "" {
+			record = `{"id":"` + id + `","type":"get_messages","params":` + tc.params + `}`
+		}
+		send(t, clientIn, record)
+		response := awaitResponse(t, records, id)
+
+		if tc.wantFailed {
+			if response.Success {
+				t.Fatalf("%s: page = %+v, want the bounds refused", tc.name, response)
+			}
+
+			continue
+		}
+		if !response.Success {
+			t.Fatalf("%s: response = %+v, want a page", tc.name, response)
+		}
+
+		var page protocol.MessagesPage
+		if err := json.Unmarshal(response.Data, &page); err != nil {
+			t.Fatalf("%s: get_messages data = %s: %v", tc.name, response.Data, err)
+		}
+		if page.Total != total || page.Offset != tc.wantOffset || len(page.Messages) != tc.wantCount {
+			t.Fatalf("%s: page = %+v, want %d messages of %d at offset %d", tc.name, page, tc.wantCount, total, tc.wantOffset)
+		}
+		if tc.wantRole != "" && page.Messages[0].Role != tc.wantRole {
+			t.Fatalf("%s: role = %q, want the answer the model wrote", tc.name, page.Messages[0].Role)
+		}
+	}
+}
+
+// awaitResponse returns the response of one command id, failing on the stream end.
+func awaitResponse(t *testing.T, records chan decoded, id string) *protocol.Response {
+	t.Helper()
+
+	for ev := range records {
+		if ev.Response != nil && ev.Response.ID == id {
+			return ev.Response
+		}
+	}
+	t.Fatalf("no response to command %s", id)
+
+	return nil
+}
 
 func TestServePromptStream(t *testing.T) {
 	t.Parallel()
@@ -401,8 +533,12 @@ func (r *rotator) NewSession() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	previous := r.agent.Session()
-	r.agent.SetSession(sess)
+	previous, ok := r.agent.TrySetSession(sess)
+	if !ok {
+		_ = sess.Close()
+
+		return "", errors.New("a turn is running")
+	}
 	if previous != nil {
 		_ = previous.Close()
 	}
@@ -423,8 +559,12 @@ func (r *rotator) ResumeSession(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	previous := r.agent.Session()
-	r.agent.SetSession(sess)
+	previous, ok := r.agent.TrySetSession(sess)
+	if !ok {
+		_ = sess.Close()
+
+		return "", errors.New("a turn is running")
+	}
 	if previous != nil {
 		_ = previous.Close()
 	}
@@ -497,7 +637,9 @@ func startServerWithResearch(t *testing.T, turns []([]provider.Event), researche
 	})
 
 	sessions := &rotator{agent: agent, dir: dir}
-	server := transport.NewServer(agent, catalog, sessions, nil, researcher, nil, serverIn, serverToClient)
+	deps := transport.Deps{Agent: agent, Catalog: catalog, Sessions: sessions, Research: researcher}
+	hub := transport.NewHub(ctx, agent.Events())
+	server := transport.NewServer(deps, hub, serverIn, serverToClient)
 	go func() { _ = server.Serve(ctx) }()
 
 	records := make(chan decoded, 64)

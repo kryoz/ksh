@@ -21,7 +21,7 @@
 ksh tui            TUI-клиент (bubbletea). Спавнит child: ksh serve --stdio
   |                Общается с ним JSONL-протоколом. Падение TUI не роняет сессию.
   `-- stdio JSONL --> ksh serve --stdio     ядро агента (один процесс на сессию)
-ksh serve --ws     тот же core, WebSocket + HTTP snapshot (web, post-MVP)
+ksh serve --http тот же core, SSE-поток событий + POST команд (web-клиент, страница встроена)
 ksh print -p ...   one-shot: промпт -> stdout (CI)
 ksh json           события в JSONL (конвейеры)
 ksh analyze        аналитика последнего/заданного запроса без отправки
@@ -54,7 +54,7 @@ ksh analyze        аналитика последнего/заданного з
 ```
 prompt {id, message, mode: "steer"|"follow_up", images: [{mime, data_b64, filename}]}   abort {id}
 steer {id, ...same payload as prompt}
-get_state {id}                                    get_messages {id, limit}
+get_state {id}                                    get_messages {id, offset, limit} -> {messages, total, offset}
 set_model {id, model}                             list_models {id}
 analyze_request {id, dry_run: true}               run_command {id, name, args}
 compact {id}                                      new_session {id} / fork {id, entryId}
@@ -64,6 +64,7 @@ bash {id, command}                                extension_ui_response {id, val
 rtk {id, action: "show"|"path"|"verify"|"stats"|"clear-stats"|"reset"|"help"}
 research {id, goal, scope, report}
 detect_lang {id}
+list_files {id}                                   -> {files, count}; get_commands отвечает ещё и таблицей слэш-команд
 ```
 
 События MVP:
@@ -108,7 +109,9 @@ internal/provider/                      openai-совместимый, anthropic
 internal/tools/                         read, grep, find, replace, write, bash, lsp_diagnostics, todo
 internal/lsp/                           JSON-RPC по stdio, языковые серверы, кэш диагностик
 internal/ext/                           API расширений, шина событий, реестр
-internal/transport/                     stdio, ws
+internal/transport/                     диспетчер команд, stdio, вещатель событий
+internal/httpsrv/                       SSE-поток событий и POST команд для web-клиента
+internal/files/                         индекс файлов проекта (TUI и web дополняют @ по нему)
 internal/config/                        ~/.ksh и .ksh, models.json
 extensions/                             Go-расширения (монорепо)
 docs/DESIGN.md
@@ -720,7 +723,7 @@ type Tool struct {
 | M2.5 | готово | режим разведки (6.5): дочерний прогон на префиксе родителя, закрепление общей границы, K014 | `research` отдаёт отчёт; K014 ловит незакреплённую границу; тест на совпадение системного промпта родителя и ребёнка |
 | M2.6 | готово | роли дочерних прогонов (6.5): механизм обобщён в `internal/child`, роль todoist — исполнитель одного пункта todo-списка через оп `run` тула `todo` | `run` исполняет пункт на ребёнке с полным набором тулов, кроме списка и research; список и research в схеме ребёнка отвечают отказом; транскрипт под `<sessions>/todoist/`; тесты схемы, отказов и сборки |
 | M3 | next | ext API + 3 портированных расширения | гейт на `rm -rf`, git-чекпоинт на ход, защита `.env`; `/reload`-перезагрузка реестра |
-| M4 | отложен | WebSocket-транспорт + web-клиент | web и TUI шлют один и тот же `Report` без расхождений |
+| M4 | готово | HTTP-транспорт (`serve --http`): SSE-поток событий + POST команд, web-страница встроена в бинарь; общий диспетчер команд и вещатель событий на оба транспорта | web и TUI шлют один и тот же `Report` без расхождений; страница и TUI читают одну таблицу слэш-команд из `get_commands` |
 
 Тесты: на каждый пакет — табличный `_test.go` (правила аналитики, слои промпта, кодек протокола,
 парсер SSE). Интеграция на gonkey против fake-провайдера и против llama.cpp локально. Реальные

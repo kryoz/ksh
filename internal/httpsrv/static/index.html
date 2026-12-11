@@ -1,0 +1,1668 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ksh</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --line: #2a2f38; --text: #d8dce3;
+  --dim: #8b94a3; --accent: #7aa2f7; --warn: #e0af68; --err: #f7768e; --ok: #9ece6a;
+  --head: #c8d3f5; --violet: #bb9af7; --cyan: #7dcfff; --quote: #b6c2d9;
+  --code-text: #c0caf5; --sans: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  display: flex; flex-direction: column; height: 100vh;
+}
+header {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+header .grow { flex: 1; }
+header .state { color: var(--dim); font-size: 12px; white-space: nowrap; }
+header .state.warn { color: var(--warn); }
+main { flex: 1; display: flex; min-height: 0; }
+#transcript { flex: 1; overflow-y: auto; padding: 12px; overflow-anchor: none; }
+#dock { width: 240px; border-left: 1px solid var(--line); padding: 12px; overflow-y: auto; }
+button, select, textarea, input[type=file] {
+  background: #23272f; color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; font: inherit; padding: 4px 8px;
+}
+button:hover { border-color: var(--accent); cursor: pointer; }
+footer { display: flex; gap: 8px; padding: 10px 12px; background: var(--panel); border-top: 1px solid var(--line); align-items: flex-end; }
+#input { flex: 1; min-height: 44px; max-height: 200px; resize: vertical; }
+.block { margin: 0 0 8px; padding: 6px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
+.body { white-space: pre-wrap; word-break: break-word; }
+.block.user { border-left: 3px solid var(--accent); }
+.block.assistant { border-left: 3px solid var(--ok); }
+.block.meta { color: var(--dim); font-size: 12px; background: none; border: none; padding: 0 10px; }
+.block.meta.error { color: var(--err); }
+/* An attachment of a message: the picture itself, kept off the reading measure. */
+img.attach {
+  display: block; max-width: min(360px, 100%); max-height: 260px; margin: 6px 0;
+  border: 1px solid var(--line); border-radius: 6px;
+}
+.strip { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
+.chip {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-width: 30px; max-width: 100%;
+  padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel); color: var(--dim); font: inherit; font-size: 12px; cursor: pointer;
+}
+.chip:hover { border-color: var(--accent); }
+.chip svg { width: 12px; height: 12px; flex: 0 0 auto; color: var(--accent); }
+.chip .label {
+  max-width: 160px; min-width: 0; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.chip .state { color: var(--dim); white-space: nowrap; }
+.chip.running { border-color: var(--warn); }
+.chip.running svg { color: var(--warn); }
+/* A call the model is still writing: the chip breathes until the call starts, so
+   a long write is on screen while its arguments are generated. */
+.chip.forming { border-color: var(--accent); animation: chipBreath 1.6s ease-in-out infinite; }
+.chip.forming svg { color: var(--accent); }
+@keyframes chipBreath {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .4; }
+}
+@media (prefers-reduced-motion: reduce) { .chip.forming { animation: none; } }
+.chip.error { border-color: var(--err); }
+.chip.error svg { color: var(--err); }
+/* A call the model wrote and never ran: the run ended over its arguments. */
+.chip.cancelled { border-color: var(--line); }
+.chip.cancelled svg, .chip.cancelled .state { color: var(--dim); }
+dialog#modal {
+  margin: auto; max-width: min(900px, 90vw); max-height: 80vh; padding: 0; overflow: hidden;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+}
+dialog#modal[open] { display: flex; flex-direction: column; }
+dialog#modal::backdrop { background: rgba(0, 0, 0, .6); }
+#modal .head { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+#modal .head span { flex: 1; color: var(--accent); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#modal .body { flex: 1; min-height: 0; overflow: auto; padding: 4px 12px 12px; }
+#modal h4 { margin: 10px 0 4px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+/* The session picker: one row per session file, the title is its first line and
+   the facts line is what a picker shows. The active row is the open session. */
+button.session {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
+  background: none; border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 8px; margin: 0 0 6px;
+}
+button.session:hover { border-color: var(--accent); }
+button.session:disabled { border-color: var(--line); color: var(--dim); cursor: default; }
+button.session.active { border-color: var(--accent); }
+button.session .title {
+  color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+button.session .facts { color: var(--dim); font-size: 12px; }
+.block.report { border-left: 3px solid var(--accent); }
+pre { margin: 6px 0; padding: 8px; background: #111317; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+/* Markdown of an answer: the markers are dropped by the renderer, so the form
+   has to come from the sheet. Everything is scoped to .body, the one place
+   model text is written, so a chip, a report and the modal keep their shape.
+   A heading leaves the mono body font: size alone in a fixed-pitch face reads
+   as bold text, and a document needs a voice, not a heavier stroke. */
+.body > :first-child { margin-top: 0; }
+.body > :last-child { margin-bottom: 0; }
+.body p { margin: 0 0 10px; line-height: 1.65; }
+.body h1, .body h2, .body h3, .body h4, .body h5, .body h6 {
+  margin: 18px 0 8px; color: var(--head); font-family: var(--sans);
+  font-weight: 650; line-height: 1.3; letter-spacing: -.01em;
+}
+.body h1 { font-size: 22px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.body h2 { font-size: 18px; padding-bottom: 4px; border-bottom: 1px solid #23272f; }
+.body h3 { font-size: 16px; color: var(--accent); }
+.body h4 { font-size: 14.5px; color: var(--violet); }
+.body h5, .body h6 {
+  font-size: 12.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em;
+}
+.body ul, .body ol { margin: 0 0 10px; padding-left: 26px; }
+.body li { margin: 3px 0; line-height: 1.6; }
+.body li::marker { color: var(--accent); }
+.body blockquote {
+  margin: 0 0 10px; padding: 6px 12px; color: var(--quote); font-style: italic;
+  background: rgba(187, 154, 247, .07); border-left: 3px solid var(--violet);
+  border-radius: 0 6px 6px 0;
+}
+.body hr {
+  border: none; height: 1px; margin: 14px 0;
+  background: linear-gradient(90deg, var(--line), transparent);
+}
+.body strong { color: var(--head); }
+.body del { color: var(--dim); }
+.body a { color: var(--cyan); text-decoration: none; border-bottom: 1px solid transparent; }
+.body a:hover { border-bottom-color: var(--cyan); }
+.body code {
+  padding: 1px 5px; color: var(--code-text); font-size: 13px;
+  background: #1e222b; border: 1px solid #303846; border-radius: 4px;
+}
+.body pre {
+  margin: 8px 0; padding: 8px 10px; color: var(--code-text);
+  background: #111317; border: 1px solid #23272f; border-radius: 6px;
+}
+.body table {
+  display: block; max-width: 100%; overflow-x: auto; margin: 0 0 10px;
+  border: 1px solid var(--line); border-collapse: collapse; border-radius: 8px;
+}
+.body th, .body td { padding: 4px 10px; text-align: left; border-right: 1px solid var(--line); }
+.body th:last-child, .body td:last-child { border-right: none; }
+.body thead th {
+  padding-top: 5px; padding-bottom: 5px; color: var(--accent); background: #20242c;
+  font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
+}
+.body tbody tr:nth-child(even) { background: #181b21; }
+.body .code {
+  margin: 8px 0; background: #111317; border: 1px solid #23272f;
+  border-radius: 8px; overflow: hidden;
+}
+.body .code .lang {
+  display: block; padding: 4px 10px; color: var(--accent); background: #1b1e24;
+  border-bottom: 1px solid #23272f; font: 11px/1.4 var(--sans);
+  text-transform: uppercase; letter-spacing: .07em;
+}
+.body .code pre { margin: 0; border: none; border-radius: 0; }
+.role { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+#dock h3 { font-size: 12px; color: var(--dim); text-transform: uppercase; margin: 0 0 6px; }
+#dock ul { margin: 0; padding-left: 18px; }
+#dock li.done { color: var(--dim); text-decoration: line-through; }
+#dock li.active { color: var(--accent); }
+#todo { white-space: pre-wrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); display: inline-block; }
+.dot.on { background: var(--ok); }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="runstate"></span>
+  <select id="models" title="model"></select>
+  <select id="mode" title="prompt mode">
+    <option value="">prompt</option>
+    <option value="steer">steer</option>
+    <option value="follow_up">follow up</option>
+  </select>
+  <button id="send">Send</button>
+  <button id="abort">Abort</button>
+  <button id="new">New session</button>
+  <button id="sessions">Sessions</button>
+  <button id="inspector">Inspector</button>
+  <button id="rtk">RTK</button>
+  <button id="lang">Detect lang</button>
+  <span class="grow"></span>
+  <span class="state" id="speed" title="token rates"></span>
+  <span class="state" id="ctx" title="context window"></span>
+  <span class="state" id="status">connecting</span>
+</header>
+<main>
+  <div id="transcript"></div>
+  <aside id="dock">
+    <h3 id="todoTitle">Todo</h3>
+    <div id="todo">no plan</div>
+  </aside>
+</main>
+<footer>
+  <textarea id="input" placeholder="message, or /help for commands (Enter sends, Shift+Enter newline)"></textarea>
+  <input type="file" id="image" accept="image/*" multiple>
+</footer>
+<dialog id="modal">
+  <div class="head">
+    <span id="modalTitle"></span>
+    <button id="modalClose">Close</button>
+  </div>
+  <div class="body" id="modalBody"></div>
+</dialog>
+<script>
+"use strict";
+// token is handed to the page in the URL the server prints: EventSource cannot
+// set a header, so the same token rides the query string.
+const token = new URLSearchParams(location.search).get("token") || "";
+const $ = (id) => document.getElementById(id);
+const transcript = () => $("transcript");
+// Icons are inline SVG: the page ships no font and no glyph, so every mark a
+// chip carries is drawn. Paths are stroke-only on a 24x24 grid.
+const ICONS = {
+  tool: "M3 21l7-7m0 0l8-8a2.8 2.8 0 1 0-4-4l-8 8m4 4l-4 4-3-3 4-4",
+  hammer: "M9 4l8 8-2 2-8-8zM12 9l-8 8",
+  terminal: "M4 17l6-5-6-5M12 19h8",
+  file: "M14 3v5h5M6 3h8l5 5v13H6z",
+  search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3",
+  pencil: "M4 20h4L20 8l-4-4L4 16v4z",
+  globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18",
+  list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
+  brain: "M9 3a3 3 0 0 0-3 3 3 3 0 0 0-1 5 3 3 0 0 0 2 5 3 3 0 0 0 3 2zM15 3a3 3 0 0 1 3 3 3 3 0 0 1 1 5 3 3 0 0 1-2 5 3 3 0 0 1-3 2z",
+};
+
+// TOOL_ICON is the mark of a tool call. A call the page does not know takes the
+// hammer, so every chip carries a tool mark.
+const TOOL_ICON = {
+  bash: "terminal",
+  read: "file",
+  write: "pencil",
+  replace: "pencil",
+  replace_match: "pencil",
+  insert: "pencil",
+  undo_last_change: "pencil",
+  grep: "search",
+  find: "search",
+  research: "search",
+  lsp_diagnostics: "search",
+  web_search: "globe",
+  web_fetch: "globe",
+  todo: "list",
+};
+
+// FILE_TOOL is the set of calls whose chip carries the file name on its face.
+const FILE_TOOL = {
+  read: true,
+  write: true,
+  replace: true,
+  replace_match: true,
+  insert: true,
+  undo_last_change: true,
+  lsp_diagnostics: true,
+};
+
+let seq = 0;
+let slash = [];
+// running is the agent's state, kept for the controls that must not act during
+// a turn: switching a session mid-turn is refused by the server.
+let running = false;
+// sessions is the list the picker last showed, so "/resume <number>" resolves
+// against the rows the user saw and not against a list that has moved.
+let sessions = [];
+// HISTORY_WINDOW is how many messages of a session go on screen: the tail is
+// what a reader arrived for, and a session with images is a snapshot of megabytes.
+const HISTORY_WINDOW = 80;
+
+// Streaming is batched: the model writes many deltas per frame, and one DOM
+// mutation per delta re-wraps the whole transcript. Deltas pile up and flush on
+// the next frame, so the page costs one layout per frame.
+const pending = { text: "", thinking: "", order: "" };
+let stream = null;
+let frame = 0;
+// stripEl is the row the chips of one run stack into and thinkChip the reasoning
+// chip that is still open: the row lives until the model's answer breaks the run,
+// so the calls of a turn gather on one line instead of one block each, while the
+// reasoning chip closes as soon as anything else lands after it.
+let stripEl = null;
+let thinkChip = null;
+function command(type, params) {
+  const body = { id: "w" + (++seq), type };
+  if (params !== undefined) body.params = params;
+  return fetch("/command", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Ksh-Token": token },
+    body: JSON.stringify(body),
+  }).then((r) => r.json());
+}
+
+function atBottom() {
+  const box = transcript();
+  return box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+}
+
+function scrollDown() {
+  const box = transcript();
+  box.scrollTop = box.scrollHeight;
+}
+
+function append(node, text) {
+  const last = node.lastChild;
+  if (last && last.nodeType === 3) { last.nodeValue += text; return; }
+  node.appendChild(document.createTextNode(text));
+}
+
+function meta(text, cls) {
+  const node = document.createElement("div");
+  node.className = "block meta" + (cls ? " " + cls : "");
+  node.textContent = text;
+  breakStrip();
+  transcript().appendChild(node);
+  scrollDown();
+  return node;
+}
+
+// block opens a transcript block of one role.
+function block(role, label) {
+  const node = document.createElement("div");
+  node.className = "block " + role;
+  if (label) {
+    const head = document.createElement("div");
+    head.className = "role";
+    head.textContent = label;
+    node.appendChild(head);
+  }
+  const body = document.createElement("div");
+  body.className = "body";
+  node.appendChild(body);
+  breakStrip();
+  transcript().appendChild(node);
+  scrollDown();
+  return { node, body };
+}
+
+// render writes text into a block body, turning fenced code into pre blocks.
+// Everything is escaped first: model output is data, never markup.
+function render(target, text) {
+  const parts = String(text || "").split("```");
+  target.textContent = "";
+  parts.forEach((part, index) => {
+    if (index % 2 === 1) {
+      const pre = document.createElement("pre");
+      pre.textContent = part.replace(/^[a-z]*\n/, "");
+      target.appendChild(pre);
+      return;
+    }
+    target.appendChild(document.createTextNode(part));
+  });
+}
+
+// imageTags draws the attachments of a message: the bytes ride the history as
+// base64, so the picture is shown and not announced. The src is a data address of
+// a type the page recognizes: a payload that is not an image is named, never
+// embedded, so no address the page does not understand reaches an element.
+function imageTags(into, images) {
+  (images || []).forEach((img) => {
+    const mime = String((img && img.mime) || "");
+    const data = String((img && img.data_b64) || "");
+    const name = (img && img.filename) || mime || "attachment";
+    if (!/^image\//.test(mime) || !data) {
+      append(into, "\n[attachment: " + name + "]");
+      return;
+    }
+    const node = mk("img", "attach");
+    node.src = "data:" + mime + ";base64," + data;
+    node.alt = name;
+    node.title = name;
+    into.appendChild(node);
+  });
+}
+
+// mdRender lays an answer out as a document: a block drops the markers that
+// describe it and takes the form they ask for, so an answer reads as the model
+// wrote it. Every node is built out of text, so model output stays data and
+// never markup: the renderer has no sink a markup string can arrive through.
+function mdRender(target, text) {
+  target.textContent = "";
+  const lines = String(text || "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    let made;
+    if (mdFence(line)) made = mdCode(lines, i);
+    else if (mdTableStart(lines, i)) made = mdTable(lines, i);
+    else if (mdRule(line.trim())) made = { node: mk("hr"), used: 1 };
+    else if (mdHeading(line)) made = mdHeadingBlock(line);
+    else if (mdQuoteStart(line)) made = mdQuote(lines, i);
+    else if (mdBullet(line)) made = mdList(lines, i);
+    else made = mdParagraph(lines, i);
+    target.appendChild(made.node);
+    i += made.used - 1;
+  }
+}
+
+// mk is an element by tag name, with the class the stylesheet knows.
+function mk(tag, cls) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  return node;
+}
+
+function mdFence(line) { return /^ {0,3}(`{3,}|~{3,})/.test(line); }
+function mdRule(text) { return /^([-*_])(\s*\1){2,}\s*$/.test(text); }
+function mdQuoteStart(line) { return /^ {0,3}>/.test(line); }
+function mdHeading(line) { return /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line); }
+
+// mdBlockStart is a line that opens a block of its own, which is what ends a
+// paragraph run.
+function mdBlockStart(lines, index) {
+  const line = lines[index];
+  return mdFence(line) || mdRule(line.trim()) || mdQuoteStart(line)
+    || mdHeading(line) || mdBullet(line) || mdTableStart(lines, index);
+}
+
+// mdParagraph is plain prose: the line breaks the model wrote are kept, so the
+// transcript shows the answer the way it arrived, not reflowed into one line.
+function mdParagraph(lines, from) {
+  const node = mk("p");
+  let i = from;
+  while (i < lines.length && lines[i].trim() && !mdBlockStart(lines, i)) {
+    if (i > from) node.appendChild(document.createElement("br"));
+    mdInline(node, lines[i]);
+    i++;
+  }
+  return { node: node, used: i - from };
+}
+
+function mdHeadingBlock(line) {
+  const found = mdHeading(line);
+  const node = mk("h" + found[1].length);
+  mdInline(node, found[2]);
+  return { node: node, used: 1 };
+}
+
+// mdCode is a fenced block: the fence lines are markup and drop out, the
+// language stays as a caption, and the body keeps its shape in a pre. An
+// unclosed fence runs to the end of the answer, which is a stream cut short.
+function mdCode(lines, from) {
+  const open = /^ {0,3}(`{3,}|~{3,})\s*(\S*)/.exec(lines[from]);
+  const mark = open[1][0] === "`" ? "`" : "~";
+  const close = new RegExp("^ {0,3}" + mark + "{" + open[1].length + ",}\\s*$");
+  let end = lines.length;
+  for (let i = from + 1; i < lines.length; i++) {
+    if (close.test(lines[i])) { end = i; break; }
+  }
+  const used = end - from + (end < lines.length ? 1 : 0);
+
+  const pre = mk("pre");
+  pre.textContent = lines.slice(from + 1, end).join("\n");
+  if (!open[2]) return { node: pre, used: used };
+
+  const wrap = mk("div", "code");
+  const caption = mk("span", "lang");
+  caption.textContent = open[2];
+  wrap.appendChild(caption);
+  wrap.appendChild(pre);
+  return { node: wrap, used: used };
+}
+
+// mdQuote is a run of quoted lines: the marker becomes a left rule and the
+// text keeps its inline styling in the quiet color of a note.
+function mdQuote(lines, from) {
+  const node = mk("blockquote");
+  let i = from;
+  while (i < lines.length && mdQuoteStart(lines[i])) {
+    if (i > from) node.appendChild(document.createElement("br"));
+    mdInline(node, lines[i].replace(/^ {0,3}> ?/, ""));
+    i++;
+  }
+  return { node: node, used: i - from };
+}
+
+// mdBullet is a list line: the marker, the text, and the depth its indent asks
+// for. A nested list is a deeper indent, not a parser.
+function mdBullet(line) {
+  const found = /^(\s*)([-*+]|\d+[.)])\s+(\S.*)$/.exec(line);
+  if (!found) return null;
+  return {
+    ordered: /\d/.test(found[2]),
+    start: parseInt(found[2], 10) || 1,
+    depth: Math.min(Math.floor(found[1].replace(/\t/g, "  ").length / 2), 6),
+    text: found[3],
+  };
+}
+
+// mdList is a run of list lines: one element per marker kind, so an ordered
+// run and an unordered one do not glue into a single list.
+function mdList(lines, from) {
+  const first = mdBullet(lines[from]);
+  const node = mk(first.ordered ? "ol" : "ul");
+  if (first.ordered) node.start = first.start;
+  let i = from;
+  while (i < lines.length) {
+    const item = mdBullet(lines[i]);
+    if (!item || item.ordered !== first.ordered) break;
+    const li = mk("li");
+    if (item.depth) li.style.marginLeft = (item.depth * 16) + "px";
+    mdInline(li, item.text);
+    node.appendChild(li);
+    i++;
+  }
+  return { node: node, used: i - from };
+}
+
+// mdTableStart is a header row over a separator row: the pair is what makes a
+// pipe table a table and not a line with bars in it.
+function mdTableStart(lines, index) {
+  return index + 1 < lines.length && lines[index].includes("|")
+    && mdSeparator(lines[index + 1]) !== null;
+}
+
+// mdSeparator is the alignment of a table head, or null when the row is not a
+// separator.
+function mdSeparator(line) {
+  const text = line.trim();
+  if (!text.includes("-") || !/^[|:\s-]+$/.test(text)) return null;
+  return mdCells(text).map((cell) =>
+    /^:.*:$/.test(cell) ? "center" : /:$/.test(cell) ? "right" : /^:/.test(cell) ? "left" : "");
+}
+
+// mdCells are the cells of a table row: a bar inside a cell rides as \|.
+function mdCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "")
+    .split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+}
+
+// mdTable is a pipe table: the separator row sets the alignment, the header row
+// is the head, and the rows that follow keep their columns.
+function mdTable(lines, from) {
+  const align = mdSeparator(lines[from + 1]);
+  const head = mdCells(lines[from]);
+  const rows = [];
+  let i = from + 2;
+  while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+    rows.push(mdCells(lines[i]));
+    i++;
+  }
+
+  const node = mk("table");
+  const headRow = mk("tr");
+  head.forEach((cell, column) => {
+    const th = mk("th");
+    if (align[column]) th.style.textAlign = align[column];
+    mdInline(th, cell);
+    headRow.appendChild(th);
+  });
+  const thead = mk("thead");
+  thead.appendChild(headRow);
+  node.appendChild(thead);
+
+  const tbody = mk("tbody");
+  rows.forEach((cells) => {
+    const tr = mk("tr");
+    for (let column = 0; column < head.length; column++) {
+      const td = mk("td");
+      if (align[column]) td.style.textAlign = align[column];
+      mdInline(td, cells[column] || "");
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  });
+  node.appendChild(tbody);
+  return { node: node, used: i - from };
+}
+
+// mdInline writes a line into a node with the inline spans the markers ask
+// for. A marker with no closing pair is left exactly as typed, so a streaming
+// answer never loses a character mid-word.
+function mdInline(into, text) {
+  const src = String(text || "");
+  let plain = "";
+  const flush = () => {
+    if (!plain) return;
+    into.appendChild(document.createTextNode(plain));
+    plain = "";
+  };
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "`") {
+      const end = src.indexOf("`", i + 1);
+      if (end > i + 1) {
+        flush();
+        const code = mk("code");
+        code.textContent = src.slice(i + 1, end);
+        into.appendChild(code);
+        i = end;
+        continue;
+      }
+    }
+    if (ch === "~" && src.startsWith("~~", i)) {
+      const end = src.indexOf("~~", i + 2);
+      if (end > i + 2) { mdSpan(into, "del", src.slice(i + 2, end), flush); i = end + 1; continue; }
+    }
+    if ((ch === "*" || ch === "_") && src.startsWith(ch + ch, i)) {
+      const end = src.indexOf(ch + ch, i + 2);
+      if (end > i + 2 && mdBoundary(src, i, end + 2)) {
+        mdSpan(into, "strong", src.slice(i + 2, end), flush);
+        i = end + 1;
+        continue;
+      }
+    }
+    if (ch === "*" || ch === "_") {
+      const end = src.indexOf(ch, i + 1);
+      if (end > i + 1 && mdBoundary(src, i, end + 1)) {
+        mdSpan(into, "em", src.slice(i + 1, end), flush);
+        i = end;
+        continue;
+      }
+    }
+    if (ch === "[") {
+      const link = mdLinkAt(src, i);
+      if (link) { flush(); into.appendChild(link.node); i = link.end; continue; }
+    }
+    plain += ch;
+  }
+  flush();
+}
+
+// mdSpan is one inline span: the text inside it takes the markers too, so a
+// bold lead-in of a sentence is bold and styled.
+function mdSpan(into, tag, text, flush) {
+  flush();
+  const node = mk(tag);
+  mdInline(node, text);
+  into.appendChild(node);
+}
+
+// mdBoundary keeps emphasis out of words: a delimiter glued to a word on
+// either side is a literal, which is how snake_case survives inline styling.
+function mdBoundary(src, open, close) {
+  if (open > 0 && mdWord(src[open - 1])) return false;
+  if (close < src.length && mdWord(src[close])) return false;
+  return true;
+}
+
+function mdWord(ch) { return /[A-Za-z0-9_]/.test(ch); }
+
+// mdLinkAt reads a [label](url) span: an address the browser can follow
+// becomes an anchor that opens in its own tab, anything else stays the text the
+// model wrote.
+function mdLinkAt(src, at) {
+  const label = src.indexOf("]", at);
+  if (label < 0 || src[label + 1] !== "(") return null;
+  const end = src.indexOf(")", label + 2);
+  if (end < 0) return null;
+  const url = mdSafeURL(src.slice(label + 2, end));
+  if (!url) return null;
+
+  const node = mk("a");
+  node.href = url;
+  node.target = "_blank";
+  node.rel = "noopener noreferrer";
+  mdInline(node, src.slice(at + 1, label));
+  return { node: node, end: end };
+}
+
+// mdSafeURL is the address a link may carry: a scheme the browser acts on, or a
+// path of this page. A javascript: address is markup arriving through a link.
+function mdSafeURL(url) {
+  const text = String(url || "").trim();
+  if (/^(https?:|mailto:)/i.test(text)) return text;
+  if (/^(#|\/|\.\/|\.\.\/)/.test(text)) return text;
+  return "";
+}
+
+function flush() {
+  frame = 0;
+  const stick = atBottom();
+  const writeThinking = () => {
+    if (pending.thinking) thinkingChip().grow(pending.thinking);
+  };
+  const writeText = () => {
+    if (!pending.text) return;
+    if (!stream) openAssistant();
+    stream.raw += pending.text;
+    append(stream.body, pending.text);
+  };
+  // A batch keeps the order its first delta arrived in, so a reasoning segment and
+  // an answer that share a frame land on screen in the order the model wrote them.
+  if (pending.order === "text") {
+    writeText();
+    writeThinking();
+  } else {
+    writeThinking();
+    writeText();
+  }
+  pending.text = "";
+  pending.thinking = "";
+  pending.order = "";
+  if (stick) scrollDown();
+}
+
+function schedule() {
+  if (!frame) frame = requestAnimationFrame(flush);
+}
+
+// openAssistant starts the block the next deltas write into. The answer of the
+// model ends the chip run: calls that come after it stack into a new strip.
+function openAssistant() {
+  if (stream && !stream.closed) return stream;
+  breakStrip();
+  const node = document.createElement("div");
+  node.className = "block assistant";
+  const body = document.createElement("div");
+  body.className = "body";
+  node.appendChild(body);
+  transcript().appendChild(node);
+  stream = { node: node, body: body, raw: "", closed: false };
+}
+
+// thinkingChip opens the reasoning chip on the first reasoning delta: reasoning
+// is long, and streaming it into view buries the answer the model is writing,
+// so only the size grows on screen and the text opens on click. The chip stays
+// open only while reasoning is the last thing of the run: a call that lands
+// after it closes the segment, and the next reasoning delta opens its own chip,
+// so thinking runs in sequence with the calls instead of one glued block.
+function thinkingChip() {
+  if (thinkChip) return thinkChip;
+  thinkChip = chip("brain", "thinking", payload("thinking", ""));
+  return thinkChip;
+}
+
+// closeStream ends the answer block and lays its text out as a document: the
+// deltas streamed as plain text, so the answer is parsed once, at the close,
+// instead of once per frame of a moving transcript.
+function closeStream() {
+  if (stream) {
+    mdRender(stream.body, stream.raw);
+    stream.closed = true;
+  }
+  stream = null;
+}
+
+// full is the payload behind a chip: the chip shows one line, the modal shows
+// the whole of it. Nothing of a long result goes into the DOM, so it costs no
+// layout until it is opened.
+const full = new Map();
+let payloadSeq = 0;
+
+function payload(title, args) {
+  const key = "p" + (++payloadSeq);
+  full.set(key, { title: title, args: args || "", live: "", result: "" });
+  return key;
+}
+
+function icon(kind) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", ICONS[kind] || ICONS.tool);
+  svg.appendChild(path);
+  return svg;
+}
+
+// brief is the one line that describes a tool call: the field the user reads for
+// this tool - the command for bash, the path for file tools, the pattern for
+// search. It rides the chip title and the modal head, not the chip face.
+// Arguments that are not a readable object fall back to their raw text.
+function brief(name, argsText) {
+  const raw = String(argsText || "");
+  const args = argsOf(raw);
+  if (!args) return oneLine(raw);
+  const field = (key) => (typeof args[key] === "string" ? args[key] : "");
+  const joined = () => {
+    let text = field("pattern");
+    if (field("path")) text += " in " + field("path");
+    if (field("glob")) text += " (" + field("glob") + ")";
+    return text || raw;
+  };
+  switch (name) {
+    case "bash":
+      return oneLine(field("command") || raw);
+    case "grep":
+    case "find":
+      return oneLine(joined());
+    case "read":
+    case "write":
+    case "replace":
+    case "replace_match":
+    case "insert":
+    case "undo_last_change":
+    case "lsp_diagnostics":
+      return oneLine(field("path") || raw);
+    case "web_search":
+      return oneLine(field("query") || raw);
+    case "web_fetch":
+      return oneLine(field("url") || raw);
+    case "research":
+      return oneLine(field("goal") || raw);
+    case "todo":
+      return oneLine(field("op") || raw);
+    default:
+      return oneLine(raw);
+  }
+}
+
+function oneLine(text) {
+  return String(text || "").replace(/\s+/g, " ").trim();
+}
+
+// argsOf is the parsed arguments of a call, or null when they are not an object.
+// A call the model is still writing is not valid JSON, so the parse falls back to
+// the fields that have arrived closed: the chip shows the path of a write while
+// the write is still growing.
+function argsOf(text) {
+  const raw = String(text || "");
+  try {
+    const args = JSON.parse(raw);
+    return args && typeof args === "object" ? args : null;
+  } catch (e) {
+    return partialArgs(raw);
+  }
+}
+
+// partialArgs reads the closed string fields out of an open JSON document. A
+// value that has not reached its closing quote is not a field yet, so it is
+// left out rather than shown half-written.
+function partialArgs(text) {
+  const out = {};
+  const open = /"([A-Za-z0-9_]+)"[ \t]*:[ \t]*"((?:[^"\\]|\\.)*)"/g;
+  let hit = open.exec(text);
+  while (hit) {
+    if (out[hit[1]] === undefined) out[hit[1]] = unquote(hit[2]);
+    hit = open.exec(text);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+// unquote resolves the escapes of a JSON string body; a body cut mid-escape
+// stays as it arrived.
+function unquote(body) {
+  try {
+    return JSON.parse('"' + body + '"');
+  } catch (e) {
+    return body;
+  }
+}
+
+// baseName is the last segment of a path: the chip face carries the file name,
+// the full path stays in the title.
+function baseName(path) {
+  const clean = String(path || "").replace(/\/+$/, "");
+  return clean.split("/").pop() || "";
+}
+
+function sizeText(size) {
+  const n = Number(size) || 0;
+  if (n >= 1024 * 1024) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+  return n + " B";
+}
+
+function prettyJSON(text) {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch (e) {
+    return text;
+  }
+}
+
+// strip is the row chips stack into: the thinking chip and every tool call of a
+// run share one line and wrap, so a turn costs one row of the transcript instead
+// of one block each. The row lives until the model answers.
+function strip() {
+  if (stripEl) return stripEl;
+  const node = document.createElement("div");
+  node.className = "strip";
+  transcript().appendChild(node);
+  stripEl = node;
+  thinkChip = null;
+  return node;
+}
+
+// breakStrip ends the chip row, so the next chip opens a new one.
+function breakStrip() {
+  stripEl = null;
+  thinkChip = null;
+}
+
+// chip is one compact pill: an icon, a size, and the click that opens the payload
+// behind it. The face carries a mark and a size only; a label goes on it for the
+// tools whose name the user reads off the row, and the full description rides the
+// title attribute.
+function chip(kind, title, key, label) {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.className = "chip";
+  node.title = title;
+  node.appendChild(icon(kind));
+  const state = document.createElement("span");
+  state.className = "state";
+  node.appendChild(state);
+  node.onclick = () => openDetail(key);
+  strip().appendChild(node);
+  // Anything that lands on the row after the reasoning chip closes that chip:
+  // the next reasoning delta opens a new one, so the segments of a run keep the
+  // order the model produced them in.
+  thinkChip = null;
+  scrollDown();
+
+  let labelEl = null;
+  if (label) addLabel(label);
+
+  function addLabel(text) {
+    labelEl = document.createElement("span");
+    labelEl.className = "label";
+    labelEl.textContent = text;
+    node.insertBefore(labelEl, state);
+  }
+
+  return {
+    node: node,
+    state: state,
+    key: key,
+    grow(chunk) {
+      const data = full.get(key);
+      if (!data) return;
+      data.result += chunk;
+      state.textContent = sizeText(data.result.length);
+    },
+    live(chunk) {
+      const data = full.get(key);
+      if (!data) return;
+      data.live += chunk;
+      state.textContent = sizeText(data.live.length);
+    },
+    done(content, isErr) {
+      const data = full.get(key);
+      if (data) data.result = content;
+      state.textContent = sizeText(String(content || "").length);
+      node.className = "chip" + (isErr ? " error" : "");
+    },
+    // setLabel puts the file name on the face and opens the slot for a chip that
+    // started without one: the name of a write arrives with its arguments.
+    setLabel(text) {
+      if (!text) return;
+      if (labelEl) { labelEl.textContent = text; return; }
+      addLabel(text);
+    },
+    // form is the chip of a call the model is writing: the face follows the
+    // arguments as far as they have arrived, and the size counts the arguments.
+    form(name, argsText, bytes, lines) {
+      const data = full.get(key);
+      if (data) data.args = argsText;
+      const face = faceOf(name, argsText);
+      node.title = face.title;
+      this.setLabel(face.label);
+      state.textContent = sizeText(Number(bytes) || 0) + (lines > 1 ? " " + lines + " l" : "");
+      node.className = "chip forming";
+    },
+    // settle is the call starting: the arguments are the settled ones, the
+    // breathing stops, and the size of the running call takes the face.
+    settle(name, argsText) {
+      const data = full.get(key);
+      if (data) data.args = argsText;
+      const face = faceOf(name, argsText);
+      node.title = face.title;
+      this.setLabel(face.label);
+      state.textContent = "";
+      node.className = "chip running";
+    },
+    // cancel is a call the model wrote and never ran.
+    cancel() {
+      node.className = "chip cancelled";
+      state.textContent = "not run";
+    },
+  };
+}
+
+// toolChip is the mark of a call: the tool icon, the file name for a file tool,
+// and the running state on the border. The command of a bash call is not written
+// on the face: it opens on click.
+function toolChip(id, name, argsText) {
+  const face = faceOf(name, argsText);
+  const made = chip(TOOL_ICON[name || "tool"] || "hammer", face.title, payload(face.title, argsText), face.label);
+  made.node.className = "chip running";
+  return made;
+}
+
+// faceOf is the face of a call chip: the title line and the label, read off the
+// tool name and the arguments as far as they have arrived.
+function faceOf(name, argsText) {
+  const tool = name || "tool";
+  const args = argsOf(argsText);
+  return {
+    title: tool + " " + brief(name, argsText),
+    label: FILE_TOOL[tool] ? baseName((args && args.path) || "") : "",
+  };
+}
+
+// forming is the set of calls the model is writing: a chip opens on the first
+// fragment of arguments and breathes until the call starts. A chip is keyed by the
+// call id, and by the tool name while the id has not arrived, so the fragments of
+// one call grow one chip and never two.
+const forming = new Map();
+const growPending = new Map();
+let growFrame = 0;
+
+// growTool opens the chip of a call the model is writing, or grows the open one.
+// The face is drawn at once on the first fragment, then redrawn once per frame:
+// fragments arrive faster than a reader can use them, and a browser stops calling
+// the frame clock in a hidden tab, so the first fragment must not wait for it.
+function growTool(data) {
+  const key = formingKey(data.id, data.name);
+  let made = forming.get(key);
+  if (!made && data.name) {
+    // The id of a streamed call can arrive after its first fragment. The chip
+    // opened under the tool name is that same call, so it moves under the id.
+    const nameKey = formingKey("", data.name);
+    made = forming.get(nameKey);
+    if (made) forming.delete(nameKey);
+  }
+
+  const fresh = !made;
+  if (fresh) {
+    closeStream();
+    made = toolChip(data.id, data.name, data.args || "");
+    made.form(data.name, data.args || "", data.bytes, data.lines);
+  }
+  forming.set(key, made);
+  if (fresh) return;
+
+  growPending.set(made, { name: data.name, args: data.args || "", bytes: data.bytes, lines: data.lines });
+  if (!growFrame) growFrame = requestAnimationFrame(flushGrow);
+}
+
+function flushGrow() {
+  growFrame = 0;
+  // The batch leaves the registry before it is drawn: a chip that throws on a bad
+  // payload must not poison every frame after it.
+  const batch = new Map(growPending);
+  growPending.clear();
+  batch.forEach((state, made) => made.form(state.name, state.args, state.bytes, state.lines));
+}
+
+// takeForming hands the chip of a forming call to the run that settled it, and
+// stops the breathing.
+function takeForming(id, name) {
+  const key = forming.has(formingKey(id, name)) ? formingKey(id, name) : formingKey("", name);
+  const made = forming.get(key);
+  if (!made) return null;
+  forming.delete(key);
+  growPending.delete(made);
+  return made;
+}
+
+// sealForming ends every chip that is still forming: the model has stopped
+// writing, so a call whose arguments never settled was cut short, not run. A
+// lost tool_start must not leave a chip breathing for the rest of the run.
+function sealForming() {
+  forming.forEach((made) => made.cancel());
+  dropForming();
+}
+
+// sealRunning ends the calls that started and never answered: the run is over, so
+// a chip that is still running was cut short, not left running.
+function sealRunning() {
+  cards.forEach((made) => made.cancel());
+  cards.clear();
+}
+
+// dropForming forgets the forming chips of a transcript that is being replaced.
+function dropForming() {
+  forming.clear();
+  growPending.clear();
+}
+
+function formingKey(id, name) {
+  return id ? "i:" + id : "n:" + (name || "");
+}
+
+// openDetail is the click target of a chip: the chip carries a mark the user
+// scans, the modal carries the args, the live output and the result in full.
+function openDetail(key) {
+  const data = full.get(key);
+  if (!data) return;
+  const body = $("modalBody");
+  body.textContent = "";
+  const section = (title, text) => {
+    if (!text) return;
+    const h = document.createElement("h4");
+    h.textContent = title;
+    body.appendChild(h);
+    const pre = document.createElement("pre");
+    pre.textContent = text;
+    body.appendChild(pre);
+  };
+  section("args", prettyJSON(data.args));
+  section("output", data.live);
+  section("result", data.result);
+  if (!body.childNodes.length) section("result", "(empty)");
+  $("modalTitle").textContent = data.title;
+  $("modal").showModal();
+}
+
+const cards = new Map();
+
+function setTodo(plan) {
+  const items = (plan && plan.items) || [];
+  const closed = items.filter((item) => item.status === "completed" || item.status === "abandoned").length;
+  $("todoTitle").textContent = items.length ? "Todo " + closed + "/" + items.length : "Todo";
+  if (!items.length) { $("todo").textContent = "no plan"; return; }
+  const list = document.createElement("ul");
+  items.forEach((item) => {
+    const li = document.createElement("li");
+    li.textContent = item.phase ? item.phase + ": " + item.text : item.text;
+    if (item.status === "completed" || item.status === "abandoned") li.className = "done";
+    if (item.status === "in_progress") li.className = "active";
+    list.appendChild(li);
+  });
+  $("todo").textContent = "";
+  $("todo").appendChild(list);
+}
+
+// carriesTodoPlan reports whether a todo result states the list: every settled
+// summary carries the progress line, and a call the harness never settled
+// answers with a stub that has none.
+function carriesTodoPlan(content) {
+  return String(content || "").split("\n").some((line) => {
+    const text = line.trim();
+    return text.startsWith("Overall:") || text === "Todo list is empty." || text === "Todo list cleared.";
+  });
+}
+
+// todoPlan reads the plan out of a todo tool result: the phase headings and
+// their checklist rows, the text format the tool writes. The remaining-items
+// head lists the same tasks again, and a child report follows the plan behind a
+// blank line, so both end it there.
+function todoPlan(content) {
+  const phases = [];
+  let inRemaining = false;
+  for (const line of String(content || "").split("\n")) {
+    const text = line.trim();
+    if (text === "") break;
+    if (text.startsWith("Errors: ") || text.startsWith("Overall:")) {
+      inRemaining = false;
+      continue;
+    }
+    if (text.startsWith("Remaining items")) {
+      inRemaining = true;
+      continue;
+    }
+    if (inRemaining) continue;
+    const task = todoRow(line);
+    if (task) {
+      // Checklist rows always follow a heading; without one this is no plan.
+      if (phases.length) phases[phases.length - 1].items.push(task);
+      continue;
+    }
+    if (text.endsWith(":")) phases.push({ phase: text.slice(0, -1), items: [] });
+  }
+
+  const items = [];
+  phases.forEach((phase) => {
+    phase.items.forEach((task) => items.push({ phase: phase.phase, text: task.text, status: task.status }));
+  });
+  return { items: items };
+}
+
+// todoRow is one checklist row of the summary: the marker sets the status, and
+// the trailing tag names the task in progress or dropped.
+function todoRow(line) {
+  const row = /^ {2}- \[( |X)\] (.+)$/.exec(line);
+  if (!row) return null;
+  let text = row[2].trim();
+  let status = row[1] === "X" ? "completed" : "pending";
+  if (text.endsWith(" (in progress)")) {
+    text = text.slice(0, -" (in progress)".length);
+    status = "in_progress";
+  } else if (text.endsWith(" (dropped)")) {
+    text = text.slice(0, -" (dropped)".length);
+    status = "abandoned";
+  }
+  if (!text) return null;
+  return { text: text, status: status };
+}
+
+// hydrateTodo takes the plan of the last todo result the history carries.
+function hydrateTodo(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== "tool" || m.name !== "todo" || !carriesTodoPlan(m.content)) continue;
+    setTodo(todoPlan(m.content));
+    return;
+  }
+}
+
+// replay draws a snapshot: the history is read, so it is written once, not
+// streamed. Tool calls keep a chip, the same shape as a live run, and the
+// result of a call fills the chip its call opened.
+function replay(messages, offset) {
+  transcript().textContent = "";
+  closeStream();
+  breakStrip();
+  full.clear();
+  cards.clear();
+  dropForming();
+  // A window that is not the whole history says what it left above the screen.
+  if (offset > 0) {
+    meta(offset + " earlier messages are not shown");
+  }
+  messages.forEach((m) => {
+    if (m.role === "system") return;
+    if (m.role === "tool") {
+      const made = cards.get(m.tool_call_id) || toolChip(m.tool_call_id, m.name || "tool", "");
+      made.done(m.content || "", false);
+      cards.delete(m.tool_call_id);
+      return;
+    }
+    const images = m.images || [];
+    const calls = m.tool_calls || [];
+    // A live run opens an answer block on the first delta, so a message that only
+    // carries calls gets chips and no box: the box is for text, the calls are not.
+    if (String(m.content || "").trim() || images.length) {
+      const entry = block(m.role, m.role);
+      // An answer is markdown, a prompt is text: the same split the TUI keeps.
+      if (m.role === "assistant") mdRender(entry.body, m.content);
+      else render(entry.body, m.content);
+      imageTags(entry.body, images);
+    }
+    calls.forEach((call) => {
+      cards.set(call.id, toolChip(call.id, call.name, call.args));
+    });
+  });
+  hydrateTodo(messages);
+}
+
+// report shows a server report as a collapsed block: it is there when asked
+// for, and it never owns the screen.
+function report(title, text) {
+  const node = document.createElement("details");
+  node.className = "block report";
+  const summary = document.createElement("summary");
+  summary.textContent = title;
+  node.appendChild(summary);
+  const body = document.createElement("pre");
+  body.textContent = text;
+  node.appendChild(body);
+  breakStrip();
+  transcript().appendChild(node);
+  scrollDown();
+}
+
+// showSpeed puts the endpoint rates in the header, beside the context share: the
+// reading describes the endpoint, not the answer it produced, and a rate that
+// lands mid-turn must not push the transcript around.
+function showSpeed(data) {
+  $("speed").textContent = speedText(data);
+}
+
+// speedText is the rates in the short form: p for prefill, d for decode. A rate
+// the endpoint did not report is left out.
+function speedText(data) {
+  const parts = [];
+  if (data.prefill_tok_s > 0) parts.push("p " + rateText(data.prefill_tok_s));
+  if (data.decode_tok_s > 0) parts.push("d " + rateText(data.decode_tok_s));
+  return parts.length ? parts.join(" ") + " tok/s" : "";
+}
+
+function rateText(value) {
+  if (value >= 1000) return (value / 1000).toFixed(1) + "k";
+  return value >= 100 ? String(Math.round(value)) : value.toFixed(1);
+}
+
+// showCtx puts the size of the request in the header: the share of the model
+// window the prompt takes is the number that decides a compaction, so it stays
+// on screen rather than in a report block.
+function showCtx(totals) {
+  const el = $("ctx");
+  const window = (totals && totals.context_window) || 0;
+  const used = (totals && totals.window_used) || 0;
+  if (!window || !used) {
+    el.textContent = "";
+    el.className = "state";
+    return;
+  }
+  el.textContent = "ctx " + Math.round(used * 100) + "% "
+    + kfmt(totals.prompt_tokens) + "/" + kfmt(window);
+  el.className = "state" + (used >= 0.85 ? " warn" : "");
+}
+
+function kfmt(value) {
+  return value >= 1000 ? (value / 1000).toFixed(value >= 10000 ? 0 : 1) + "k" : String(value);
+}
+
+// refreshCtx seeds the header before the first turn: the dry run costs one
+// compile and answers with the request the agent is about to send.
+function refreshCtx() {
+  command("analyze_request", { dry_run: true }).then((r) => {
+    if (r.success) showCtx(r.data.report && r.data.report.totals);
+  });
+}
+
+function refreshState() {
+  command("get_state").then((r) => {
+    if (!r.success) return;
+    const s = r.data;
+    running = !!s.running;
+    $("runstate").className = "dot" + (s.running ? " on" : "");
+    $("status").textContent = [
+      s.model,
+      s.running ? "running" : "idle",
+      s.steer ? "steer " + s.steer : "",
+      s.follow_up ? "queue " + s.follow_up : "",
+      s.usage ? "tok " + (s.usage.prompt_tokens || 0) + "/" + (s.usage.completion_tokens || 0) : "",
+      s.session_path ? s.session_path.split("/").pop() : "",
+    ].filter(Boolean).join("  |  ");
+  });
+}
+
+function loadModels() {
+  command("list_models").then((r) => {
+    if (!r.success) return;
+    const select = $("models");
+    select.textContent = "";
+    (r.data || []).forEach((m) => {
+      const option = document.createElement("option");
+      option.value = m.id;
+      option.textContent = m.id;
+      select.appendChild(option);
+    });
+  });
+}
+
+function loadCommands() {
+  command("get_commands").then((r) => {
+    if (r.success) slash = r.data.slash || [];
+  });
+}
+
+// submit sends the draft: a slash line becomes a protocol command, anything
+// else is a prompt with the attachments the page picked up.
+function submit() {
+  const text = $("input").value;
+  if (!text.trim() && !$("image").files.length) return;
+  const draft = text.trim();
+  $("input").value = "";
+
+  if (draft.startsWith("/")) {
+    runSlash(draft);
+    return;
+  }
+
+  const params = { message: draft, mode: $("mode").value || undefined };
+  attachImages().then((images) => {
+    if (images.length) params.images = images;
+    imageTags(meta("> " + draft), images);
+    command("prompt", params).then((r) => {
+      if (!r.success) meta(r.error.code + ": " + r.error.message, "error");
+      refreshState();
+    });
+  });
+}
+
+function attachImages() {
+  const files = Array.from($("image").files || []);
+  $("image").value = "";
+  return Promise.all(files.map((file) => new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      // The data URL carries the type the browser read off the file: the server
+      // sniffs the bytes and ships its own, and the page echo shows the picture
+      // before the answer arrives.
+      const url = String(reader.result);
+      const head = url.slice(0, url.indexOf(","));
+      resolve({
+        filename: file.name,
+        mime: (head.split(":")[1] || "").split(";")[0],
+        data_b64: url.split(",")[1] || "",
+      });
+    };
+    reader.readAsDataURL(file);
+  })));
+}
+
+function runSlash(line) {
+  const space = line.indexOf(" ");
+  const name = (space < 0 ? line.slice(1) : line.slice(1, space)).replace(/^\//, "");
+  const args = space < 0 ? "" : line.slice(space + 1).trim();
+  const spec = slash.find((s) => s.name === name);
+  if (!spec) { meta("unknown command /" + name + " (try /help)"); return; }
+
+  meta("/" + name + (args ? " " + args : ""));
+  const done = (r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    report("/" + name, JSON.stringify(r.data, null, 2));
+  };
+
+  switch (name) {
+    case "inspector": command("analyze_request").then(done); break;
+    case "model": command("set_model", { model: args }).then(done); loadModels(); break;
+    case "models": command("list_models").then(done); break;
+    case "bash": command("bash", { command: args }).then(done); break;
+    case "rtk": command("rtk", { action: args }).then(done); break;
+    case "research": command("research", { goal: args }).then(done); break;
+    case "detect-lang": command("detect_lang").then(done); break;
+    case "new": newSession(); break;
+    case "resume": resumeSlash(args); break;
+    case "abort": command("abort").then(refreshState); break;
+    case "help": report("/help", slash.map((s) => "/" + s.name + (s.args ? " " + s.args : "") + " - " + s.help).join("\n")); break;
+    case "quit": meta("close this tab to quit"); break;
+    default: meta("/" + name + " is not wired in this client");
+  }
+}
+
+// loadHistory draws the tail of the conversation. The first page is also a probe
+// of the history's size: a session longer than the window answers with its head,
+// so the tail is asked for in a second read and the head stays off screen.
+function loadHistory() {
+  return command("get_messages", { offset: 0, limit: HISTORY_WINDOW }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    const page = r.data;
+    const total = page.total || 0;
+    if (total > (page.messages || []).length) {
+      const offset = Math.max(0, total - HISTORY_WINDOW);
+      return command("get_messages", { offset: offset, limit: HISTORY_WINDOW }).then((tail) => {
+        if (!tail.success) { replay(page.messages || [], page.offset); return; }
+        replay(tail.data.messages || [], tail.data.offset);
+      });
+    }
+    replay(page.messages || [], page.offset);
+  });
+}
+
+// startSession is what a session switch leaves on screen: the conversation that
+// was replaced is gone from the model's context, so it goes off screen as well,
+// and the history of the file that was opened takes its place.
+function startSession(note) {
+  transcript().textContent = "";
+  full.clear();
+  cards.clear();
+  dropForming();
+  closeStream();
+  breakStrip();
+  setTodo(null);
+
+  return loadHistory().then(() => {
+    meta(note);
+    refreshState();
+    refreshCtx();
+  });
+}
+
+// noteRow is a line of the modal that is not a row to pick.
+function noteRow(text) {
+  const node = mk("p");
+  node.textContent = text;
+
+  return node;
+}
+
+// showSessions is the picker: the list command describes every session file of
+// this project, and one click on a row switches the conversation to it. A running
+// turn is refused by the server, so the rows say so instead of dying on a click.
+function showSessions() {
+  return command("list_sessions").then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    sessions = r.data.sessions || [];
+    const body = $("modalBody");
+    body.textContent = "";
+    if (!sessions.length) {
+      body.appendChild(noteRow("no sessions for this project yet"));
+    }
+    sessions.forEach((s) => body.appendChild(sessionRow(s)));
+    $("modalTitle").textContent = "sessions (" + sessions.length + ")"
+      + (running ? " - a turn is running" : "");
+    $("modal").showModal();
+  });
+}
+
+// sessionRow is one pickable session: its title is the first line of the
+// conversation, its facts line is the date, the size and the model.
+function sessionRow(s) {
+  const row = mk("button", "session" + (s.active ? " active" : ""));
+  row.type = "button";
+  row.title = s.path;
+  row.disabled = running;
+
+  const title = mk("span", "title");
+  title.textContent = s.first_text || s.name;
+  row.appendChild(title);
+
+  const facts = mk("span", "facts");
+  facts.textContent = [
+    new Date(s.modified_at).toLocaleString(),
+    s.messages + " msg",
+    s.model || "",
+    s.active ? "active" : "",
+  ].filter(Boolean).join("  |  ");
+  row.appendChild(facts);
+
+  row.onclick = () => {
+    $("modal").close();
+    resumeSession(s.path);
+  };
+
+  return row;
+}
+
+function resumeSession(path) {
+  return command("resume_session", { path: path }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    startSession("resumed " + r.data.session_path);
+  });
+}
+
+function newSession() {
+  return command("new_session").then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    startSession("new session: " + r.data.session_path);
+  });
+}
+
+// resumeSlash is /resume: no argument opens the picker, a number opens the row of
+// the list the picker last showed, the way the terminal resolves it.
+function resumeSlash(args) {
+  if (!args) { showSessions(); return; }
+  const pos = parseInt(args, 10);
+  if (!Number.isInteger(pos) || pos < 1 || pos > sessions.length) {
+    meta("usage: /resume opens the picker, /resume <number> opens one");
+    return;
+  }
+  resumeSession(sessions[pos - 1].path);
+}
+
+$("send").onclick = submit;
+$("input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+});
+$("abort").onclick = () => command("abort").then(refreshState);
+$("new").onclick = newSession;
+$("sessions").onclick = showSessions;
+$("inspector").onclick = () => command("analyze_request").then((r) => {
+  if (r.success) report("verdict " + r.data.verdict, JSON.stringify(r.data.report, null, 2));
+  else meta(r.error.message, "error");
+});
+$("rtk").onclick = () => command("rtk", { action: "stats" }).then((r) => report("rtk", JSON.stringify(r.data, null, 2)));
+$("lang").onclick = () => command("detect_lang").then((r) => report("language", JSON.stringify(r.data, null, 2)));
+$("models").onchange = (e) => command("set_model", { model: e.target.value }).then(refreshState);
+$("modalClose").onclick = () => $("modal").close();
+
+// The stream carries everything the agent does. The server keeps no per-connection
+// history to replay, so a reconnect keeps the transcript it has and a gap is
+// closed only by a reload.
+function listen() {
+  const source = new EventSource("/events?token=" + encodeURIComponent(token));
+  source.onopen = () => { $("status").textContent = "connected"; refreshState(); };
+  source.onerror = () => { $("status").textContent = "reconnecting"; closeStream(); };
+
+  source.onmessage = (event) => apply(JSON.parse(event.data));
+  // Named SSE records are dispatched by their own name, so every protocol
+  // event type is registered as a named listener.
+  ["agent_start", "turn_start", "text_delta", "thinking_delta", "toolcall_delta",
+   "message_end", "tool_start", "tool_update", "tool_end", "turn_end", "agent_end",
+   "agent_settled", "request_report", "speed_report", "queue_update",
+   "model_change", "log"].forEach((type) => {
+    source.addEventListener(type, (event) => apply(JSON.parse(event.data)));
+  });
+}
+
+function apply(event) {
+  const data = event.data || {};
+  // A structural event must not overtake the deltas that streamed before it: the
+  // pending frame is written first, so the transcript keeps the event order.
+  if (frame && event.type !== "text_delta" && event.type !== "thinking_delta") flush();
+  switch (event.type) {
+    case "text_delta":
+      if (!pending.text && !pending.thinking) pending.order = "text";
+      pending.text += data.text;
+      schedule();
+      break;
+    case "thinking_delta":
+      if (!pending.text && !pending.thinking) pending.order = "thinking";
+      pending.thinking += data.thinking;
+      schedule();
+      break;
+    case "toolcall_delta":
+      growTool(data);
+      break;
+    case "tool_start": {
+      closeStream();
+      const argsText = data.args ? JSON.stringify(data.args) : "";
+      const made = takeForming(data.id, data.name) || toolChip(data.id, data.name, argsText);
+      made.settle(data.name, argsText);
+      cards.set(data.id, made);
+      break;
+    }
+    case "tool_update": {
+      const card = cards.get(data.id);
+      if (card) card.live(data.text);
+      break;
+    }
+    case "tool_end": {
+      const content = (data.is_error ? "error: " : "") + (data.content || "");
+      // A call answered without starting was cut short: its forming chip takes
+      // the answer, so the row shows one chip and not a call that never ended.
+      const card = cards.get(data.id) || takeForming(data.id, data.name) || toolChip(data.id, data.name, "");
+      card.done(content, data.is_error);
+      cards.delete(data.id);
+      if (data.name === "todo" && carriesTodoPlan(data.content)) setTodo(todoPlan(data.content));
+      break;
+    }
+    case "request_report":
+      if (data.report) showCtx(data.report.totals);
+      break;
+    case "speed_report":
+      showSpeed(data);
+      break;
+    case "log":
+      meta("[" + data.level + "] " + data.message, data.level === "error" ? "error" : "");
+      break;
+    case "turn_start":
+      // A new turn is the model writing again: a chip left forming by the last
+      // turn is a call that never ran.
+      sealForming();
+      break;
+    case "agent_end":
+      // The run is over: a call whose arguments never settled never ran, and a
+      // call that started without an answer was cut short with the run.
+      sealForming();
+      sealRunning();
+      break;
+    case "turn_end":
+    case "agent_settled":
+      // Every call of the turn has started by now, so a chip left forming is a
+      // call whose arguments never settled: it stops here, not at the run's end.
+      sealForming();
+      closeStream();
+      refreshState();
+      break;
+    case "model_change":
+      $("models").value = data.model;
+      refreshState();
+      break;
+    default:
+      break;
+  }
+}
+
+loadHistory();
+loadModels();
+loadCommands();
+refreshState();
+refreshCtx();
+listen();
+setInterval(refreshState, 5000);
+</script>
+</body>
+</html>

@@ -507,9 +507,10 @@ func TestModelNewSessionClearsTranscript(t *testing.T) {
 	}
 }
 
-// TestModelResumeOpensNumberedSession drives the picker: the list response is
-// numbered on screen, "/resume 2" turns the number back into that path, and the
-// resume response clears the transcript of the conversation being left.
+// TestModelResumeOpensNumberedSession drives the picker: the list response opens
+// it, "/resume 2" turns the number back into the second row's path, and the
+// resume response clears the conversation being left and asks for the history of
+// the file that was opened.
 func TestModelResumeOpensNumberedSession(t *testing.T) {
 	t.Parallel()
 
@@ -528,10 +529,10 @@ func TestModelResumeOpensNumberedSession(t *testing.T) {
 			`{"path":"/tmp/proj-b.jsonl","name":"proj-b","modified_at":"2026-12-08T18:00:00Z","messages":7,"first_text":"second session","active":true}]}`),
 	})
 
-	got := transcript(m)
-	for _, want := range []string{"sessions (2)", "first session", "second session", "(active)"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("transcript is missing %q in:\n%s", want, got)
+	picked := renderMenu(m.menu, false)
+	for _, want := range []string{"sessions", "first session", "second session", "(active)"} {
+		if !strings.Contains(picked, want) {
+			t.Fatalf("picker is missing %q in:\n%s", want, picked)
 		}
 	}
 
@@ -553,12 +554,206 @@ func TestModelResumeOpensNumberedSession(t *testing.T) {
 		Data:    json.RawMessage(`{"session_path":"/tmp/proj-b.jsonl"}`),
 	})
 
-	got = transcript(m)
+	got := transcript(m)
 	if strings.Contains(got, "old conversation") {
 		t.Fatalf("transcript = %q, want the old conversation cleared", got)
 	}
 	if !strings.Contains(got, "/tmp/proj-b.jsonl") {
 		t.Fatalf("transcript = %q, want the resumed session path", got)
+	}
+
+	history := h.nextCommandDecoded(t)
+	if history.Type != protocol.CmdGetMessages {
+		t.Fatalf("command type = %q, want %q", history.Type, protocol.CmdGetMessages)
+	}
+	if !strings.Contains(string(history.Params), `"limit":80`) {
+		t.Fatalf("params = %s, want the tail window of the conversation", history.Params)
+	}
+}
+
+// TestModelSessionPickerWalksAndOpens drives the picker with keys: the arrows
+// move the selection, enter opens the selected session, escape closes the picker,
+// and the draft the user typed is never rewritten by a row.
+func TestModelSessionPickerWalksAndOpens(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.input.SetValue("a draft the picker must not touch")
+
+	m.pending["list_sessions-1"] = pendingListSessions
+	m.handleResponse(protocol.Response{
+		ID:      "list_sessions-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdListSessions,
+		Success: true,
+		Data: json.RawMessage(`{"sessions":[` +
+			`{"path":"/tmp/proj-a.jsonl","name":"proj-a","modified_at":"2026-12-08T19:00:00Z","messages":3,"first_text":"first session"},` +
+			`{"path":"/tmp/proj-b.jsonl","name":"proj-b","modified_at":"2026-12-08T18:00:00Z","messages":7,"first_text":"second session"}]}`),
+	})
+	if !m.menu.open() {
+		t.Fatal("the list response must open the picker")
+	}
+
+	updated, _ := m.Update(keyMsg("down"))
+	m = updated.(Model)
+	if m.menu.selected().path != "/tmp/proj-b.jsonl" {
+		t.Fatalf("selected row = %q, want the second session", m.menu.selected().path)
+	}
+	if got := m.input.Value(); got != "a draft the picker must not touch" {
+		t.Fatalf("draft = %q, want it untouched by the picker", got)
+	}
+
+	updated, _ = m.Update(keyMsg("enter"))
+	m = updated.(Model)
+	if m.menu.open() {
+		t.Fatal("enter opens a session, so the picker must close")
+	}
+	command := h.nextCommandDecoded(t)
+	if command.Type != protocol.CmdResumeSession {
+		t.Fatalf("command type = %q, want %q", command.Type, protocol.CmdResumeSession)
+	}
+	if !strings.Contains(string(command.Params), "/tmp/proj-b.jsonl") {
+		t.Fatalf("params = %s, want the selected session path", command.Params)
+	}
+
+	updated, _ = m.Update(keyMsg("down"))
+	m = updated.(Model)
+	updated, _ = m.Update(keyMsg("esc"))
+	m = updated.(Model)
+	if m.menu.open() {
+		t.Fatal("escape must close the picker")
+	}
+}
+
+// TestModelReplaysSessionHistory pins the replay: the stored conversation of a
+// session lands in the transcript as the shapes a live run draws, and a call the
+// history carries a result for is drawn settled.
+func TestModelReplaysSessionHistory(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	m.pending["get_messages-1"] = pendingMessages
+	m.handleResponse(protocol.Response{
+		ID:      "get_messages-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdGetMessages,
+		Success: true,
+		Data: json.RawMessage(`{"messages":[` +
+			`{"role":"user","content":"read the file"},` +
+			`{"role":"assistant","content":"","tool_calls":[{"id":"c1","name":"bash","args":{"command":"go build"}}]},` +
+			`{"role":"tool","tool_call_id":"c1","name":"bash","content":"build ok"},` +
+			`{"role":"assistant","content":"It is a Go file."}]}`),
+	})
+
+	got := transcript(m)
+	for _, want := range []string{"read the file", "go build", "build ok", "It is a Go file."} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("transcript is missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "running") {
+		t.Fatalf("transcript = %q, want no call left running", got)
+	}
+}
+
+// TestModelReplaySkipsEmptyMessages pins the shape of a replay: a message with
+// neither text, nor attachments, nor calls draws no block, the way a live run
+// opens an answer only on its first delta.
+func TestModelReplaySkipsEmptyMessages(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	m.pending["get_messages-1"] = pendingMessages
+	m.handleResponse(protocol.Response{
+		ID:      "get_messages-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdGetMessages,
+		Success: true,
+		Data: json.RawMessage(`{"messages":[` +
+			`{"role":"user","content":"keep me"},` +
+			`{"role":"assistant","content":""},` +
+			`{"role":"user","content":""},` +
+			`{"role":"assistant","content":"the answer"}]}`),
+	})
+
+	if len(m.blocks) != 2 {
+		t.Fatalf("blocks = %d, want the two messages that carry text:\n%s", len(m.blocks), transcript(m))
+	}
+}
+
+// TestModelReplayMarksAttachments pins what a replayed prompt with a picture
+// says: the terminal draws no picture, so the name and the size of the file stand
+// in for it, and the text of the prompt keeps its place.
+func TestModelReplayMarksAttachments(t *testing.T) {
+	t.Parallel()
+
+	m, _ := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	m.pending["get_messages-1"] = pendingMessages
+	m.handleResponse(protocol.Response{
+		ID:      "get_messages-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdGetMessages,
+		Success: true,
+		Data: json.RawMessage(`{"messages":[{"role":"user","content":"look at this",` +
+			`"images":[{"mime":"image/png","data_b64":"iVBORw0KGgo=","filename":"photo.png"}]}]}`),
+	})
+
+	got := transcript(m)
+	for _, want := range []string{"look at this", "[attached photo.png, 8 B]"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("transcript is missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+// TestModelHistoryAsksForTheTail pins the paging: a history longer than the
+// window is answered with its head, so the tail is asked for under its own key,
+// and the page that reaches the screen says what sits above it.
+func TestModelHistoryAsksForTheTail(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.resize(tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	m.pending["get_messages-1"] = pendingMessages
+	m.handleResponse(protocol.Response{
+		ID:      "get_messages-1",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdGetMessages,
+		Success: true,
+		Data:    json.RawMessage(`{"messages":[{"role":"user","content":"the head"}],"total":200,"offset":0}`),
+	})
+
+	tail := h.nextCommandDecoded(t)
+	if tail.Type != protocol.CmdGetMessages {
+		t.Fatalf("command type = %q, want the tail of the conversation", tail.Type)
+	}
+	if !strings.Contains(string(tail.Params), `"offset":120`) {
+		t.Fatalf("params = %s, want the window that ends at the tail", tail.Params)
+	}
+	if got := transcript(m); strings.Contains(got, "the head") {
+		t.Fatalf("transcript = %q, want the head kept off screen", got)
+	}
+
+	m.pending["get_messages-2"] = pendingHistoryTail
+	m.handleResponse(protocol.Response{
+		ID:      "get_messages-2",
+		Type:    protocol.ResponseType,
+		Command: protocol.CmdGetMessages,
+		Success: true,
+		Data:    json.RawMessage(`{"messages":[{"role":"assistant","content":"the tail"}],"total":200,"offset":120}`),
+	})
+
+	got := transcript(m)
+	if !strings.Contains(got, "the tail") || !strings.Contains(got, "120 earlier messages are not shown") {
+		t.Fatalf("transcript = %q, want the tail and the marker of what is above it", got)
 	}
 }
 

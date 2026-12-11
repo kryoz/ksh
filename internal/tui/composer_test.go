@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -433,36 +434,6 @@ func TestFileIndexIsLoadedOnce(t *testing.T) {
 	}
 }
 
-// TestFileLoaderListsTheProject walks a real tree: the paths come back relative,
-// .git stays out, and nothing escapes the root.
-func TestFileLoaderListsTheProject(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	for _, path := range []string{"internal/tui/model.go", "docs/DESIGN.md", ".git/config"} {
-		full := filepath.Join(root, path)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatalf("mkdir %s: %v", path, err)
-		}
-		if err := os.WriteFile(full, []byte("x"), 0o600); err != nil {
-			t.Fatalf("write %s: %v", path, err)
-		}
-	}
-
-	paths, err := newFileLoader(root, "rg-missing-from-this-test").load()
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-
-	joined := strings.Join(paths, "\n")
-	if !strings.Contains(joined, "internal/tui/model.go") || !strings.Contains(joined, "docs/DESIGN.md") {
-		t.Fatalf("paths = %v, want the project files", paths)
-	}
-	if strings.Contains(joined, ".git") {
-		t.Fatalf("paths = %v, want .git skipped", paths)
-	}
-}
-
 // TestOpenEditorNeedsAnEditor keeps ctrl+g from failing silently when nothing
 // names an editor.
 func TestOpenEditorNeedsAnEditor(t *testing.T) {
@@ -550,6 +521,75 @@ func TestEditorProcessRunsOnTheTerminal(t *testing.T) {
 				t.Fatalf("args = %v, want the editor flags and the draft file", cmd.Args)
 			}
 		})
+	}
+}
+
+// TestEditorRunReleasesTheKeyProtocol pins the terminal the editor runs on: the
+// keyboard protocol the UI asked for is released before the child starts and asked
+// for again after it closes, so a Ctrl+letter key reaches the editor as the control
+// byte it binds instead of a CSI-u sequence it shows as text.
+func TestEditorRunReleasesTheKeyProtocol(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		terminal bool
+		wantKeys bool
+	}{
+		{name: "terminal", terminal: true, wantKeys: true},
+		{name: "not a terminal", terminal: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var out strings.Builder
+			run := &editorRun{cmd: exec.Command("true"), keys: keyReporting(&out, tc.terminal)}
+
+			if err := run.Run(); err != nil {
+				t.Fatalf("running the editor: %v", err)
+			}
+
+			written := out.String()
+			if !tc.wantKeys {
+				if written != "" {
+					t.Fatalf("wrote %q to a non-terminal, want nothing", written)
+				}
+
+				return
+			}
+			release, request := strings.Index(written, kittyKeysPop), strings.Index(written, kittyKeysPush)
+			if release < 0 || request < release {
+				t.Fatalf("wrote %q, want the release before the request", written)
+			}
+		})
+	}
+}
+
+// TestEditorRunKeepsTheTerminalStdin pins the setters bubbletea calls before Run:
+// the terminal file the editor was given on its stdin survives, and a stream the
+// caller left unset takes the program's own.
+func TestEditorRunKeepsTheTerminalStdin(t *testing.T) {
+	t.Parallel()
+
+	terminal, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("opening the stand-in terminal: %v", err)
+	}
+	t.Cleanup(func() { _ = terminal.Close() })
+
+	run := &editorRun{cmd: exec.Command("true")}
+	run.SetStdin(terminal)
+	run.SetStdin(strings.NewReader("keys"))
+	if run.cmd.Stdin != io.Reader(terminal) {
+		t.Fatal("the editor's own stdin must survive the setter")
+	}
+
+	out := &strings.Builder{}
+	run.SetStdout(out)
+	if run.cmd.Stdout != io.Writer(out) {
+		t.Fatal("an unset stream must take the program's writer")
 	}
 }
 

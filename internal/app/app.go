@@ -20,6 +20,7 @@ import (
 	"github.com/kryoz/ksh/internal/child"
 	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/files"
 	"github.com/kryoz/ksh/internal/lsp"
 	"github.com/kryoz/ksh/internal/prompt"
 	"github.com/kryoz/ksh/internal/provider"
@@ -486,6 +487,13 @@ func (a *App) ListSessions() ([]session.Summary, error) {
 	return session.List(dir, prefix, active)
 }
 
+// ListFiles returns the project files a client completes @ mentions from, as
+// project-relative slash paths. It backs the list_files command, so the terminal
+// and the web client offer the same candidates.
+func (a *App) ListFiles(ctx context.Context) ([]string, error) {
+	return files.New(a.root, "").Load(ctx)
+}
+
 // ResumeSession switches the running agent to an existing session file of this
 // project and returns its path. It backs the resume_session command.
 func (a *App) ResumeSession(path string) (string, error) {
@@ -511,15 +519,21 @@ func (a *App) ResumeSession(path string) (string, error) {
 }
 
 // openAsSession opens path as the agent's session and closes the file the agent
-// used before, so a running client switches conversations without a restart.
+// used before, so a running client switches conversations without a restart. A
+// turn in progress refuses the switch: its messages would be split over two
+// files, and the todo list of the replaced conversation would be swapped under it.
 func (a *App) openAsSession(path string) (string, error) {
 	sess, err := session.Open(path)
 	if err != nil {
 		return "", err
 	}
 
-	previous := a.Agent.Session()
-	a.Agent.SetSession(sess)
+	previous, ok := a.Agent.TrySetSession(sess)
+	if !ok {
+		_ = sess.Close()
+
+		return "", errors.New("a turn is running: abort it before switching the session file")
+	}
 	// The todo list belongs to the conversation: the new branch's list replaces
 	// the old one, and a fresh session starts empty.
 	hydrateTodos(a.Todos, sess)

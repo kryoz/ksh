@@ -335,23 +335,66 @@ func TestAgentCalibratesWindowShare(t *testing.T) {
 	}
 }
 
-func TestAgentSteerAndFollowUp(t *testing.T) {
+func TestAgentSteerQueuedBeforeTheRunStarts(t *testing.T) {
 	t.Parallel()
 
 	agent, sess, _ := newAgent(t, []([]provider.Event){
 		provider.TextTurn("first", provider.Usage{}),
-		provider.TextTurn("second", provider.Usage{}),
 	}, nil)
 
 	agent.Steer("steered")
-	agent.FollowUp("followed")
-	if state := agent.State(); state.Steer != 1 || state.FollowUp != 1 {
-		t.Fatalf("queue state = %+v", state)
+	if state := agent.State(); state.Steer != 1 {
+		t.Fatalf("queue state = %+v, want the steer queued", state)
 	}
 
 	if err := agent.Prompt(context.Background(), "start"); err != nil {
 		t.Fatalf("Prompt() error = %v", err)
 	}
+	collect(t, agent, protocol.EventAgentSettled)
+
+	var contents []string
+	for _, msg := range sess.Messages() {
+		if msg.Role == provider.RoleUser {
+			contents = append(contents, msg.Content)
+		}
+	}
+	want := []string{"start", "steered"}
+	if strings.Join(contents, "|") != strings.Join(want, "|") {
+		t.Fatalf("user messages = %v, want %v", contents, want)
+	}
+}
+
+// TestAgentFollowUpJoinsOnlyARunningRun pins the promise a follow_up makes: the
+// message joins the queue of a run that is in progress. On an idle agent there is
+// no queue to join and the caller is told so, because a message left in a queue
+// nobody drains answers the client with a run that never starts.
+func TestAgentFollowUpJoinsOnlyARunningRun(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "SYSTEM.md", "project system prompt")
+	gate := gateTool{entered: make(chan struct{}), release: make(chan struct{})}
+	agent, sess := wireAgent(t, dir, provider.NewFake(
+		provider.ToolTurn("working", provider.ToolCall{ID: "c1", Name: "gate", Args: json.RawMessage(`{}`)}, provider.Usage{}),
+		provider.TextTurn("done", provider.Usage{}),
+		provider.TextTurn("after", provider.Usage{}),
+	), nil, nil, gate)
+
+	if agent.FollowUp("idle note") {
+		t.Fatal("FollowUp() on an idle agent = queued, want the caller told to start a run")
+	}
+	if state := agent.State(); state.FollowUp != 0 {
+		t.Fatalf("follow-up queue = %d, want nothing queued for a run that is not there", state.FollowUp)
+	}
+
+	if err := agent.Prompt(context.Background(), "start"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	<-gate.entered
+	if !agent.FollowUp("and then some") {
+		t.Fatal("FollowUp() during a run = refused, want the message queued")
+	}
+	close(gate.release)
 	collect(t, agent, protocol.EventAgentSettled)
 	collect(t, agent, protocol.EventAgentSettled)
 
@@ -361,9 +404,62 @@ func TestAgentSteerAndFollowUp(t *testing.T) {
 			contents = append(contents, msg.Content)
 		}
 	}
-	want := []string{"start", "steered", "followed"}
+	want := []string{"start", "and then some"}
 	if strings.Join(contents, "|") != strings.Join(want, "|") {
 		t.Fatalf("user messages = %v, want %v", contents, want)
+	}
+}
+
+// TestAgentTrySetSessionRefusesARunningTurn pins the switch a session command
+// makes: a file replaced under a running turn splits that turn's messages over
+// two files, so the switch is refused while a turn runs and granted once it ends.
+func TestAgentTrySetSessionRefusesARunningTurn(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "SYSTEM.md", "project system prompt")
+	gate := gateTool{entered: make(chan struct{}), release: make(chan struct{})}
+	agent, sess := wireAgent(t, dir, provider.NewFake(
+		provider.ToolTurn("working", provider.ToolCall{ID: "c1", Name: "gate", Args: json.RawMessage(`{}`)}, provider.Usage{}),
+		provider.TextTurn("done", provider.Usage{}),
+	), nil, nil, gate)
+
+	if err := agent.Prompt(context.Background(), "start"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	<-gate.entered
+
+	busy, err := session.Open(filepath.Join(dir, "busy.jsonl"))
+	if err != nil {
+		t.Fatalf("session.Open(busy) error = %v", err)
+	}
+	t.Cleanup(func() { _ = busy.Close() })
+
+	if _, ok := agent.TrySetSession(busy); ok {
+		t.Fatal("TrySetSession() during a turn = granted, want the switch refused")
+	}
+	if agent.Session() != sess {
+		t.Fatal("the refused switch moved the agent off its session file")
+	}
+
+	close(gate.release)
+	collect(t, agent, protocol.EventAgentSettled)
+
+	idle, err := session.Open(filepath.Join(dir, "idle.jsonl"))
+	if err != nil {
+		t.Fatalf("session.Open(idle) error = %v", err)
+	}
+	t.Cleanup(func() { _ = idle.Close() })
+
+	previous, ok := agent.TrySetSession(idle)
+	if !ok {
+		t.Fatal("TrySetSession() on an idle agent = refused, want the switch granted")
+	}
+	if previous != sess {
+		t.Fatalf("previous session = %v, want the file the agent wrote to", previous)
+	}
+	if agent.Session() != idle {
+		t.Fatal("the granted switch did not move the agent to the new file")
 	}
 }
 
@@ -459,6 +555,31 @@ func (t cancelTool) Schema() json.RawMessage {
 func (t cancelTool) Execute(context.Context, json.RawMessage, func(string)) (tools.Result, error) {
 	t.cancel()
 	return tools.Result{Content: "cancelled"}, nil
+}
+
+// gateTool holds a tool turn open until the test releases it, so a caller can
+// reach the agent while a run is in progress.
+type gateTool struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (t gateTool) Name() string { return "gate" }
+
+func (t gateTool) Description() string { return "hold the run open until released" }
+
+func (t gateTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{}}`)
+}
+
+func (t gateTool) Execute(ctx context.Context, _ json.RawMessage, _ func(string)) (tools.Result, error) {
+	close(t.entered)
+	select {
+	case <-t.release:
+		return tools.Result{Content: "released"}, nil
+	case <-ctx.Done():
+		return tools.Result{}, ctx.Err()
+	}
 }
 
 func TestAgentUnrunToolCallsGetResults(t *testing.T) {

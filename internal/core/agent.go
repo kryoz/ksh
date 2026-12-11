@@ -218,18 +218,26 @@ func (a *Agent) SteerImages(text string, images []provider.Image) {
 	a.emitQueue()
 }
 
-// FollowUp queues a message to run after the current run settles.
-func (a *Agent) FollowUp(text string) {
-	a.FollowUpImages(text, nil)
+// FollowUp queues a message to run after the current run settles. It reports
+// whether a run was there to join: with none the queue has no drainer, so the
+// caller starts a run instead of leaving the message to wait for one.
+func (a *Agent) FollowUp(text string) bool {
+	return a.FollowUpImages(text, nil)
 }
 
 // FollowUpImages queues a message with image attachments to run after the
 // current run settles.
-func (a *Agent) FollowUpImages(text string, images []provider.Image) {
+func (a *Agent) FollowUpImages(text string, images []provider.Image) bool {
 	a.mu.Lock()
+	if !a.running {
+		a.mu.Unlock()
+		return false
+	}
 	a.followUps = append(a.followUps, queued{Text: text, Images: images})
 	a.mu.Unlock()
 	a.emitQueue()
+
+	return true
 }
 
 // Abort cancels the running turn.
@@ -301,16 +309,25 @@ func (a *Agent) Session() *session.Session {
 	return a.cfg.Session
 }
 
-// SetSession swaps the session the agent writes to and resets the usage
-// counters, which describe the conversation that is being replaced. The caller
-// owns the lifecycle of both files: closing the old one is not this method's
-// business, because a client may still be reading it.
-func (a *Agent) SetSession(sess *session.Session) {
+// TrySetSession swaps the session the agent writes to and resets the usage
+// counters, which describe the conversation that is being replaced. The swap is
+// atomic with the running check: a session file replaced under a running turn
+// splits that turn's messages over two files, so the swap is refused while a
+// turn runs and the caller keeps both files. The caller owns closing the
+// previous session, which a client may still be reading.
+func (a *Agent) TrySetSession(sess *session.Session) (*session.Session, bool) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.running {
+		return nil, false
+	}
+
+	previous := a.cfg.Session
 	a.cfg.Session = sess
 	a.usage = provider.Usage{}
 	a.speed = provider.Speed{}
-	a.mu.Unlock()
+
+	return previous, true
 }
 
 // session returns the active session for internal use. Every read of the

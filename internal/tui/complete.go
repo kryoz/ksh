@@ -6,6 +6,9 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/session"
 )
 
 // The completion menu is bounded: the transcript owns the screen, the menu
@@ -18,6 +21,9 @@ const (
 	// fileColumn is the width a file candidate gets: a path needs more room
 	// than a command name.
 	fileColumn = 40
+	// sessionColumn is the width a picker row gets: it carries the date and the
+	// message count, which is wider than a command name and narrower than a path.
+	sessionColumn = 26
 	// maxFileCompletions caps the ranked file candidates a menu can walk
 	// through: the menu shows a window of them, and an unbounded list would
 	// cost a copy per keystroke.
@@ -41,6 +47,9 @@ type completion struct {
 	value string
 	note  string
 	score int
+	// path is the session file a picker row opens. It is empty for a completion,
+	// which writes text and never opens a file.
+	path string
 }
 
 // menu is the open completion: the candidates and the selected one. A file
@@ -50,6 +59,9 @@ type menu struct {
 	index int
 	// file marks a file mention, whose candidates replace the trailing token.
 	file bool
+	// sessions marks the session picker: its rows open a session file and never
+	// touch the draft, so enter switches the conversation instead of completing.
+	sessions bool
 }
 
 func (m *menu) open() bool {
@@ -59,6 +71,7 @@ func (m *menu) open() bool {
 func (m *menu) close() {
 	m.items, m.index = nil, 0
 	m.file = false
+	m.sessions = false
 }
 
 func (m *menu) selected() completion {
@@ -164,6 +177,38 @@ func (m *Model) openFileCompletion(mention mention) tea.Cmd {
 	return nil
 }
 
+// openSessionPicker turns the session list of this project into the picker: one
+// row per file, newest first, the active one marked in its note. An empty list
+// is a notice, not a menu with no rows to walk.
+func (m *Model) openSessionPicker(sessions []session.Summary) {
+	m.closeMenu()
+	if len(sessions) == 0 {
+		m.notice = "no sessions for this project yet"
+
+		return
+	}
+
+	items := make([]completion, 0, len(sessions))
+	for _, sess := range sessions {
+		note := strings.TrimSpace(oneLine(sess.Model, 22) + " " + sess.FirstText)
+		if sess.Active {
+			note += " (active)"
+		}
+		items = append(items, completion{
+			value: fmt.Sprintf("%s  %5d msg",
+				sess.ModifiedAt.Local().Format("2006-01-02 15:04"), sess.Messages),
+			note: note,
+			path: sess.Path,
+		})
+	}
+
+	m.notice = ""
+	m.menu.sessions = true
+	m.menu.items = items
+	m.menu.index = 0
+	m.layout()
+}
+
 // cycleCompletion moves the menu to its next candidate and rewrites the input.
 func (m *Model) cycleCompletion() {
 	m.menu.cycle()
@@ -171,9 +216,31 @@ func (m *Model) cycleCompletion() {
 }
 
 // acceptCompletion keeps the selected candidate in the input and closes the
-// menu: enter completes the text, a second enter submits it.
+// menu: enter completes the text, a second enter submits it. On the session
+// picker enter is the choice itself, so it opens the selected session.
 func (m *Model) acceptCompletion() tea.Cmd {
+	if m.menu.sessions {
+		return m.openPickedSession()
+	}
 	m.closeMenu()
+
+	return nil
+}
+
+// openPickedSession opens the session the picker selects: the menu closes, the
+// switch runs, and its response replaces the transcript with the conversation
+// of the file that was opened.
+func (m *Model) openPickedSession() tea.Cmd {
+	path := m.menu.selected().path
+	m.closeMenu()
+	if path == "" {
+		m.notice = "the selected row is not a session file"
+
+		return nil
+	}
+
+	m.send(protocol.CmdResumeSession, pendingResumeSession, protocol.ResumeSessionParams{Path: path})
+	m.notice = "resuming a session"
 
 	return nil
 }
@@ -181,6 +248,11 @@ func (m *Model) acceptCompletion() tea.Cmd {
 // applyCompletion writes a candidate over the token being completed: the @ path
 // for a file mention, the command word for a slash command, whose arguments stay.
 func (m *Model) applyCompletion(item completion) {
+	if m.menu.sessions {
+		// A picker row names a session, it is not text to write: the draft the
+		// user typed stays exactly as it was.
+		return
+	}
 	if m.menu.file {
 		// The token is the draft's last word, which is what the menu completes:
 		// cycling a candidate re-reads it, because the first completion already
@@ -231,23 +303,16 @@ func (m Model) menuHeight() int {
 }
 
 // commandSpecs is the single table of client-side slash commands: Tab completes
-// from it and /help prints it, so the two cannot drift apart. The order is the
-// order the menu lists them in.
+// from it and /help prints it, so the two cannot drift apart. The table is the
+// protocol's, so a terminal and a web client list the same commands.
 func commandSpecs() []commandSpec {
-	return []commandSpec{
-		{name: "inspector", help: "cached prompt, layers, analytics"},
-		{name: "model", args: "<id>", help: "switch the model"},
-		{name: "models", help: "list the model catalog"},
-		{name: "bash", args: "<command>", help: "run a shell command"},
-		{name: "rtk", args: "[show|verify|stats|clear-stats|reset]", help: "command rewrite and output compaction"},
-		{name: "research", args: "<goal>", help: "investigate on a child agent, read-only"},
-		{name: "detect-lang", help: "detect the project language, save it to .ksh/config.json"},
-		{name: "new", help: "start a fresh session"},
-		{name: "resume", args: "<n>", help: "resume a saved session"},
-		{name: "abort", help: "stop the running turn"},
-		{name: "help", help: "show this list"},
-		{name: "quit", help: "quit ksh"},
+	specs := protocol.SlashCommands()
+	out := make([]commandSpec, 0, len(specs))
+	for _, spec := range specs {
+		out = append(out, commandSpec{name: spec.Name, args: spec.Args, help: spec.Help})
 	}
+
+	return out
 }
 
 // slashCompletions returns the candidates for the slash prefix of text. Only a

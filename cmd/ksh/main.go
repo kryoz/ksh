@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/kryoz/ksh/internal/app"
 	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/httpsrv"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/transport"
 	"github.com/kryoz/ksh/internal/tui"
@@ -147,14 +151,25 @@ func (c *cli) newApp() (*app.App, error) {
 }
 
 func (c *cli) serveCommand() *cobra.Command {
-	var stdio bool
+	var (
+		stdio     bool
+		httpAddr  string
+		token     string
+		allowBash bool
+	)
 
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Serve the ksh protocol over stdio",
+		Short: "Serve the ksh protocol over stdio and, with --http, over HTTP",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !stdio {
-				return fmt.Errorf("only --stdio transport is implemented")
+			if !stdio && httpAddr == "" {
+				return fmt.Errorf("choose a transport: --stdio, or --http with an address")
+			}
+			// A web server has no stdin to read: with --http given and --stdio
+			// not asked for, the stdio loop stays off, or its EOF would end the
+			// process and take the web server down with it.
+			if httpAddr != "" && !cmd.Flags().Changed("stdio") {
+				stdio = false
 			}
 			application, err := c.newApp()
 			if err != nil {
@@ -165,12 +180,71 @@ func (c *cli) serveCommand() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			server := transport.NewServer(application.Agent, application.Catalog, application, application, application, application, os.Stdin, os.Stdout)
+			deps := transport.Deps{
+				Agent:      application.Agent,
+				Catalog:    application.Catalog,
+				Sessions:   application,
+				RTK:        application,
+				Research:   application,
+				DetectLang: application,
+				Files:      application,
+			}
+			hub := transport.NewHub(ctx, application.Agent.Events())
+
+			out := cmd.ErrOrStderr()
+			if httpAddr != "" {
+				if token == "" {
+					// The token is the only thing between a browser and the
+					// agent, so it is generated rather than left empty.
+					if token, err = randomToken(); err != nil {
+						return err
+					}
+				}
+				listener, err := net.Listen("tcp", httpAddr)
+				if err != nil {
+					return fmt.Errorf("listening on %s: %w", httpAddr, err)
+				}
+				// A bind that is not loopback is answered on its own name too:
+				// the Host allowlist is what stops a rebinding attack, not a
+				// rule about where the server sits.
+				bindHost, _, _ := net.SplitHostPort(httpAddr)
+				web := httpsrv.New(ctx, transport.NewDispatcher(deps), hub, httpsrv.Options{
+					Token:      token,
+					AllowBash:  allowBash,
+					ExtraHosts: []string{bindHost},
+				})
+				_, _ = fmt.Fprintf(out, "ksh web: http://%s/?token=%s\n", listener.Addr().String(), token)
+				go func() {
+					if err := web.Serve(ctx, listener); err != nil {
+						_, _ = fmt.Fprintf(out, "ksh web: %v\n", err)
+					}
+				}()
+			}
+
+			if !stdio {
+				<-ctx.Done()
+				return nil
+			}
+
+			server := transport.NewServer(deps, hub, os.Stdin, os.Stdout)
 			return server.Serve(ctx)
 		},
 	}
 	cmd.Flags().BoolVar(&stdio, "stdio", true, "serve JSONL records on stdin/stdout")
+	cmd.Flags().StringVar(&httpAddr, "http", "", "also serve the web client on this address, e.g. 127.0.0.1:8787")
+	cmd.Flags().StringVar(&token, "token", "", "access token for the web client (generated when empty)")
+	cmd.Flags().BoolVar(&allowBash, "allow-bash", false, "let the web client run shell commands")
 	return cmd
+}
+
+// randomToken returns a 128 bit hex token for the web client.
+func randomToken() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generating an access token: %w", err)
+	}
+
+	return hex.EncodeToString(buf), nil
 }
 
 func (c *cli) printCommand() *cobra.Command {

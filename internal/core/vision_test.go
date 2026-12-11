@@ -92,17 +92,23 @@ func TestAgentVisionRun(t *testing.T) {
 func TestAgentQueuedImagesSurvive(t *testing.T) {
 	t.Parallel()
 
+	gate := gateTool{entered: make(chan struct{}), release: make(chan struct{})}
 	agent, sess, _ := newVisionAgent(t, t.TempDir(), []([]provider.Event){
-		provider.TextTurn("first", provider.Usage{}),
+		provider.ToolTurn("first", provider.ToolCall{ID: "c1", Name: "gate", Args: json.RawMessage(`{}`)}, provider.Usage{}),
 		provider.TextTurn("second", provider.Usage{}),
-	})
+		provider.TextTurn("third", provider.Usage{}),
+	}, gate)
 
 	agent.SteerImages("steered", []provider.Image{{MIME: "image/png", DataB64: "aGk=", Filename: "steer.png"}})
-	agent.FollowUpImages("followed", []provider.Image{{MIME: "image/png", DataB64: "aGk=", Filename: "follow.png"}})
 
 	if err := agent.Prompt(context.Background(), "start"); err != nil {
 		t.Fatalf("Prompt() error = %v", err)
 	}
+	<-gate.entered
+	if !agent.FollowUpImages("followed", []provider.Image{{MIME: "image/png", DataB64: "aGk=", Filename: "follow.png"}}) {
+		t.Fatal("FollowUpImages() during a run = refused, want the message queued")
+	}
+	close(gate.release)
 	collect(t, agent, protocol.EventAgentSettled)
 	collect(t, agent, protocol.EventAgentSettled)
 
@@ -159,7 +165,7 @@ func TestAgentTextOnlyRunKeepsImagesOutOfTheRequest(t *testing.T) {
 
 // newVisionAgent wires an agent whose model declares vision, with a read tool
 // that reads the capability from the agent.
-func newVisionAgent(t *testing.T, dir string, turns []([]provider.Event)) (*core.Agent, *session.Session, *provider.Fake) {
+func newVisionAgent(t *testing.T, dir string, turns []([]provider.Event), extra ...tools.Tool) (*core.Agent, *session.Session, *provider.Fake) {
 	t.Helper()
 
 	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
@@ -177,6 +183,9 @@ func newVisionAgent(t *testing.T, dir string, turns []([]provider.Event)) (*core
 	anchors := anchor.NewRegistry()
 	reader := tools.NewRead(dir, anchors)
 	registry := tools.NewRegistry(reader)
+	for _, tool := range extra {
+		registry.Add(tool)
+	}
 	fake := provider.NewFake(turns...)
 
 	agent := core.New(core.Config{

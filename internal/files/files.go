@@ -1,4 +1,7 @@
-package tui
+// Package files lists the project files a client completes @ mentions from.
+// The listing is shared by the terminal and the web client, so both offer the
+// same candidates for the same project.
+package files
 
 import (
 	"bufio"
@@ -13,53 +16,59 @@ import (
 // The file list @ completion matches against is bounded: a huge repo would cost
 // more than it pays back, and a completion menu cannot show thousands of rows.
 const (
-	maxCompletionFiles  = 20000
+	// maxPaths caps the listing a client is handed.
+	maxPaths = 20000
+
 	completionWalkDepth = 12
 )
 
 // skipDirs are the trees no prompt ever needs a path from.
 var skipDirs = map[string]bool{".git": true, "node_modules": true, ".venv": true, "__pycache__": true}
 
-// fileLoader lists the project files for @ completion.
-type fileLoader struct {
+// Loader lists the project files of one root.
+type Loader struct {
 	root   string
 	binary string
 }
 
-// newFileLoader returns a loader rooted at the project directory. It uses
-// ripgrep when the binary is on PATH, because ripgrep reads .gitignore and a
-// generated tree stays out of the candidates.
-func newFileLoader(root, binary string) fileLoader {
+// New returns a loader rooted at the project directory. It uses ripgrep when
+// the binary is on PATH, because ripgrep reads .gitignore and a generated tree
+// stays out of the candidates.
+func New(root, binary string) Loader {
 	if binary == "" {
 		binary = "rg"
 	}
 
-	return fileLoader{root: root, binary: binary}
+	return Loader{root: root, binary: binary}
 }
 
-// load returns the project files as project-relative slash paths.
-func (l fileLoader) load() ([]string, error) {
+// Load returns the project files as project-relative slash paths.
+func (l Loader) Load(ctx context.Context) ([]string, error) {
 	if l.root == "" {
 		return nil, errors.New("the project root is not set")
 	}
 	if _, err := exec.LookPath(l.binary); err == nil {
-		if paths, err := l.listWithRipgrep(); err == nil {
+		paths, err := l.listWithRipgrep(ctx)
+		if err == nil {
 			return paths, nil
+		}
+		// A cancelled scan is the caller's answer: falling back to the walk
+		// would do the very work they asked to stop.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 	}
 
-	return l.walk()
+	return l.walk(ctx)
 }
 
-// listWithRipgrep asks ripgrep for the tracked-and-unignored files.
-func (l fileLoader) listWithRipgrep() ([]string, error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
+// listWithRipgrep asks ripgrep for the tracked-and-unignored files. The scan of
+// a large tree is the slow part of the listing, so the caller's context is what
+// cancels it: a client that hangs up stops the child process.
+func (l Loader) listWithRipgrep(ctx context.Context) ([]string, error) {
 	cmd := exec.CommandContext(ctx, l.binary,
 		"--files", "--hidden", "--no-config", "--sort=path", "--glob", "!.git", l.root)
 	cmd.Dir = l.root
-
 	out, err := cmd.Output()
 	if err != nil && !noFileMatches(err) {
 		return nil, err
@@ -76,7 +85,7 @@ func (l fileLoader) listWithRipgrep() ([]string, error) {
 		if relative, ok := l.relative(path); ok {
 			paths = append(paths, relative)
 		}
-		if len(paths) >= maxCompletionFiles {
+		if len(paths) >= maxPaths {
 			break
 		}
 	}
@@ -85,12 +94,16 @@ func (l fileLoader) listWithRipgrep() ([]string, error) {
 }
 
 // walk is the fallback listing: no ripgrep, no .gitignore, only the depth and
-// the cap keeping it finite.
-func (l fileLoader) walk() ([]string, error) {
+// the cap keeping it finite. The context stops the walk between entries.
+func (l Loader) walk(ctx context.Context) ([]string, error) {
 	root := filepath.Clean(l.root)
 	var paths []string
 
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		if err != nil {
 			if entry != nil && entry.IsDir() {
 				return filepath.SkipDir
@@ -117,7 +130,7 @@ func (l fileLoader) walk() ([]string, error) {
 		}
 
 		paths = append(paths, relative)
-		if len(paths) >= maxCompletionFiles {
+		if len(paths) >= maxPaths {
 			return filepath.SkipAll
 		}
 
@@ -132,7 +145,7 @@ func (l fileLoader) walk() ([]string, error) {
 
 // relative turns an absolute path into a project-relative slash path, dropping
 // anything that escapes the root.
-func (l fileLoader) relative(path string) (string, bool) {
+func (l Loader) relative(path string) (string, bool) {
 	relative, err := filepath.Rel(l.root, path)
 	if err != nil || relative == "." || strings.HasPrefix(relative, "..") {
 		return "", false

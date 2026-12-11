@@ -276,28 +276,47 @@ func fieldNumber(fields []string, index int) (int, bool) {
 	return value, true
 }
 
-// pushKeyReporting asks the terminal for the disambiguated key codes and
-// returns the function that takes the requests back. Both protocols are asked
-// for at once: a terminal honours the one it implements and ignores the other,
-// so neither needs to know which one the terminal speaks. A writer that is no
-// terminal gets neither byte, and the returned function does nothing.
-func pushKeyReporting(out io.Writer) func() {
+// keyReporter is the claim the UI holds on the terminal's keyboard protocols. A
+// child program that speaks no protocol, the editor ctrl+g opens, must get the
+// terminal with the claim taken back: under kitty flag 1 a Ctrl+letter key
+// arrives as a CSI-u sequence, and the child reads it as garbage instead of the
+// control byte it binds.
+type keyReporter struct {
+	out      io.Writer
+	terminal bool
+}
+
+// newKeyReporter is the reporter for the writer the UI renders to. A writer that
+// is no terminal gets neither request, and a reporter with no writer at all, the
+// one a test model carries, writes nothing.
+func newKeyReporter(out io.Writer) *keyReporter {
 	file, ok := out.(*os.File)
 	return keyReporting(out, ok && term.IsTerminal(file.Fd()))
 }
 
-// keyReporting writes the requests to out when out is a terminal. The terminal
-// test is a parameter so a test can drive the writer without a pty.
-func keyReporting(out io.Writer, terminal bool) func() {
-	if !terminal {
-		return func() {}
-	}
+// keyReporting is the reporter over a known terminal-ness. The terminal test is a
+// parameter so a test can drive the writer without a pty.
+func keyReporting(out io.Writer, terminal bool) *keyReporter {
+	return &keyReporter{out: out, terminal: terminal}
+}
 
-	_, _ = io.WriteString(out, kittyKeysPush+otherKeysPush)
-
-	return func() {
-		_, _ = io.WriteString(out, kittyKeysPop+otherKeysPop)
+// resume asks the terminal for the disambiguated key codes. Both protocols are
+// asked for at once: a terminal honours the one it implements and ignores the
+// other, so neither needs to know which one the terminal speaks.
+func (k *keyReporter) resume() {
+	if k == nil || !k.terminal {
+		return
 	}
+	_, _ = io.WriteString(k.out, kittyKeysPush+otherKeysPush)
+}
+
+// pause takes the requests back, leaving the terminal as a plain one: what a
+// program that sets its own key handling expects.
+func (k *keyReporter) pause() {
+	if k == nil || !k.terminal {
+		return
+	}
+	_, _ = io.WriteString(k.out, kittyKeysPop+otherKeysPop)
 }
 
 // terminalInput is the reader the UI takes keys from: the terminal wrapped by

@@ -1,6 +1,10 @@
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/kryoz/ksh/internal/provider"
+)
 
 // Command names sent by clients.
 const (
@@ -13,12 +17,14 @@ const (
 	CmdListModels     = "list_models"
 	CmdAnalyzeRequest = "analyze_request"
 	CmdGetCommands    = "get_commands"
-	CmdRunCommand     = "run_command"
-	CmdNewSession     = "new_session"
-	CmdListSessions   = "list_sessions"
-	CmdResumeSession  = "resume_session"
-	CmdCompact        = "compact"
-	CmdBash           = "bash"
+	// CmdListFiles lists the project files a client completes @ mentions from.
+	CmdListFiles     = "list_files"
+	CmdRunCommand    = "run_command"
+	CmdNewSession    = "new_session"
+	CmdListSessions  = "list_sessions"
+	CmdResumeSession = "resume_session"
+	CmdCompact       = "compact"
+	CmdBash          = "bash"
 	// CmdRTK asks the output optimizer: show, path, verify, stats, reset.
 	CmdRTK = "rtk"
 	// CmdResearch starts one research run: a child agent on the parent's prefix.
@@ -110,6 +116,25 @@ type ImagePayload struct {
 	Filename string `json:"filename,omitempty"`
 }
 
+// MessagesParams is the payload of CmdGetMessages. Both fields are optional: a
+// zero pair asks for the whole history.
+type MessagesParams struct {
+	Offset int `json:"offset,omitempty"`
+	Limit  int `json:"limit,omitempty"`
+}
+
+// MessagesPage is the answer to CmdGetMessages. Total is the size of the whole
+// history, so a client that paged the tail knows how much sits above it.
+type MessagesPage struct {
+	Messages []Message `json:"messages"`
+	Total    int       `json:"total"`
+	Offset   int       `json:"offset"`
+}
+
+// Message is one entry of a snapshot. The alias keeps the provider type the
+// wire type, so a client decodes a history without importing the provider.
+type Message = provider.Message
+
 // SetModelParams is the payload of CmdSetModel.
 type SetModelParams struct {
 	Model string `json:"model"`
@@ -147,6 +172,33 @@ type ResearchParams struct {
 	Goal   string `json:"goal"`
 	Scope  string `json:"scope,omitempty"`
 	Report string `json:"report,omitempty"`
+}
+
+// SlashCommandSpec is one slash command a client offers: the name it completes,
+// the arguments it takes, the line its help prints. The table is the single
+// source for every client, so a terminal and a web page list the same commands.
+type SlashCommandSpec struct {
+	Name string `json:"name"`
+	Args string `json:"args,omitempty"`
+	Help string `json:"help"`
+}
+
+// SlashCommands returns the slash commands in menu order.
+func SlashCommands() []SlashCommandSpec {
+	return []SlashCommandSpec{
+		{Name: "inspector", Help: "cached prompt, layers, analytics"},
+		{Name: "model", Args: "<id>", Help: "switch the model"},
+		{Name: "models", Help: "list the model catalog"},
+		{Name: "bash", Args: "<command>", Help: "run a shell command"},
+		{Name: "rtk", Args: "[show|verify|stats|clear-stats|reset]", Help: "command rewrite and output compaction"},
+		{Name: "research", Args: "<goal>", Help: "investigate on a child agent, read-only"},
+		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
+		{Name: "new", Help: "start a fresh session"},
+		{Name: "resume", Args: "<n>", Help: "resume a saved session"},
+		{Name: "abort", Help: "stop the running turn"},
+		{Name: "help", Help: "show this list"},
+		{Name: "quit", Help: "quit ksh"},
+	}
 }
 
 // TextDeltaData is the payload of EventTextDelta.

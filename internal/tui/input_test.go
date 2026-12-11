@@ -120,33 +120,51 @@ func TestTerminalInputPassesThroughANonTerminal(t *testing.T) {
 	}
 }
 
-// TestPushKeyReportingStaysQuietOnANonTerminal pins that a writer which is no
+// TestKeyReporterStaysQuietOnANonTerminal pins that a writer which is no
 // terminal gets neither the request for the key protocols nor their release.
-func TestPushKeyReportingStaysQuietOnANonTerminal(t *testing.T) {
+func TestKeyReporterStaysQuietOnANonTerminal(t *testing.T) {
 	t.Parallel()
 
 	var out strings.Builder
-	pop := pushKeyReporting(&out)
-	pop()
+	reporter := newKeyReporter(&out)
+	reporter.resume()
+	reporter.pause()
 	if out.Len() != 0 {
 		t.Fatalf("wrote %q to a non-terminal, want nothing", out.String())
 	}
 }
 
-// TestPushKeyReportingAsksBothProtocols pins that the terminal is asked for the
-// kitty codes and for xterm's modifyOtherKeys at once: a terminal that gates
-// one request still answers the other, which is what makes shift+enter work in
-// a terminal that implements only the older protocol.
-func TestPushKeyReportingAsksBothProtocols(t *testing.T) {
+// TestKeyReporterAsksBothProtocols pins that the terminal is asked for the kitty
+// codes and for xterm's modifyOtherKeys at once: a terminal that gates one request
+// still answers the other, which is what makes shift+enter work in a terminal that
+// implements only the older protocol.
+func TestKeyReporterAsksBothProtocols(t *testing.T) {
 	t.Parallel()
 
 	var out strings.Builder
-	pop := keyReporting(&out, true)
-	pop()
+	reporter := keyReporting(&out, true)
+	reporter.resume()
+	reporter.pause()
 	written := out.String()
 	for _, want := range []string{kittyKeysPush, otherKeysPush, kittyKeysPop, otherKeysPop} {
 		if !strings.Contains(written, want) {
 			t.Fatalf("wrote %q, want it to contain %q", written, want)
 		}
+	}
+}
+
+// TestKeyReporterReleasesForTheChild pins the order the editor run needs: the
+// release goes out before the child starts and the request returns after it, so
+// the child never sees a key in a protocol it did not ask for.
+func TestKeyReporterReleasesForTheChild(t *testing.T) {
+	t.Parallel()
+
+	var out strings.Builder
+	reporter := keyReporting(&out, true)
+	reporter.pause()
+	reporter.resume()
+	written := out.String()
+	if strings.Index(written, kittyKeysPop) > strings.Index(written, kittyKeysPush) {
+		t.Fatalf("wrote %q, want the release before the request", written)
 	}
 }
