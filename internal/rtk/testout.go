@@ -25,11 +25,14 @@ var (
 	testPassWord      = regexp.MustCompile(`(?i)(\d+)\s*pass\b`)
 	testNamedTests    = regexp.MustCompile(`(?i)tests?:\s*(\d+)\s*passed\b`)
 	testSkippedWord   = regexp.MustCompile(`(?i)(\d+)\s*skipped\b`)
+	testFailedWord    = regexp.MustCompile(`(?i)(\d+)\s*failed\b`)
 	testOkLine        = regexp.MustCompile(`(?:\b(?:ok|PASS)\b|[✓✔])`)
 	testFailLine      = regexp.MustCompile(`(?:\b(?:FAIL|fail)\b|[✗✕])`)
 	testFailureStarts = []*regexp.Regexp{
 		regexp.MustCompile(`^FAIL `),
 		regexp.MustCompile(`^FAILED `),
+		regexp.MustCompile(`^\s*\[FAIL\]\s`),
+		regexp.MustCompile(`^\s*--- FAIL:`),
 		regexp.MustCompile(`^\s*●\s+`),
 		regexp.MustCompile(`^\s*✕\s+`),
 		regexp.MustCompile(`(?m)test\s+\w+\s+\.\.\.\s*FAILED`),
@@ -107,6 +110,11 @@ func testStats(output string) (passed, failed, skipped int, ok bool) {
 	}
 	if match := testSkippedWord.FindStringSubmatch(output); match != nil {
 		skipped, found = parseNumbers(match[1])[0], true
+	}
+	// A summary line of a runner that names its failures is the only place the
+	// count lives once an outer tool has already compacted the log.
+	if match := testFailedWord.FindStringSubmatch(output); match != nil {
+		failed, found = parseNumbers(match[1])[0], true
 	}
 
 	return passed, failed, skipped, found

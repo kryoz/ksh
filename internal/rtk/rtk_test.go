@@ -192,6 +192,20 @@ func TestAggregateTestOutput(t *testing.T) {
 			output:    "ok 12 passed\n",
 			unchanged: true,
 		},
+		{
+			name:    "go test failures in a compacted summary",
+			command: "go test ./...",
+			output: "Go test: 177 passed, 4 failed in 3 packages\n\n" +
+				"tools (145 passed, 4 failed)\n" +
+				"  [FAIL] TestBashDescription\n     tools_test.go:91: description = \"Run a POSIX shell\"\n",
+			contains: []string{"PASS: 177 passed", "FAIL: 4 failed", "Failures:", "[FAIL] TestBashDescription"},
+		},
+		{
+			name:     "raw go test failure",
+			command:  "go test ./...",
+			output:   "--- FAIL: TestThing (0.00s)\n    thing_test.go:9: got 1, want 2\nFAIL\nFAIL\tgithub.com/kryoz/ksh/internal/x\t0.2s\n",
+			contains: []string{"FAIL: 3 failed", "Failures:", "--- FAIL: TestThing"},
+		},
 	}
 
 	for _, test := range tests {
