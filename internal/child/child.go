@@ -48,6 +48,14 @@ type Options struct {
 	Optimize core.Optimizer
 }
 
+// RunOption tunes one run.
+type RunOption func(*runSettings)
+
+// runSettings is what a caller tunes about a single run.
+type runSettings struct {
+	emit func(string)
+}
+
 // Result is what one child run reports back to the parent.
 type Result struct {
 	// Role is the name of the role the run took.
@@ -104,6 +112,13 @@ func New(parent *core.Agent, role Role, cfg Config, opts Options, probe func(con
 	}
 }
 
+// WithEmit streams the activity of one run to the caller as lines: the parent's
+// tool call shows what the child is doing while it runs. Nil keeps the run
+// silent, which is what a client that shows only the report asks for.
+func WithEmit(emit func(string)) RunOption {
+	return func(s *runSettings) { s.emit = emit }
+}
+
 // Config returns the configuration the runner runs under.
 func (r *Runner) Config() Config {
 	return r.cfg
@@ -111,7 +126,12 @@ func (r *Runner) Config() Config {
 
 // Run starts one child run and returns its report. Cancelling ctx kills the
 // child run: a parent that aborts does not leave a child burning requests.
-func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, error) {
+func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...RunOption) (Result, error) {
+	settings := runSettings{}
+	for _, opt := range opts {
+		opt(&settings)
+	}
+	activity := newStream(settings.emit)
 	if strings.TrimSpace(goal) == "" {
 		return Result{}, fmt.Errorf("%s goal is required", r.role.Name)
 	}
@@ -162,7 +182,8 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string) (Result, e
 
 	runCtx, stopBudget := core.WithBudget(ctx, budget)
 	defer stopBudget()
-	settled := drain(agent.Events())
+	activity.head(r.role.Name, r.cfg.Mode)
+	settled := drain(agent.Events(), activity)
 
 	if err := agent.Prompt(runCtx, first); err != nil {
 		return Result{}, fmt.Errorf("starting %s run: %w", r.role.Name, err)
@@ -351,11 +372,12 @@ func (t refused) Execute(ctx context.Context, args json.RawMessage, emit func(ch
 // drain consumes an event stream so a run never blocks on a full buffer, and
 // closes the returned channel when the run settles. The loop ends on the settled
 // event: a goroutine that outlived the run would leak one per child call.
-func drain(events <-chan protocol.Event) chan struct{} {
+func drain(events <-chan protocol.Event, activity *stream) chan struct{} {
 	settled := make(chan struct{})
 
 	go func() {
 		for event := range events {
+			activity.event(event)
 			if event.Type == protocol.EventAgentSettled {
 				close(settled)
 

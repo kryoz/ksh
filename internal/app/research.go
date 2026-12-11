@@ -18,7 +18,7 @@ type childSource struct {
 
 // Run implements tools.Runner.
 func (s childSource) Run(ctx context.Context, req tools.RunRequest) (tools.RunReport, error) {
-	result, err := s.runner.Run(ctx, req.Goal, req.Scope, req.Report)
+	result, err := s.runner.Run(ctx, req.Goal, req.Scope, req.Report, child.WithEmit(req.Emit))
 	if err != nil {
 		return tools.RunReport{}, err
 	}
@@ -40,12 +40,12 @@ func (s childSource) Run(ctx context.Context, req tools.RunRequest) (tools.RunRe
 
 // Research answers the /research command. The report is pre-rendered text, so a
 // client shows it without knowing the shape of a child result.
-func (a *App) Research(ctx context.Context, goal, scope, report string) (json.RawMessage, error) {
+func (a *App) Research(ctx context.Context, goal, scope, report string, emit func(string)) (json.RawMessage, error) {
 	if !a.runner.Config().Enabled {
 		return nil, fmt.Errorf("the research mode is switched off: set research.enabled in config.json")
 	}
 
-	result, err := childSource{runner: a.runner}.Run(ctx, tools.RunRequest{Goal: goal, Scope: scope, Report: report})
+	result, err := childSource{runner: a.runner}.Run(ctx, tools.RunRequest{Goal: goal, Scope: scope, Report: report, Emit: emit})
 	if err != nil {
 		return nil, fmt.Errorf("research run: %w", err)
 	}

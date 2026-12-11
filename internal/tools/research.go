@@ -22,6 +22,9 @@ type RunRequest struct {
 	Scope string
 	// Report is the form the caller wants the result in.
 	Report string
+	// Emit receives the activity of the run as lines, so a client can show the
+	// child working while it works. Nil keeps the run silent.
+	Emit func(chunk string)
 }
 
 // RunReport is what a child run reports back, in the shape the tools render.
@@ -98,7 +101,12 @@ func (t *Research) Execute(ctx context.Context, args json.RawMessage, emit func(
 		return errorResult(err.Error()), nil
 	}
 
-	out, err := t.source.Run(ctx, RunRequest{Goal: input.Goal, Scope: input.Scope, Report: input.Report})
+	out, err := t.source.Run(ctx, RunRequest{
+		Goal:   input.Goal,
+		Scope:  input.Scope,
+		Report: input.Report,
+		Emit:   emit,
+	})
 	if err != nil {
 		return errorResult(fmt.Sprintf("research run: %v", err)), nil
 	}

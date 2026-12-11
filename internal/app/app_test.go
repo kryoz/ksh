@@ -466,7 +466,10 @@ func TestAppResearchWiring(t *testing.T) {
 		t.Fatalf("Tools().Names() = %v, want the research tool added", got)
 	}
 
-	report, err := application.Research(context.Background(), "what is here?", "", "")
+	var activity []string
+	report, err := application.Research(context.Background(), "what is here?", "", "", func(chunk string) {
+		activity = append(activity, chunk)
+	})
 	if err != nil {
 		t.Fatalf("Research() error = %v", err)
 	}
@@ -482,6 +485,9 @@ func TestAppResearchWiring(t *testing.T) {
 	}
 	if !strings.Contains(payload.Text, "research mode: fresh") {
 		t.Fatalf("report = %q, want the mode declared in words", payload.Text)
+	}
+	if len(activity) == 0 || !strings.HasPrefix(activity[0], "# subagent research ") {
+		t.Fatalf("activity = %q, want the child stream to reach the caller", activity)
 	}
 
 	if !hasToolingNote(t, application) {
@@ -508,7 +514,7 @@ func TestAppResearchRefusedWhenOff(t *testing.T) {
 			t.Fatal("the research tool is registered while the mode is off")
 		}
 	}
-	if _, err := application.Research(context.Background(), "goal", "", ""); err == nil {
+	if _, err := application.Research(context.Background(), "goal", "", "", nil); err == nil {
 		t.Fatal("Research() accepted a run while the mode is off")
 	}
 	// The tooling note is not the signal here: the todoist role ships on, so a

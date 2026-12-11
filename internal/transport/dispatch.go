@@ -44,7 +44,7 @@ type RTKReporter interface {
 // prefix. It is the app's method, injected so the transport does not import the
 // app.
 type Researcher interface {
-	Research(ctx context.Context, goal, scope, report string) (json.RawMessage, error)
+	Research(ctx context.Context, goal, scope, report string, emit func(string)) (json.RawMessage, error)
 }
 
 // LangDetector answers the /detect-lang command: scan the project for its
@@ -121,7 +121,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 	case protocol.CmdRTK:
 		return d.rtk(ctx, cmd)
 	case protocol.CmdResearch:
-		return d.runResearch(ctx, cmd)
+		return d.runResearch(ctx, cmd, sink)
 	case protocol.CmdDetectLang:
 		return d.runDetectLang(ctx, cmd)
 	case protocol.CmdNewSession:
@@ -365,7 +365,7 @@ func (d *Dispatcher) rtk(ctx context.Context, cmd protocol.Command) (any, string
 // runResearch answers the research command: one child run, one report. The run
 // is synchronous: the caller waits for the report, and cancelling the command
 // context kills the child.
-func (d *Dispatcher) runResearch(ctx context.Context, cmd protocol.Command) (any, string, string) {
+func (d *Dispatcher) runResearch(ctx context.Context, cmd protocol.Command, sink EventSink) (any, string, string) {
 	if d.deps.Research == nil {
 		return nil, "unsupported", "the research mode is not active in this server"
 	}
@@ -380,7 +380,20 @@ func (d *Dispatcher) runResearch(ctx context.Context, cmd protocol.Command) (any
 		return nil, "bad_params", "goal is required"
 	}
 
-	report, err := d.deps.Research.Research(ctx, params.Goal, params.Scope, params.Report)
+	// The run streams its activity as tool_update keyed by the command id, the
+	// same shape a long bash command uses, so a client shows the child working.
+	emit := func(chunk string) {
+		if sink == nil {
+			return
+		}
+		event, err := protocol.NewEvent(protocol.EventToolUpdate, protocol.ToolUpdateData{ID: cmd.ID, Text: chunk})
+		if err != nil {
+			return
+		}
+		sink(*event)
+	}
+
+	report, err := d.deps.Research.Research(ctx, params.Goal, params.Scope, params.Report, emit)
 	if err != nil {
 		return nil, "research_failed", err.Error()
 	}

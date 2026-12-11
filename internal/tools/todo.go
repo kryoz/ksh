@@ -233,16 +233,16 @@ func (t *Todo) Execute(ctx context.Context, args json.RawMessage, emit func(chun
 		return Result{Content: content}, nil
 	}
 
-	return t.run(ctx, next, content, input.Task[0])
+	return t.run(ctx, next, content, input.Task[0], emit)
 }
 
 // run hands one task to the wired runner and renders the child report under
 // the list summary. The task stays in progress: the parent reads the report
 // and decides between done and another run.
-func (t *Todo) run(ctx context.Context, phases []TodoPhase, summary, task string) (Result, error) {
+func (t *Todo) run(ctx context.Context, phases []TodoPhase, summary, task string, emit func(chunk string)) (Result, error) {
 	phaseIdx, _, _ := findTodoTask(phases, task)
 
-	out, err := t.runner.Run(ctx, RunRequest{Goal: task, Scope: phases[phaseIdx].Name})
+	out, err := t.runner.Run(ctx, RunRequest{Goal: task, Scope: phases[phaseIdx].Name, Emit: emit})
 	if err != nil {
 		return errorResult(formatTodoSummary(phases, []string{"the todoist run failed: " + err.Error()}, false)), nil
 	}

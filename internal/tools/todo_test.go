@@ -598,6 +598,11 @@ func TestTodoRunDelegates(t *testing.T) {
 			if test.wantReqs != nil && !reflect.DeepEqual(runner.reqs, test.wantReqs) {
 				t.Fatalf("run requests = %+v, want %+v", runner.reqs, test.wantReqs)
 			}
+			for _, streaming := range runner.streamed {
+				if !streaming {
+					t.Fatal("run handed the child run no activity stream")
+				}
+			}
 
 			if test.want == nil {
 				return
@@ -613,16 +618,21 @@ func TestTodoRunDelegates(t *testing.T) {
 // stubTodoist stands in for the todoist runner: it records what the tool asked
 // the child run to do.
 type stubTodoist struct {
-	mu     sync.Mutex
-	reqs   []tools.RunRequest
-	report tools.RunReport
-	err    error
+	mu       sync.Mutex
+	reqs     []tools.RunRequest
+	streamed []bool
+	report   tools.RunReport
+	err      error
 }
 
 func (s *stubTodoist) Run(ctx context.Context, req tools.RunRequest) (tools.RunReport, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// The activity stream is a callback the table cannot name: it is recorded as
+	// a flag, and the request keeps the shape the table compares.
+	s.streamed = append(s.streamed, req.Emit != nil)
+	req.Emit = nil
 	s.reqs = append(s.reqs, req)
 	if s.err != nil {
 		return tools.RunReport{}, s.err
