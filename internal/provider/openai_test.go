@@ -17,9 +17,10 @@ func TestOpenAIStream(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		body string
-		want []provider.Event
+		name    string
+		body    string
+		want    []provider.Event
+		wantErr string
 	}{
 		{
 			name: "text deltas with usage",
@@ -82,6 +83,63 @@ func TestOpenAIStream(t *testing.T) {
 				{Type: provider.EventDone},
 			},
 		},
+		{
+			name: "endpoint reports an error inside the stream",
+			body: sseBody(
+				`{"choices":[{"delta":{"content":"par"}}]}`,
+				`{"error":{"message":"model overloaded","type":"server_error"}}`,
+			),
+			want: []provider.Event{
+				{Type: provider.EventDelta, Text: "par"},
+				{Type: provider.EventDone},
+			},
+			wantErr: "model overloaded",
+		},
+		{
+			name:    "plain JSON error body with no SSE framing",
+			body:    "{\"error\":{\"message\":\"upstream unavailable\"}}\n",
+			want:    []provider.Event{{Type: provider.EventDone}},
+			wantErr: "upstream unavailable",
+		},
+		{
+			name: "body closes before the endpoint finishes",
+			body: "data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n",
+			want: []provider.Event{
+				{Type: provider.EventDelta, Text: "par"},
+				{Type: provider.EventDone},
+			},
+			wantErr: "closed the stream",
+		},
+		{
+			name: "half-written call arguments are dropped",
+			body: sseBody(
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{\"pa"}}]}}]}`,
+			),
+			want: []provider.Event{
+				{Type: provider.EventToolCallDelta, ToolCall: provider.ToolCall{
+					ID:   "call_1",
+					Name: "read",
+					Args: json.RawMessage(`{"pa`),
+				}},
+				{Type: provider.EventDone},
+			},
+			wantErr: "tool call arguments",
+		},
+		{
+			name: "a call with no arguments gets an empty object",
+			body: sseBody(
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"bash"}}]}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+			),
+			want: []provider.Event{
+				{Type: provider.EventToolCall, ToolCall: provider.ToolCall{
+					ID:   "call_1",
+					Name: "bash",
+					Args: json.RawMessage(`{}`),
+				}},
+				{Type: provider.EventDone, FinishReason: "tool_calls"},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -107,6 +165,13 @@ func TestOpenAIStream(t *testing.T) {
 				if got.ToolCall.ID != want.ToolCall.ID || got.ToolCall.Name != want.ToolCall.Name {
 					t.Fatalf("event[%d] call = %+v, want %+v", i, got.ToolCall, want.ToolCall)
 				}
+			}
+			done := events[len(events)-1]
+			if tt.wantErr == "" && done.Error != "" {
+				t.Fatalf("done error = %q, want a clean end of stream", done.Error)
+			}
+			if tt.wantErr != "" && !strings.Contains(done.Error, tt.wantErr) {
+				t.Fatalf("done error = %q, want it to mention %q", done.Error, tt.wantErr)
 			}
 		})
 	}
@@ -271,8 +336,13 @@ func TestOpenAIStreamCutMidBodyReportsIt(t *testing.T) {
 	defer srv.Close()
 
 	events := stream(t, srv.URL)
-	if len(events) < 2 || events[len(events)-2].Type != provider.EventToolCall || events[len(events)-1].Type != provider.EventDone {
-		t.Fatalf("events = %+v, want the assembled call and a done event", events)
+	if len(events) < 2 || events[len(events)-1].Type != provider.EventDone {
+		t.Fatalf("events = %+v, want the argument fragment and a done event", events)
+	}
+	for _, ev := range events {
+		if ev.Type == provider.EventToolCall {
+			t.Fatalf("events = %+v, want the half-written call dropped", events)
+		}
 	}
 	done := events[len(events)-1]
 	if !strings.Contains(done.Error, "the stream broke before the endpoint finished") || done.FinishReason != "" {

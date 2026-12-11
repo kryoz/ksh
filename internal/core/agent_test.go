@@ -655,6 +655,75 @@ func TestAgentUnrunToolCallsGetResults(t *testing.T) {
 	}
 }
 
+// TestAgentReportsCutTurn pins what a user sees when a turn stops before the
+// answer was complete: the run ends and the reason shows up as a log line, not
+// as a silent stop.
+func TestAgentReportsCutTurn(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		done      provider.Event
+		wantLevel string
+		wantText  string
+		wantStop  string
+	}{
+		{
+			name:      "the endpoint failed inside its own stream",
+			done:      provider.Event{Type: provider.EventDone, Error: "the endpoint reported an error: model overloaded"},
+			wantLevel: "error",
+			wantText:  "model overloaded",
+			wantStop:  "error",
+		},
+		{
+			name:      "the answer hit the output token limit",
+			done:      provider.Event{Type: provider.EventDone, FinishReason: "length"},
+			wantLevel: "warn",
+			wantText:  "output token limit",
+			wantStop:  "length",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, "SYSTEM.md", "project system prompt")
+
+			backend := &scriptedProvider{turn: []provider.Event{
+				{Type: provider.EventDelta, Text: "partial"},
+				tc.done,
+			}}
+			agent, sess := wireAgent(t, dir, backend, nil, nil)
+			if err := agent.Prompt(context.Background(), "hi"); err != nil {
+				t.Fatalf("Prompt() error = %v", err)
+			}
+			events := collect(t, agent, protocol.EventAgentSettled)
+
+			if backend.calls != 1 {
+				t.Fatalf("model calls = %d, want 1: a cut turn ends the run", backend.calls)
+			}
+			var logged string
+			for _, ev := range events {
+				if ev.Type != protocol.EventLog {
+					continue
+				}
+				var data protocol.LogData
+				if err := json.Unmarshal(ev.Data, &data); err == nil && data.Level == tc.wantLevel {
+					logged += data.Message
+				}
+			}
+			if !strings.Contains(logged, tc.wantText) {
+				t.Fatalf("%s log = %q, want the reason for the cut turn", tc.wantLevel, logged)
+			}
+			if stop := turnStop(events); stop != tc.wantStop {
+				t.Fatalf("turn stop reason = %q, want %q", stop, tc.wantStop)
+			}
+			if messages := sess.Messages(); len(messages) != 2 || messages[1].Content != "partial" {
+				t.Fatalf("session messages = %+v, want the user and the partial answer", messages)
+			}
+		})
+	}
+}
+
 func TestAgentSteerDuringFinalAnswerStartsNextTurn(t *testing.T) {
 	t.Parallel()
 

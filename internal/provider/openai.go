@@ -103,65 +103,90 @@ func (o *OpenAI) doWithRetry(ctx context.Context, endpoint, apiKey string, paylo
 
 // consume parses the SSE stream and translates chunks into provider events.
 func (o *OpenAI) consume(ctx context.Context, body io.Reader, out chan<- Event) {
-	calls := map[int]*toolCallAccum{}
-	var (
-		order   []int
-		usage   Usage
-		finish  string
-		scanner = newSSEScanner(body)
-		send    = func(ev Event) bool { return emit(ctx, out, ev) }
-	)
+	st := &sseStream{calls: map[int]*toolCallAccum{}}
+	scanner := newSSEScanner(body)
+	send := func(ev Event) bool { return emit(ctx, out, ev) }
 
 	for {
 		line, ok := scanner.Next()
 		if !ok {
 			break
 		}
-		if o.handleLine(line, calls, &order, &usage, &finish, send) == lineDone {
+		if st.handle(line, send) == lineDone {
 			break
 		}
 	}
-	// A body read that failed is a turn that did not finish: the error rides
-	// on the done event, so the caller can tell a complete answer from a cut
-	// one and refuse the tool calls the cut left half-written.
-	streamErr := scanner.Err()
 
-	for _, idx := range order {
-		call := calls[idx]
+	// Why the turn did not reach its end, "" when it did. The caller tells a
+	// complete answer from a cut one by this, and a cut one rides to the user.
+	reason := st.stopReason(scanner.Err(), ctx)
+
+	for _, idx := range st.order {
+		call := st.calls[idx]
+		args := json.RawMessage(call.args.String())
+		if len(args) == 0 {
+			args = json.RawMessage("{}")
+		}
+		if !json.Valid(args) {
+			// Arguments the endpoint stopped writing halfway: running them
+			// would hand a tool input the model never sent, and recording them
+			// would put a payload no encoder can write into the session.
+			if reason == "" {
+				reason = "the endpoint stopped writing the tool call arguments before they were complete"
+			}
+			continue
+		}
 		if !emit(ctx, out, Event{Type: EventToolCall, ToolCall: ToolCall{
 			ID:   call.id,
 			Name: call.name,
-			Args: json.RawMessage(call.args.String()),
+			Args: args,
 		}}) {
 			return
 		}
 	}
-	if usage.PromptTokens > 0 || usage.CompletionTokens > 0 {
-		if !emit(ctx, out, Event{Type: EventUsage, Usage: usage}) {
+	if st.usage.PromptTokens > 0 || st.usage.CompletionTokens > 0 {
+		if !emit(ctx, out, Event{Type: EventUsage, Usage: st.usage}) {
 			return
 		}
 	}
-	done := Event{Type: EventDone, FinishReason: finish}
-	if streamErr != nil {
-		done.Error = fmt.Sprintf("the stream broke before the endpoint finished: %v", streamErr)
+	done := Event{Type: EventDone, FinishReason: st.finish}
+	if reason != "" {
+		done.Error = reason
 	}
 	emit(ctx, out, done)
 }
 
-// handleResult tells consume how to treat the line that was parsed.
-type handleResult int
+// stopReason names why a turn did not finish: the error the endpoint sent
+// inside the stream first, then a body that ended before it said it was done.
+// A stream that reached its sentinel, that carried a finish reason, or that the
+// caller cancelled is a finished turn and reports nothing.
+func (st *sseStream) stopReason(readErr error, ctx context.Context) string {
+	if st.err != "" {
+		return st.err
+	}
+	if st.settled || st.finish != "" || ctx.Err() != nil {
+		return ""
+	}
+	if readErr != nil {
+		return fmt.Sprintf("the stream broke before the endpoint finished: %v", readErr)
+	}
+	return "the endpoint closed the stream before the answer was complete"
+}
 
-const (
-	lineHandled handleResult = iota
-	lineDone
-)
-
-func (o *OpenAI) handleLine(line string, calls map[int]*toolCallAccum, order *[]int, usage *Usage, finish *string, send func(Event) bool) handleResult {
+// handle folds one stream line into the state and reports how to go on.
+func (st *sseStream) handle(line string, send func(Event) bool) handleResult {
 	data, ok := sseData(line)
 	if !ok {
-		return lineHandled
+		// A server that answers a streaming request with a plain JSON body, an
+		// error envelope with no SSE framing, is still a reply to read.
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "{") {
+			return lineHandled
+		}
+		data = trimmed
 	}
 	if data == "[DONE]" {
+		st.settled = true
 		return lineDone
 	}
 	var chunk sseChunk
@@ -169,15 +194,19 @@ func (o *OpenAI) handleLine(line string, calls map[int]*toolCallAccum, order *[]
 		send(Event{Type: EventDelta, Error: fmt.Sprintf("malformed chunk: %v", err)})
 		return lineHandled
 	}
+	if chunk.Error != nil {
+		st.err = chunk.Error.text()
+		return lineDone
+	}
 	if chunk.Usage != nil {
-		usage.PromptTokens = chunk.Usage.PromptTokens
-		usage.CompletionTokens = chunk.Usage.CompletionTokens
-		usage.CacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
-		usage.CacheWriteTokens = chunk.Usage.PromptTokensDetails.CacheCreationTokens
+		st.usage.PromptTokens = chunk.Usage.PromptTokens
+		st.usage.CompletionTokens = chunk.Usage.CompletionTokens
+		st.usage.CacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+		st.usage.CacheWriteTokens = chunk.Usage.PromptTokensDetails.CacheCreationTokens
 	}
 	for _, choice := range chunk.Choices {
 		if choice.FinishReason != "" {
-			*finish = choice.FinishReason
+			st.finish = choice.FinishReason
 		}
 		if choice.Delta.Content != "" {
 			if !send(Event{Type: EventDelta, Text: choice.Delta.Content}) {
@@ -190,13 +219,21 @@ func (o *OpenAI) handleLine(line string, calls map[int]*toolCallAccum, order *[]
 			}
 		}
 		for _, tc := range choice.Delta.ToolCalls {
-			if !mergeToolCall(calls, order, tc, send) {
+			if !mergeToolCall(st.calls, &st.order, tc, send) {
 				return lineDone
 			}
 		}
 	}
 	return lineHandled
 }
+
+// handleResult tells consume how to treat the line that was parsed.
+type handleResult int
+
+const (
+	lineHandled handleResult = iota
+	lineDone
+)
 
 // mergeToolCall folds one streamed fragment into the call it belongs to. A
 // fragment that carries arguments is reported as it lands: a write of a
@@ -504,6 +541,9 @@ type wireToolFunction struct {
 }
 
 type sseChunk struct {
+	// Error is the failure an endpoint sends inside a stream it opened with
+	// 200: the framing is sound, the payload says the call did not run.
+	Error *sseError `json:"error"`
 	Usage *struct {
 		PromptTokens        int `json:"prompt_tokens"`
 		CompletionTokens    int `json:"completion_tokens"`
@@ -520,6 +560,41 @@ type sseChunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+}
+
+// sseStream is what a reader of one response body accumulates: the calls the
+// model assembled, the counts it reported, and how the body ended.
+type sseStream struct {
+	calls   map[int]*toolCallAccum
+	order   []int
+	usage   Usage
+	finish  string
+	settled bool   // the endpoint sent its [DONE] sentinel
+	err     string // the failure the endpoint reported inside the stream
+}
+
+// sseError is the error payload of a chunk: an endpoint that fails after it
+// opened the stream says so in the body, with no status code to read.
+type sseError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+}
+
+// text is the one line a client shows for the failure.
+func (e *sseError) text() string {
+	reason := strings.TrimSpace(e.Message)
+	if reason == "" {
+		reason = strings.TrimSpace(e.Type)
+	}
+	if reason == "" {
+		reason = strings.TrimSpace(e.Code)
+	}
+	if reason == "" {
+		reason = "it reported a failure without a message"
+	}
+
+	return "the endpoint reported an error: " + reason
 }
 
 // toolCallAccum accumulates streamed tool-call fragments by index.

@@ -432,6 +432,13 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: fmt.Sprintf("model call: %v", err)})
 			break
 		}
+		if done.Error != "" {
+			// The endpoint failed inside a stream it opened: the answer is
+			// partial, and the reason is the user's to see, not only the
+			// model's. A stream that broke with no call asked for leaves the
+			// run with nothing on screen but this line.
+			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: done.Error})
+		}
 		if err := a.appendMessage(assistant); err != nil {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
 			break
@@ -442,6 +449,14 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 			// A stream that broke off or hit its token ceiling leaves tool
 			// calls half-written: none runs, each one gets its result, and
 			// the turn ends here rather than asking a cut answer for more.
+			// The endpoint's own words reach the client as an error above; an
+			// answer the endpoint stopped itself has none. answerUnrun speaks
+			// for the calls it answers, so the note covers a turn cut with none.
+			if len(calls) == 0 {
+				if note := cutNote(done); note != "" {
+					a.emit(protocol.EventLog, protocol.LogData{Level: "warn", Message: note})
+				}
+			}
 			a.answerUnrun(calls, reason)
 			stop = done.FinishReason
 			if stop == "" {
@@ -930,6 +945,19 @@ func cutTurn(done provider.Event) (string, bool) {
 		return "[error: this call did not run: the endpoint stopped the answer with finish_reason " + finishContentFilter + ".]", true
 	}
 	return "", false
+}
+
+// cutNote is the one line a client shows for a turn the endpoint stopped
+// itself. The tool results carry the longer instruction meant for the model.
+func cutNote(done provider.Event) string {
+	switch done.FinishReason {
+	case finishLength:
+		return "the answer hit the output token limit, so the turn stopped"
+	case finishContentFilter:
+		return "the endpoint stopped the answer with a content filter, so the turn stopped"
+	}
+
+	return ""
 }
 
 func stopReason(calls []provider.ToolCall) string {
