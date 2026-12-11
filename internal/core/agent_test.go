@@ -160,6 +160,63 @@ func (s *stubOptimizer) Compact(tool string, args json.RawMessage, content strin
 	return "[compacted " + tool + "] " + content
 }
 
+// TestAgentMutationResultCarriesTheContinuationLine pins the note a mutation
+// closes with: a tool result is the message the model answers next, and a model
+// that reads it as a turn of the user stops to narrate it. A read result and a
+// refused edit carry nothing.
+func TestAgentMutationResultCarriesTheContinuationLine(t *testing.T) {
+	t.Parallel()
+
+	readCall := provider.ToolCall{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}
+	body := anchor.Allocate([]string{"file body"}).Anchors()[0]
+	editArgs := func(from, to, text string) json.RawMessage {
+		return json.RawMessage(`{"path":"a.txt","remove_from":"` + from + `","remove_to":"` + to + `","text":"` + text + `"}`)
+	}
+	editCall := provider.ToolCall{ID: "c2", Name: "replace", Args: editArgs(body, body, `edited body\n`)}
+	staleCall := provider.ToolCall{ID: "c2", Name: "replace", Args: editArgs("zzzzz", "zzzzz", `x\n`)}
+
+	cases := []struct {
+		name  string
+		calls []provider.ToolCall
+		want  bool
+	}{
+		{name: "read", calls: []provider.ToolCall{readCall}, want: false},
+		{name: "edit", calls: []provider.ToolCall{readCall, editCall}, want: true},
+		{name: "refused edit", calls: []provider.ToolCall{readCall, staleCall}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			writeFile(t, dir, "a.txt", "file body\n")
+
+			turns := make([]([]provider.Event), 0, len(tc.calls)+1)
+			for _, call := range tc.calls {
+				turns = append(turns, provider.ToolTurn("", call, provider.Usage{}))
+			}
+			turns = append(turns, provider.TextTurn("done", provider.Usage{}))
+
+			agent, sess, _ := newAgentWith(t, dir, turns, nil, nil)
+			if err := agent.Prompt(context.Background(), "work on a.txt"); err != nil {
+				t.Fatalf("Prompt() error = %v", err)
+			}
+			collect(t, agent, protocol.EventAgentSettled)
+
+			var result provider.Message
+			for _, msg := range sess.Messages() {
+				if msg.Role == provider.RoleTool {
+					result = msg
+				}
+			}
+			got := strings.Contains(result.Content, "make the next tool call now")
+			if got != tc.want {
+				t.Fatalf("tool result carries the note = %v, want %v: %q", got, tc.want, result.Content)
+			}
+		})
+	}
+}
+
 // TestAgentToolCallProgress checks that argument fragments reach the client as
 // the growing size of one call: without it a long write is a minute of silence.
 func TestAgentToolCallProgress(t *testing.T) {

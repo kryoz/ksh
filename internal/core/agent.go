@@ -29,6 +29,12 @@ const speedPollInterval = time.Second
 // abortedResult answers a tool call the user's abort kept from running.
 const abortedResult = "[aborted: the run was cancelled before this call ran.]"
 
+// continueNote is the one line a mutation result closes with. A model that reads
+// a tool result as a user turn answers it with meta-commentary and ends the run
+// there, paying a full round trip for nothing; the line names the two moves that
+// keep the run going, in the message the model is about to answer.
+const continueNote = "[If the work is not finished, make the next tool call now; do not narrate this result.]"
+
 // finish reasons an endpoint gives when it stopped the answer itself.
 const (
 	finishLength        = "length"
@@ -711,15 +717,13 @@ func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall) {
 	}
 }
 
-// observe hands one finished result to the reminders. A result that names a
-// file changed it; a bash run can change files without saying so, so it counts
-// as a mutation too.
+// observe hands one finished result to the reminders.
 func (a *Agent) observe(name string, result tools.Result) {
 	if a.cfg.Reminders == nil {
 		return
 	}
 
-	a.cfg.Reminders.Observe(name, !result.IsError && (result.Path != "" || name == "bash"))
+	a.cfg.Reminders.Observe(name, isMutation(name, result))
 }
 
 // completionNote asks the reminders for the note that continues a run which
@@ -775,6 +779,13 @@ func (a *Agent) runTool(ctx context.Context, call provider.ToolCall) tools.Resul
 	// see one text, not a compacted body with a report bolted on after it.
 	if a.cfg.Optimize != nil {
 		result.Content = a.cfg.Optimize.Compact(call.Name, call.Args, result.Content)
+	}
+
+	// A mutation closes with the note that keeps the run moving. The result is
+	// the message the model answers next, and this is where the instruction
+	// reaches a model that reads it as a turn of the user.
+	if isMutation(call.Name, result) {
+		result.Content += "\n\n" + continueNote
 	}
 
 	return result
@@ -987,4 +998,10 @@ func requestMessages(plan prompt.Plan) []provider.Message {
 	messages = append(messages, plan.History...)
 
 	return append(messages, provider.Message{Role: provider.RoleUser, Content: plan.Tail})
+}
+
+// isMutation is the harness's notion of a change the model made: a result that
+// names a file changed it, and a bash run can change files without saying so.
+func isMutation(name string, result tools.Result) bool {
+	return !result.IsError && (result.Path != "" || name == "bash")
 }
