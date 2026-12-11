@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/session"
 )
 
 // TestSlashCompletions pins the matching rules Tab uses: the slash prefix is
@@ -20,7 +23,7 @@ func TestSlashCompletions(t *testing.T) {
 		want   []string
 		notice string
 	}{
-		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/bash ", "/rtk ", "/research ", "/detect-lang", "/new", "/resume ", "/abort", "/help", "/quit"}},
+		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/bash ", "/rtk ", "/research ", "/detect-lang", "/new", "/resume ", "/delete ", "/delete-all", "/abort", "/help", "/quit"}},
 		{name: "prefix narrows the list", text: "/mo", want: []string{"/model ", "/models"}},
 		{name: "exact name keeps the longer one", text: "/model", want: []string{"/model ", "/models"}},
 		{name: "typed arguments are not part of the prefix", text: "/model gpt-4o", want: []string{"/model ", "/models"}},
@@ -273,5 +276,46 @@ func keyMsg(name string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyCtrlG}
 	default:
 		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(name)}
+	}
+}
+
+// TestSessionPickerDeletes pins the delete picker: enter names the row first and
+// takes it on the second press, and the menu keeps the row between the two.
+func TestSessionPickerDeletes(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.openSessionPicker([]session.Summary{{Path: "/tmp/one.jsonl", FirstText: "one"}})
+	m.menu.deleting = true
+
+	m.acceptCompletion()
+	if !strings.Contains(m.notice, "one.jsonl") {
+		t.Fatalf("notice = %q, want the row named for confirmation", m.notice)
+	}
+	if !m.menu.open() {
+		t.Fatal("the picker closed, want it to keep the row for the second press")
+	}
+
+	m.acceptCompletion()
+	command := h.nextCommandDecoded(t)
+	if command.Type != protocol.CmdDeleteSession {
+		t.Fatalf("command = %q, want delete_session", command.Type)
+	}
+	if !strings.Contains(string(command.Params), "/tmp/one.jsonl") {
+		t.Fatalf("params = %s, want the row's path", command.Params)
+	}
+}
+
+// TestSessionPickerOpens pins the resume picker: enter opens the row it selects.
+func TestSessionPickerOpens(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.openSessionPicker([]session.Summary{{Path: "/tmp/one.jsonl", FirstText: "one"}})
+
+	m.acceptCompletion()
+	command := h.nextCommandDecoded(t)
+	if command.Type != protocol.CmdResumeSession {
+		t.Fatalf("command = %q, want resume_session", command.Type)
 	}
 }

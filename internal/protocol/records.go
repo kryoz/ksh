@@ -23,8 +23,13 @@ const (
 	CmdNewSession    = "new_session"
 	CmdListSessions  = "list_sessions"
 	CmdResumeSession = "resume_session"
-	CmdCompact       = "compact"
-	CmdBash          = "bash"
+	// CmdDeleteSession removes one session file of this project.
+	CmdDeleteSession = "delete_session"
+	// CmdDeleteAllSessions removes every session file of this project except
+	// the one the agent writes to.
+	CmdDeleteAllSessions = "delete_all_sessions"
+	CmdCompact           = "compact"
+	CmdBash              = "bash"
 	// CmdRTK asks the output optimizer: show, path, verify, stats, reset.
 	CmdRTK = "rtk"
 	// CmdResearch starts one research run: a child agent on the parent's prefix.
@@ -156,6 +161,11 @@ type ResumeSessionParams struct {
 	Path string `json:"path"`
 }
 
+// DeleteSessionParams is the payload of CmdDeleteSession.
+type DeleteSessionParams struct {
+	Path string `json:"path"`
+}
+
 // BashParams is the payload of CmdBash.
 type BashParams struct {
 	Command string `json:"command"`
@@ -195,6 +205,8 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
 		{Name: "new", Help: "start a fresh session"},
 		{Name: "resume", Args: "<n>", Help: "resume a saved session"},
+		{Name: "delete", Args: "<n>", Help: "delete a session: /delete picks one, /delete <n> removes it"},
+		{Name: "delete-all", Help: "delete every session of this project except the open one"},
 		{Name: "abort", Help: "stop the running turn"},
 		{Name: "help", Help: "show this list"},
 		{Name: "quit", Help: "quit ksh"},

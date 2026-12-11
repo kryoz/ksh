@@ -24,14 +24,16 @@ const bashTimeout = 60 * time.Second
 // picture.
 const maxPromptImageBytes = 8 << 20
 
-// SessionRotator manages the session file of a running agent: it starts a
-// fresh session in place, lists the sessions of the project, and switches to an
-// existing one. It is the app's method set, injected so the transport does not
-// import the app.
+// SessionRotator manages the session files of a running agent: it starts a
+// fresh session in place, lists the sessions of the project, switches to an
+// existing one, and removes them. It is the app's method set, injected so the
+// transport does not import the app.
 type SessionRotator interface {
 	NewSession() (string, error)
 	ListSessions() ([]session.Summary, error)
 	ResumeSession(path string) (string, error)
+	DeleteSession(path string) (string, error)
+	DeleteSessions() (int, error)
 }
 
 // RTKReporter answers the /rtk command of the output optimizer. It is the
@@ -130,6 +132,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.listSessions()
 	case protocol.CmdResumeSession:
 		return d.resumeSession(cmd)
+	case protocol.CmdDeleteSession:
+		return d.deleteSession(cmd)
+	case protocol.CmdDeleteAllSessions:
+		return d.deleteAllSessions()
 	default:
 		return nil, "unknown_command", fmt.Sprintf("command %q is not supported", cmd.Type)
 	}
@@ -281,7 +287,7 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
 			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdResearch,
 			protocol.CmdDetectLang, protocol.CmdNewSession, protocol.CmdListSessions,
-			protocol.CmdResumeSession,
+			protocol.CmdResumeSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
 		},
 		"slash":  protocol.SlashCommands(),
 		"tools":  d.deps.Agent.Tools().Names(),
@@ -475,4 +481,41 @@ func (d *Dispatcher) resumeSession(cmd protocol.Command) (any, string, string) {
 	}
 
 	return map[string]any{"session_path": path}, "", ""
+}
+
+// deleteSession removes one session file of this project. The file the agent
+// writes to is refused by the app, so a running turn needs no guard here: the
+// history a client is reading cannot go out from under it.
+func (d *Dispatcher) deleteSession(cmd protocol.Command) (any, string, string) {
+	if d.deps.Sessions == nil {
+		return nil, "unsupported", "delete_session is not available in this server"
+	}
+	var params protocol.DeleteSessionParams
+	if err := json.Unmarshal(cmd.Params, &params); err != nil {
+		return nil, "bad_params", err.Error()
+	}
+	if params.Path == "" {
+		return nil, "bad_params", "path is required"
+	}
+
+	path, err := d.deps.Sessions.DeleteSession(params.Path)
+	if err != nil {
+		return nil, "delete_session_failed", err.Error()
+	}
+
+	return map[string]any{"deleted": path}, "", ""
+}
+
+// deleteAllSessions removes every session file of this project except the open
+// one, and reports how many went.
+func (d *Dispatcher) deleteAllSessions() (any, string, string) {
+	if d.deps.Sessions == nil {
+		return nil, "unsupported", "delete_all_sessions is not available in this server"
+	}
+	removed, err := d.deps.Sessions.DeleteSessions()
+	if err != nil {
+		return nil, "delete_sessions_failed", err.Error()
+	}
+
+	return map[string]any{"removed": removed}, "", ""
 }

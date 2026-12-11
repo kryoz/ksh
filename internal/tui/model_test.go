@@ -15,6 +15,7 @@ import (
 	"github.com/kryoz/ksh/internal/analysis"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/session"
 )
 
 // newTestModel returns a Model wired to a fake backend.
@@ -429,6 +430,83 @@ func TestModelSlashCommands(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestModelDeleteSessions pins the removal flow of the terminal: a delete is
+// asked for twice, and the first ask only names what it is about to take.
+func TestModelDeleteSessions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("delete lists the family for the picker", func(t *testing.T) {
+		t.Parallel()
+
+		m, h := newTestModel(t)
+		m.runSlash("/delete")
+
+		command := h.nextCommandDecoded(t)
+		if command.Type != protocol.CmdListSessions {
+			t.Fatalf("command = %q, want list_sessions", command.Type)
+		}
+		if !m.deleteMode {
+			t.Fatal("deleteMode = false, want the picker to open in delete mode")
+		}
+	})
+
+	t.Run("delete-all asks before it goes", func(t *testing.T) {
+		t.Parallel()
+
+		m, h := newTestModel(t)
+		m.runSlash("/delete-all")
+		if m.pendingDelete != deleteAllMark {
+			t.Fatalf("pendingDelete = %q, want the family marked", m.pendingDelete)
+		}
+		if !strings.Contains(m.notice, "again") {
+			t.Fatalf("notice = %q, want the second ask named", m.notice)
+		}
+
+		m.runSlash("/delete-all")
+		command := h.nextCommandDecoded(t)
+		if command.Type != protocol.CmdDeleteAllSessions {
+			t.Fatalf("command = %q, want delete_all_sessions", command.Type)
+		}
+	})
+
+	t.Run("delete one is confirmed per row", func(t *testing.T) {
+		t.Parallel()
+
+		m, h := newTestModel(t)
+		m.sessions = []session.Summary{{Path: "/tmp/one.jsonl"}, {Path: "/tmp/two.jsonl"}}
+
+		m.runSlash("/delete 2")
+		if m.pendingDelete != "/tmp/two.jsonl" {
+			t.Fatalf("pendingDelete = %q, want the second row marked", m.pendingDelete)
+		}
+
+		m.runSlash("/delete 2")
+		command := h.nextCommandDecoded(t)
+		if command.Type != protocol.CmdDeleteSession {
+			t.Fatalf("command = %q, want delete_session", command.Type)
+		}
+		if !strings.Contains(string(command.Params), "/tmp/two.jsonl") {
+			t.Fatalf("params = %s, want the row's path", command.Params)
+		}
+	})
+
+	t.Run("another command drops the pending ask", func(t *testing.T) {
+		t.Parallel()
+
+		m, h := newTestModel(t)
+		m.pendingDelete = "/tmp/one.jsonl"
+		m.input.SetValue("hello")
+		m.submit()
+
+		if m.pendingDelete != "" {
+			t.Fatalf("pendingDelete = %q, want the ask dropped", m.pendingDelete)
+		}
+		if line := h.nextCommand(t); !strings.Contains(line, protocol.CmdPrompt) {
+			t.Fatalf("sent %q, want the prompt to go", line)
+		}
+	})
 }
 
 func TestModelUnknownSlashCommandNotifies(t *testing.T) {

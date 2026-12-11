@@ -130,6 +130,10 @@ func (m Model) hintLine() string {
 	}
 
 	if m.menu.sessions {
+		if m.menu.deleting {
+			return "up and down pick a session · enter deletes it · esc closes"
+		}
+
 		return "up and down pick a session · enter opens it · esc closes"
 	}
 	if m.menu.open() {
@@ -200,6 +204,8 @@ func menuHeader(list menu) string {
 	switch {
 	case list.file:
 		return "files"
+	case list.sessions && list.deleting:
+		return "sessions (delete)"
 	case list.sessions:
 		return "sessions"
 	default:
@@ -208,9 +214,13 @@ func menuHeader(list menu) string {
 }
 
 // menuHint names the keys that drive the open menu: the picker opens a session
-// on enter, a completion only writes text, so the two say different things.
+// on enter, the delete picker removes it, a completion only writes text, so the
+// three say different things.
 func menuHint(list menu) string {
-	if list.sessions {
+	switch {
+	case list.sessions && list.deleting:
+		return "up and down pick, enter deletes, esc closes"
+	case list.sessions:
 		return "up and down pick, enter opens, esc closes"
 	}
 

@@ -456,35 +456,17 @@ func openSession(globalDir, root string, opts Options) (*session.Session, error)
 	return session.Open(newSessionPath(dir, prefix))
 }
 
-// NewSession closes the current session file and starts a fresh one, returning
-// its path. It backs the new_session command: a running client gets a clean
-// conversation without a restart.
+// NewSession starts a fresh session in place, returning its path. It backs the
+// new_session command: a running client gets a clean conversation without a
+// restart. The file is not written here: a session that stays empty leaves no
+// file behind.
 func (a *App) NewSession() (string, error) {
-	root, err := filepath.Abs(a.root)
+	dir, prefix, err := a.family()
 	if err != nil {
-		return "", fmt.Errorf("resolving project root: %w", err)
+		return "", err
 	}
-
-	dir, prefix := sessionFamily(a.globalDir, root)
 
 	return a.openAsSession(newSessionPath(dir, prefix))
-}
-
-// ListSessions describes every session file of this project, newest first,
-// marking the one the agent writes to. It backs the list_sessions command.
-func (a *App) ListSessions() ([]session.Summary, error) {
-	root, err := filepath.Abs(a.root)
-	if err != nil {
-		return nil, fmt.Errorf("resolving project root: %w", err)
-	}
-
-	dir, prefix := sessionFamily(a.globalDir, root)
-	active := ""
-	if current := a.Session(); current != nil {
-		active = current.Path()
-	}
-
-	return session.List(dir, prefix, active)
 }
 
 // ListFiles returns the project files a client completes @ mentions from, as
@@ -494,28 +476,80 @@ func (a *App) ListFiles(ctx context.Context) ([]string, error) {
 	return files.New(a.root, "").Load(ctx)
 }
 
+// ListSessions describes every session file of this project, newest first,
+// marking the one the agent writes to. It backs the list_sessions command.
+func (a *App) ListSessions() ([]session.Summary, error) {
+	dir, prefix, err := a.family()
+	if err != nil {
+		return nil, err
+	}
+
+	return session.List(dir, prefix, a.activePath())
+}
+
+// DeleteSession removes one session file of this project and returns its path.
+// It backs the delete_session command. The file the agent writes to is refused:
+// a session the user is in is not a row to throw away.
+func (a *App) DeleteSession(path string) (string, error) {
+	dir, prefix, err := a.family()
+	if err != nil {
+		return "", err
+	}
+
+	return session.Delete(dir, prefix, path, a.activePath())
+}
+
+// DeleteSessions removes every session file of this project except the one the
+// agent writes to, and reports how many went. It backs the delete_all_sessions
+// command.
+func (a *App) DeleteSessions() (int, error) {
+	dir, prefix, err := a.family()
+	if err != nil {
+		return 0, err
+	}
+
+	return session.DeleteAll(dir, prefix, a.activePath())
+}
+
 // ResumeSession switches the running agent to an existing session file of this
 // project and returns its path. It backs the resume_session command.
 func (a *App) ResumeSession(path string) (string, error) {
-	root, err := filepath.Abs(a.root)
+	dir, prefix, err := a.family()
 	if err != nil {
-		return "", fmt.Errorf("resolving project root: %w", err)
-	}
-
-	dir, prefix := sessionFamily(a.globalDir, root)
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("resolving session path: %w", err)
+		return "", err
 	}
 
 	// Only a file of this project's family can be opened: the command carries a
 	// path from a client, and the agent must not be steered into an arbitrary
 	// file of the session directory.
-	if filepath.Dir(abs) != dir || !strings.HasPrefix(filepath.Base(abs), prefix) || !strings.HasSuffix(abs, sessionExt) {
-		return "", fmt.Errorf("session %s does not belong to project %s", filepath.Base(abs), filepath.Base(root))
+	abs, err := session.FamilyPath(dir, prefix, path)
+	if err != nil {
+		return "", err
 	}
 
 	return a.openAsSession(abs)
+}
+
+// family resolves the session directory and the name prefix of this project.
+func (a *App) family() (dir, prefix string, err error) {
+	root, err := filepath.Abs(a.root)
+	if err != nil {
+		return "", "", fmt.Errorf("resolving project root: %w", err)
+	}
+
+	dir, prefix = sessionFamily(a.globalDir, root)
+
+	return dir, prefix, nil
+}
+
+// activePath is the file the agent writes to, empty when it has none.
+func (a *App) activePath() string {
+	current := a.Session()
+	if current == nil {
+		return ""
+	}
+
+	return current.Path()
 }
 
 // openAsSession opens path as the agent's session and closes the file the agent

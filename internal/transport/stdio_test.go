@@ -456,13 +456,15 @@ func TestServeNewSession(t *testing.T) {
 
 // TestServeListAndResumeSessions drives the picker round trip: rotate to a new
 // file, list the family with the active one marked, move the agent back to the
-// first file, and reject a resume with no path.
+// first file, and reject a resume with no path. Both files carry one entry: a
+// session that was never written to is a name and not a file on disk.
 func TestServeListAndResumeSessions(t *testing.T) {
 	t.Parallel()
 
 	clientIn, records, sessions := startServer(t, nil)
 	first := filepath.Join(sessions.dir, "session.jsonl")
-
+	writeSessionFile(t, first, "kept")
+	writeSessionFile(t, filepath.Join(sessions.dir, "session-1.jsonl"), "fresh")
 	send(t, clientIn, `{"id":"1","type":"new_session"}`)
 	send(t, clientIn, `{"id":"2","type":"list_sessions"}`)
 	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"resume_session","params":{"path":%q}}`, first))
@@ -513,6 +515,66 @@ func TestServeListAndResumeSessions(t *testing.T) {
 	state := got["5"]
 	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session.jsonl") {
 		t.Fatalf("get_state after resume = %+v, want the resumed file reported", state)
+	}
+}
+
+// TestServeDeleteSessions drives the removal round trip: one row of the picker
+// goes, the open session is refused, and delete_all leaves the open file alone.
+func TestServeDeleteSessions(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, sessions := startServer(t, nil)
+	active := filepath.Join(sessions.dir, "session.jsonl")
+	writeSessionFile(t, active, "kept")
+	picked := filepath.Join(sessions.dir, "session-9.jsonl")
+	writeSessionFile(t, picked, "gone")
+
+	send(t, clientIn, fmt.Sprintf(`{"id":"1","type":"delete_session","params":{"path":%q}}`, picked))
+	send(t, clientIn, `{"id":"2","type":"delete_session","params":{}}`)
+	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"delete_session","params":{"path":%q}}`, active))
+	send(t, clientIn, `{"id":"4","type":"delete_all_sessions"}`)
+	send(t, clientIn, `{"id":"5","type":"list_sessions"}`)
+
+	got := map[string]*protocol.Response{}
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		got[ev.Response.ID] = ev.Response
+		if len(got) == 5 {
+			break
+		}
+	}
+
+	deleted := got["1"]
+	if deleted == nil || !deleted.Success || !strings.Contains(string(deleted.Data), "session-9.jsonl") {
+		t.Fatalf("delete_session response = %+v", deleted)
+	}
+	if _, err := os.Stat(picked); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want the file deleted", picked, err)
+	}
+
+	noPath := got["2"]
+	if noPath == nil || noPath.Success || noPath.Error == nil || noPath.Error.Code != "bad_params" {
+		t.Fatalf("delete_session with no path = %+v, want bad_params", noPath)
+	}
+
+	open := got["3"]
+	if open == nil || open.Success || open.Error == nil || open.Error.Code != "delete_session_failed" {
+		t.Fatalf("delete_session of the open session = %+v, want it refused", open)
+	}
+	if _, err := os.Stat(active); err != nil {
+		t.Fatalf("Stat(%s) = %v, want the open session kept", active, err)
+	}
+
+	all := got["4"]
+	if all == nil || !all.Success || !strings.Contains(string(all.Data), `"removed":0`) {
+		t.Fatalf("delete_all_sessions response = %+v, want nothing removed", all)
+	}
+
+	list := got["5"]
+	if list == nil || !list.Success || !strings.Contains(string(list.Data), "session.jsonl") {
+		t.Fatalf("list_sessions after the removals = %+v, want the open session listed", list)
 	}
 }
 
@@ -576,6 +638,18 @@ func (r *rotator) ResumeSession(path string) (string, error) {
 	return sess.Path(), nil
 }
 
+// DeleteSession implements transport.SessionRotator: it removes one file of the
+// test directory, the open one refused.
+func (r *rotator) DeleteSession(path string) (string, error) {
+	return session.Delete(r.dir, "session", path, r.activePath())
+}
+
+// DeleteSessions implements transport.SessionRotator: it removes every file of
+// the test directory except the open one.
+func (r *rotator) DeleteSessions() (int, error) {
+	return session.DeleteAll(r.dir, "session", r.activePath())
+}
+
 // activePath is the file the agent writes to, which List marks as active.
 func (r *rotator) activePath() string {
 	if sess := r.agent.Session(); sess != nil {
@@ -583,6 +657,23 @@ func (r *rotator) activePath() string {
 	}
 
 	return ""
+}
+
+// writeSessionFile gives one session path its first entry, which is the moment
+// the file of a session comes to life: an empty session is a name, not a file.
+func writeSessionFile(t *testing.T, path, text string) {
+	t.Helper()
+
+	sess, err := session.Open(path)
+	if err != nil {
+		t.Fatalf("Open(%s) error = %v", path, err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	msg := provider.Message{Role: provider.RoleUser, Content: text}
+	if _, err := sess.AppendMessage(msg); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
 }
 
 func startServer(t *testing.T, turns []([]provider.Event)) (io.Writer, chan decoded, *rotator) {

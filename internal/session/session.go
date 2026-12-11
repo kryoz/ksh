@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +28,9 @@ const (
 	EntrySessionInfo = "session_info"
 	EntryCustom      = "entry"
 )
+
+// sessionExt is the file extension that marks a session file of a family.
+const sessionExt = ".jsonl"
 
 // maxLineBytes bounds one line of a session file. A message carries its
 // images base64-encoded, so the bound sits above the protocol record limit
@@ -74,29 +78,68 @@ type Session struct {
 	mu sync.Mutex
 }
 
-// Open loads the session at path, creating the file when it is absent. The
-// file is opened for appending: a second process on the same file then adds
-// lines instead of writing over them at an offset it read a moment ago.
+// Open loads the session at path when the file exists and stays unbound when it
+// does not: a run that never writes an entry must not leave an empty file
+// behind, so the file appears with the first Append. An existing file is opened
+// for appending: a second process on the same file then adds lines instead of
+// writing over them at an offset it read a moment ago.
 func Open(path string) (*Session, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("creating session directory: %w", err)
-	}
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("opening session file: %w", err)
-	}
-
 	sess := &Session{
 		path:    path,
 		byID:    map[string]*Entry{},
 		current: nil,
-		file:    file,
 	}
+	info, err := os.Stat(path)
+	switch {
+	case err == nil && info.IsDir():
+		return nil, fmt.Errorf("opening session file: %s is a directory", filepath.Base(path))
+	case err == nil:
+		if err := sess.bind(false); err != nil {
+			return nil, err
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// Unbound: the file of this session is written by its first entry.
+	default:
+		return nil, fmt.Errorf("reading session file: %w", err)
+	}
+
 	if err := sess.load(); err != nil {
-		_ = file.Close()
+		_ = sess.Close()
+
 		return nil, err
 	}
+
 	return sess, nil
+}
+
+// bind opens the backing file for appending. create is set only by the first
+// entry of an unbound session, which is the moment the file comes to life.
+func (s *Session) bind(create bool) error {
+	flags := os.O_RDWR | os.O_APPEND
+	if create {
+		flags |= os.O_CREATE
+	}
+	file, err := os.OpenFile(s.path, flags, 0o600)
+	if err != nil {
+		return fmt.Errorf("opening session file: %w", err)
+	}
+	s.file = file
+
+	return nil
+}
+
+// ensure is the lazy half of Open: an unbound session has no file, so the first
+// write makes the directory and the file. It runs under mu, where appends are
+// serialized, so one file is opened once.
+func (s *Session) ensure() error {
+	if s.file != nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return fmt.Errorf("creating session directory: %w", err)
+	}
+
+	return s.bind(true)
 }
 
 // Path returns the file backing this session.
@@ -244,14 +287,85 @@ func sameFile(a, b string) bool {
 	return errA == nil && errB == nil && absA == absB
 }
 
-// Close flushes and closes the backing file.
+// FamilyPath resolves a path a client named into one file of the project's
+// session family, refusing anything outside it: the path arrives from a client,
+// and the agent must not be steered into an arbitrary file of the session
+// directory.
+func FamilyPath(dir, prefix, path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolving session path: %w", err)
+	}
+	if filepath.Dir(abs) != dir || !strings.HasPrefix(filepath.Base(abs), prefix) || !strings.HasSuffix(abs, sessionExt) {
+		return "", fmt.Errorf("session %s does not belong to the family %s", filepath.Base(abs), prefix)
+	}
+
+	return abs, nil
+}
+
+// Delete removes one session file of a family, named by path. The open session
+// is refused: its file is held by the running agent, and an unlinked file keeps
+// taking writes a reader will never see.
+func Delete(dir, prefix, path, activePath string) (string, error) {
+	abs, err := FamilyPath(dir, prefix, path)
+	if err != nil {
+		return "", err
+	}
+	if sameFile(abs, activePath) {
+		return "", fmt.Errorf("session %s is the open session: open another one before deleting it",
+			filepath.Base(abs))
+	}
+	if err := os.Remove(abs); err != nil {
+		return "", fmt.Errorf("deleting session %s: %w", filepath.Base(abs), err)
+	}
+
+	return abs, nil
+}
+
+// DeleteAll removes every session file of a family except the open one, and
+// reports how many files went.
+func DeleteAll(dir, prefix, activePath string) (int, error) {
+	entries, readErr := os.ReadDir(dir)
+	if readErr != nil {
+		if os.IsNotExist(readErr) {
+			return 0, nil
+		}
+
+		return 0, fmt.Errorf("listing sessions in %s: %w", dir, readErr)
+	}
+
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, sessionExt) {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if sameFile(path, activePath) {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			return removed, fmt.Errorf("deleting session %s: %w", name, err)
+		}
+		removed++
+	}
+
+	return removed, nil
+}
+
+// Close flushes and closes the backing file. A session that was never written
+// to has no file, and closing one is a no-op.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.file == nil {
+		return nil
+	}
 	if err := s.file.Close(); err != nil {
 		return fmt.Errorf("closing session file: %w", err)
 	}
+
 	return nil
 }
 
@@ -277,6 +391,10 @@ func (s *Session) Append(typ string, payload any) (*Entry, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := s.ensure(); err != nil {
+		return nil, err
+	}
 
 	if s.current != nil {
 		entry.Parent = s.current.ID
@@ -405,6 +523,9 @@ func (s *Session) Navigate(id string) (*Entry, error) {
 // line that is complete but lacks its terminator is kept and terminated, so
 // the next append does not glue itself onto it.
 func (s *Session) load() error {
+	if s.file == nil {
+		return nil // unbound: there is no file to index yet
+	}
 	file, err := os.Open(s.path)
 	if err != nil {
 		return fmt.Errorf("reading session file: %w", err)

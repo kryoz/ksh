@@ -1,6 +1,7 @@
 package session_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -377,4 +378,121 @@ func openTemp(t *testing.T) *session.Session {
 		t.Fatalf("Open() error = %v", err)
 	}
 	return sess
+}
+
+func TestSessionFileAppearsWithFirstEntry(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "nested", "session.jsonl")
+
+	sess, err := session.Open(path)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want no file for a session that wrote nothing", path, statErr)
+	}
+
+	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "first"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	info, statErr := os.Stat(path)
+	if statErr != nil {
+		t.Fatalf("Stat(%s) after the first entry = %v", path, statErr)
+	}
+	if info.Size() == 0 {
+		t.Fatal("the session file is empty after the first entry")
+	}
+
+	reopened, err := session.Open(path)
+	if err != nil {
+		t.Fatalf("Open() reopened error = %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	if got := len(reopened.Messages()); got != 1 {
+		t.Fatalf("messages = %d, want the one entry written", got)
+	}
+}
+
+func TestSessionDelete(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	prefix := "proj-abcd"
+	active := writeFamilyFile(t, dir, prefix+"-1.jsonl")
+	picked := writeFamilyFile(t, dir, prefix+"-2.jsonl")
+	foreign := writeFamilyFile(t, dir, "other-1.jsonl")
+
+	tests := []struct {
+		name    string
+		path    string
+		wantErr string
+	}{
+		{name: "a file of the family goes", path: picked},
+		{name: "the open session is refused", path: active, wantErr: "open session"},
+		{name: "a file of another family is refused", path: foreign, wantErr: "does not belong"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			deleted, err := session.Delete(dir, prefix, tc.path, active)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("Delete(%s) error = %v", tc.path, err)
+			case tc.wantErr == "" && deleted != tc.path:
+				t.Fatalf("Delete(%s) = %s, want the deleted path", tc.path, deleted)
+			case tc.wantErr != "" && err == nil:
+				t.Fatalf("Delete(%s) = %s, want an error saying %s", tc.path, deleted, tc.wantErr)
+			case tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr):
+				t.Fatalf("Delete(%s) error = %v, want it to say %s", tc.path, err, tc.wantErr)
+			}
+		})
+	}
+
+	if _, statErr := os.Stat(picked); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want the deleted file gone", picked, statErr)
+	}
+	if _, statErr := os.Stat(active); statErr != nil {
+		t.Fatalf("Stat(%s) = %v, want the open session kept", active, statErr)
+	}
+
+	restored := writeFamilyFile(t, dir, prefix+"-3.jsonl")
+	removed, err := session.DeleteAll(dir, prefix, active)
+	if err != nil {
+		t.Fatalf("DeleteAll() error = %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("DeleteAll() removed = %d, want one file", removed)
+	}
+	if _, statErr := os.Stat(restored); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want it deleted", restored, statErr)
+	}
+	if _, statErr := os.Stat(active); statErr != nil {
+		t.Fatalf("Stat(%s) = %v, want the open session kept by DeleteAll", active, statErr)
+	}
+	if _, statErr := os.Stat(foreign); statErr != nil {
+		t.Fatalf("Stat(%s) = %v, want a file of another family kept", foreign, statErr)
+	}
+}
+
+// writeFamilyFile gives one name of the session directory its first entry, which
+// is the moment a session file comes to life.
+func writeFamilyFile(t *testing.T, dir, name string) string {
+	t.Helper()
+
+	path := filepath.Join(dir, name)
+	sess, err := session.Open(path)
+	if err != nil {
+		t.Fatalf("Open(%s) error = %v", path, err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	msg := provider.Message{Role: provider.RoleUser, Content: "one"}
+	if _, err := sess.AppendMessage(msg); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+
+	return path
 }

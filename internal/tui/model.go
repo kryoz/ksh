@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,20 +56,26 @@ const historyWindow = 80
 // Keys of pending commands, stored per command id so a response is rendered by
 // the command that asked for it.
 const (
-	pendingInspector     = "inspector"
-	pendingListModels    = "list_models"
-	pendingSetModel      = "set_model"
-	pendingBash          = "bash"
-	pendingRTK           = "rtk"
-	pendingResearch      = "research"
-	pendingDetectLang    = "detect_lang"
-	pendingAbort         = "abort"
-	pendingNewSession    = "new_session"
-	pendingListSessions  = "list_sessions"
-	pendingResumeSession = "resume_session"
-	pendingMessages      = "get_messages"
-	pendingHistoryTail   = "get_messages_tail"
+	pendingInspector      = "inspector"
+	pendingListModels     = "list_models"
+	pendingSetModel       = "set_model"
+	pendingBash           = "bash"
+	pendingRTK            = "rtk"
+	pendingResearch       = "research"
+	pendingDetectLang     = "detect_lang"
+	pendingAbort          = "abort"
+	pendingNewSession     = "new_session"
+	pendingListSessions   = "list_sessions"
+	pendingResumeSession  = "resume_session"
+	pendingDeleteSession  = "delete_session"
+	pendingDeleteSessions = "delete_all_sessions"
+	pendingMessages       = "get_messages"
+	pendingHistoryTail    = "get_messages_tail"
 )
+
+// deleteAllMark stands in pendingDelete for a delete-all that is waiting for its
+// second ask: no session path names the whole family.
+const deleteAllMark = "*"
 
 // Options configures Run.
 type Options struct {
@@ -212,6 +219,16 @@ type resumeSessionResponse struct {
 	SessionPath string `json:"session_path"`
 }
 
+// deleteSessionResponse is the data of a delete_session response.
+type deleteSessionResponse struct {
+	Deleted string `json:"deleted"`
+}
+
+// deleteAllSessionsResponse is the data of a delete_all_sessions response.
+type deleteAllSessionsResponse struct {
+	Removed int `json:"removed"`
+}
+
 // eventMsg carries one protocol event into the bubbletea loop.
 type eventMsg struct{ event protocol.Event }
 
@@ -303,6 +320,13 @@ type Model struct {
 
 	// menu is the open Tab completion of the slash commands and file mentions.
 	menu menu
+	// pendingDelete is the session a removal is waiting to be confirmed: a session
+	// file is a history nobody can rebuild, so the first ask only names the row.
+	// deleteAllMark stands for the whole family.
+	pendingDelete string
+	// deleteMode marks the picker the /delete command asked for: its enter removes
+	// the selected row instead of opening it.
+	deleteMode bool
 	// termHeight is the terminal height the viewport was last fitted to: the
 	// menu takes its lines from the transcript, so the fit is recomputed when
 	// the menu opens or closes.
@@ -802,6 +826,11 @@ func (m *Model) submit() tea.Cmd {
 	m.closeMenu()
 	m.history.push(text)
 	m.layout()
+	// Anything that is not the delete command itself drops a removal waiting for
+	// its second ask: the confirmation is only ever the very next command.
+	if !strings.HasPrefix(text, "/delete") {
+		m.pendingDelete = ""
+	}
 
 	switch m.mode {
 	case modeBash:
@@ -947,6 +976,10 @@ func (m *Model) runSlash(text string) tea.Cmd {
 		m.send(protocol.CmdNewSession, pendingNewSession, nil)
 	case "resume":
 		m.resume(args)
+	case "delete":
+		m.deleteSlash(args)
+	case "delete-all":
+		m.deleteAllSessions()
 	case "abort":
 		m.send(protocol.CmdAbort, pendingAbort, nil)
 	case "help":
@@ -978,6 +1011,57 @@ func (m *Model) resume(args string) {
 
 	m.send(protocol.CmdResumeSession, pendingResumeSession,
 		protocol.ResumeSessionParams{Path: m.sessions[pos-1].Path})
+}
+
+// deleteSlash is /delete: no argument lists the sessions and opens the picker in
+// delete mode, a number removes the row of the list the last picker showed.
+func (m *Model) deleteSlash(args string) {
+	if args == "" {
+		m.sessions = nil
+		m.pendingDelete = ""
+		m.deleteMode = true
+		m.send(protocol.CmdListSessions, pendingListSessions, nil)
+
+		return
+	}
+	pos, err := strconv.Atoi(args)
+	if err != nil || pos < 1 || pos > len(m.sessions) {
+		m.notice = "usage: /delete lists sessions, /delete <number> removes one"
+
+		return
+	}
+
+	m.deleteSessionPath(m.sessions[pos-1].Path, "run /delete "+args+" again to remove ")
+}
+
+// deleteSessionPath removes one session file. A session is a history nobody can
+// rebuild, so the ask is paid for twice: the first one only names the row.
+func (m *Model) deleteSessionPath(path, ask string) {
+	if m.pendingDelete != path {
+		m.pendingDelete = path
+		m.notice = ask + filepath.Base(path)
+
+		return
+	}
+
+	m.pendingDelete = ""
+	m.send(protocol.CmdDeleteSession, pendingDeleteSession, protocol.DeleteSessionParams{Path: path})
+	m.notice = "deleting a session"
+}
+
+// deleteAllSessions removes every session of this project except the open one,
+// and asks for the same command twice before it goes.
+func (m *Model) deleteAllSessions() {
+	if m.pendingDelete != deleteAllMark {
+		m.pendingDelete = deleteAllMark
+		m.notice = "run /delete-all again to remove every session of this project but the open one"
+
+		return
+	}
+
+	m.pendingDelete = ""
+	m.send(protocol.CmdDeleteAllSessions, pendingDeleteSessions, nil)
+	m.notice = "deleting the sessions of this project"
 }
 
 // send marshals params and fires one command, remembering its id when the
@@ -1190,6 +1274,10 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 			// typed after it, and it opens the picker the arrows walk.
 			m.sessions = data.Sessions
 			m.openSessionPicker(data.Sessions)
+			// A picker /delete asked for removes its row on enter instead of
+			// opening it, and the flag is a one-shot for this list.
+			m.menu.deleting = m.deleteMode
+			m.deleteMode = false
 		}
 	case pendingResumeSession:
 		var data resumeSessionResponse
@@ -1199,6 +1287,23 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 			m.appendMeta("resumed " + data.SessionPath)
 			m.notice = "session resumed"
 			m.requestMessages()
+		}
+	case pendingDeleteSession:
+		var data deleteSessionResponse
+		if decodeData(response.Data, &data) {
+			m.appendMeta("deleted session " + filepath.Base(data.Deleted))
+			m.notice = "session deleted"
+			if m.menu.deleting {
+				// The picker stays on the list that lost a row, and it stays a
+				// delete picker: the flag is what the fresh list reads.
+				m.deleteMode = true
+				m.send(protocol.CmdListSessions, pendingListSessions, nil)
+			}
+		}
+	case pendingDeleteSessions:
+		var data deleteAllSessionsResponse
+		if decodeData(response.Data, &data) {
+			m.notice = fmt.Sprintf("sessions deleted: %d", data.Removed)
 		}
 	case pendingMessages:
 		m.handleHistory(response, false)
@@ -2260,6 +2365,16 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		var data resumeSessionResponse
 		if decodeData(response.Data, &data) {
 			l.printf("[resume] %s\n", data.SessionPath)
+		}
+	case pendingDeleteSession:
+		var data deleteSessionResponse
+		if decodeData(response.Data, &data) {
+			l.printf("[deleted session] %s\n", data.Deleted)
+		}
+	case pendingDeleteSessions:
+		var data deleteAllSessionsResponse
+		if decodeData(response.Data, &data) {
+			l.printf("[deleted sessions] %d\n", data.Removed)
 		}
 	}
 }

@@ -62,6 +62,9 @@ type menu struct {
 	// sessions marks the session picker: its rows open a session file and never
 	// touch the draft, so enter switches the conversation instead of completing.
 	sessions bool
+	// deleting marks the picker /delete opened: its enter removes the selected
+	// row, so the same key does the opposite of what the resume picker does.
+	deleting bool
 }
 
 func (m *menu) open() bool {
@@ -72,6 +75,7 @@ func (m *menu) close() {
 	m.items, m.index = nil, 0
 	m.file = false
 	m.sessions = false
+	m.deleting = false
 }
 
 func (m *menu) selected() completion {
@@ -217,12 +221,33 @@ func (m *Model) cycleCompletion() {
 
 // acceptCompletion keeps the selected candidate in the input and closes the
 // menu: enter completes the text, a second enter submits it. On the session
-// picker enter is the choice itself, so it opens the selected session.
+// picker enter is the choice itself, so it opens the selected session, or removes
+// it when the picker /delete opened.
 func (m *Model) acceptCompletion() tea.Cmd {
 	if m.menu.sessions {
+		if m.menu.deleting {
+			return m.deletePickedSession()
+		}
+
 		return m.openPickedSession()
 	}
 	m.closeMenu()
+
+	return nil
+}
+
+// deletePickedSession removes the session the picker selects. The row is named
+// first and taken on the second enter: a session file is a history nobody can
+// rebuild, and the menu stays open on the row so the second press has it.
+func (m *Model) deletePickedSession() tea.Cmd {
+	path := m.menu.selected().path
+	if path == "" {
+		m.notice = "the selected row is not a session file"
+
+		return nil
+	}
+
+	m.deleteSessionPath(path, "press enter again to delete ")
 
 	return nil
 }

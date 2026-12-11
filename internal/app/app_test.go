@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -334,6 +335,93 @@ func TestAppNewSessionRotatesInPlace(t *testing.T) {
 	}
 	if len(application.Agent.Messages()) != 0 {
 		t.Fatalf("messages = %+v, want an empty conversation", application.Agent.Messages())
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want no file for a session that wrote nothing", path, err)
+	}
+}
+
+func TestAppDeleteSessions(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	appendLine(t, application, "one")
+	first := application.Session().Path()
+
+	if _, err := application.NewSession(); err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+	appendLine(t, application, "two")
+	active := application.Session().Path()
+
+	if _, err := application.DeleteSession(active); err == nil {
+		t.Fatal("DeleteSession() of the open session = nil, want it refused")
+	}
+	deleted, err := application.DeleteSession(first)
+	if err != nil {
+		t.Fatalf("DeleteSession(%s) error = %v", first, err)
+	}
+	if deleted != first {
+		t.Fatalf("DeleteSession(%s) = %s, want the deleted path", first, deleted)
+	}
+	if _, statErr := os.Stat(first); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want the file gone", first, statErr)
+	}
+
+	list, err := application.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	if len(list) != 1 || list[0].Path != active {
+		t.Fatalf("ListSessions() = %+v, want the open session alone", list)
+	}
+
+	// A third session of the family gives delete_all one file to take: the open
+	// one stays.
+	if _, err := application.NewSession(); err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+	appendLine(t, application, "three")
+
+	open := application.Session().Path()
+	removed, err := application.DeleteSessions()
+	if err != nil {
+		t.Fatalf("DeleteSessions() error = %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("DeleteSessions() removed = %d, want the one closed session", removed)
+	}
+	if _, statErr := os.Stat(open); statErr != nil {
+		t.Fatalf("Stat(%s) = %v, want the open session kept", open, statErr)
+	}
+	if _, statErr := os.Stat(active); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want the closed session gone", active, statErr)
+	}
+	list, err = application.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	if len(list) != 1 || list[0].Path != open {
+		t.Fatalf("ListSessions() = %+v, want the open session alone", list)
+	}
+}
+
+// appendLine writes one message into the app's session, which is the moment the
+// file of a session comes to life: an empty session is a name, not a file.
+func appendLine(t *testing.T, application *app.App, text string) {
+	t.Helper()
+
+	msg := provider.Message{Role: provider.RoleUser, Content: text}
+	if _, err := application.Session().AppendMessage(msg); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
 	}
 }
 
