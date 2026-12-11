@@ -33,7 +33,7 @@ func TestDefaultSystemHeadReplacedByFile(t *testing.T) {
 		head string
 		want string
 	}{
-		{name: "no file uses the built-in head", want: prompt.DefaultSystemHead},
+		{name: "no file uses the built-in head", want: prompt.DefaultHeadSystem},
 		{name: "authored head replaces it", head: "project head", want: "project head"},
 	}
 
@@ -85,7 +85,7 @@ func TestToolingLayerIsAppended(t *testing.T) {
 	}
 
 	env := plan.Layers[0].Text
-	want := env + "\n\n" + prompt.DefaultSystemHead + "\n\n" + "project rules" + "\n\n" + prompt.DefaultAppendSystem + "\n\n" + prompt.Base
+	want := env + "\n\n" + prompt.DefaultHeadSystem + "\n\n" + "project rules" + "\n\n" + prompt.DefaultAppendSystem + "\n\n" + prompt.Base
 	if plan.System != want {
 		t.Fatalf("System = %q, want the environment facts, the built-in head, the authored prompt, then the tool protocol", plan.System)
 	}

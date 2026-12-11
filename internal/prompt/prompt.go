@@ -377,7 +377,7 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 	// SYSTEM_HEAD.md at any scope.
 	head := []Layer{newPinnedLayer(SlotSystemHead, ScopeBuiltin, "builtin://environment", c.env)}
 	if !hasSlot(layers, SlotSystemHead) {
-		head = append(head, newLayer(SlotSystemHead, ScopeBuiltin, "builtin://system_head", DefaultSystemHead))
+		head = append(head, newLayer(SlotSystemHead, ScopeBuiltin, "builtin://system_head", DefaultHeadSystem))
 	}
 	layers = append(head, layers...)
 
