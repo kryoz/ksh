@@ -423,8 +423,11 @@ func (c *Compiler) render(text, path, slot string) (string, error) {
 }
 
 // DefaultContextFiles returns project files appended to the cacheable prefix.
+// The llm-wiki schema is not one of them: it is the operating manual of an
+// external extension the harness does not implement, and it cost 1.1 KB of the
+// prefix in every session that happened to carry a .llm-wiki directory.
 func DefaultContextFiles() []string {
-	return []string{"AGENTS.md", filepath.Join(".llm-wiki", "WIKI_SCHEMA.md")}
+	return []string{"AGENTS.md"}
 }
 
 func slotFiles() []struct {

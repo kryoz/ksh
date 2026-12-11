@@ -142,9 +142,9 @@ Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
 
 ## Config and runtime facts
 
-- Prompt slots are config files (`~/.ksh/*.md`, `.ksh/*.md`); `AGENTS.md` and
-  `.llm-wiki/WIKI_SCHEMA.md` are project files read from the project root. Project
-  slot files add to the global ones, they do not replace them.
+- Prompt slots are config files (`~/.ksh/*.md`, `.ksh/*.md`); `AGENTS.md` is a project
+  file read from the project root. Project slot files add to the global ones, they do
+  not replace them.
 - Two slots carry built-in text from the binary: `SYSTEM_HEAD.md` replaces
   `prompt.DefaultSystemHead`, `APPEND_SYSTEM.md` replaces `prompt.DefaultAppendSystem`
   (embedded `defaultappend.md`). A file at any scope replaces its built-in whole;
@@ -153,8 +153,8 @@ Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
   path), `date`, `time`, `datetime`, stamped once per session. An unresolved
   `{{ var }}` is a compile error of the prompt and blocks the request before the
   analysis rules run.
-- Context files are data, not slots: no template runs on `AGENTS.md` or
-  `.llm-wiki/WIKI_SCHEMA.md`, so braces inside them cannot break the request.
+- Context files are data, not slots: no template runs on `AGENTS.md`, so braces inside
+  it cannot break the request.
 - Analysis verdict `block` stops the request. Thresholds are named constants in
   `internal/analysis/rules.go`, not literals in a body.
 - `primaryProjectLang` in `config.json` (project wins) names the project language:

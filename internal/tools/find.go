@@ -47,7 +47,7 @@ func (t *Find) Schema() json.RawMessage {
 		},
 		"path": map[string]any{
 			"type":        "string",
-			"description": "Directory to search. Defaults to the project root.",
+			"description": "Directory to search (default the project root).",
 		},
 		"limit": map[string]any{
 			"type":        "integer",

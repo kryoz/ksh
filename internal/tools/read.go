@@ -47,7 +47,7 @@ func (t *ReadFile) Name() string {
 
 // Description implements Tool.
 func (t *ReadFile) Description() string {
-	return "Read a text file as anchored rows: a line number, a five-letter anchor, then the line. The number is for reading only: target edits by anchor, never by line number. Page long files with offset and limit; offset accepts a line number or a served anchor. An image file is served as an attachment when the model supports vision; otherwise it is refused as E_NOT_TEXT."
+	return "Read a text file as served rows, which grants the right to edit them. Page long files with offset and limit; offset accepts a line number or a served anchor. An image is attached on a vision model and refused as E_NOT_TEXT on the rest."
 }
 
 // Schema implements Tool.
@@ -55,7 +55,7 @@ func (t *ReadFile) Schema() json.RawMessage {
 	return Schema(map[string]any{
 		"path": map[string]any{
 			"type":        "string",
-			"description": "File path relative to the project root.",
+			"description": pathDescription,
 		},
 		"offset": map[string]any{
 			"type":        []string{"integer", "string"},

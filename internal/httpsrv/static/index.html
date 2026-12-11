@@ -23,11 +23,20 @@
   --wash-answer: rgba(158, 206, 106, .06); --wash-report: rgba(187, 154, 247, .06);
   --wash-quote: rgba(187, 154, 247, .07); --wash-active: rgba(122, 162, 247, .10);
   --strike: rgba(139, 148, 163, .55);
-  /* The border of a chip is the hue of its tool family. */
+  /* A tool family names the hue of its chip twice: the border of the pill and
+     the wash the pill sits on, so a run of calls is filled, not only outlined. */
   --chip-term: rgba(158, 206, 106, .42); --chip-read: rgba(125, 207, 255, .42);
   --chip-search: rgba(122, 162, 247, .42); --chip-edit: rgba(187, 154, 247, .42);
   --chip-web: rgba(224, 175, 104, .42); --chip-child: rgba(200, 211, 245, .36);
   --chip-plan: rgba(247, 118, 142, .42);
+  --fill-term: rgba(158, 206, 106, .14); --fill-read: rgba(125, 207, 255, .14);
+  --fill-search: rgba(122, 162, 247, .14); --fill-edit: rgba(187, 154, 247, .14);
+  --fill-web: rgba(224, 175, 104, .14); --fill-child: rgba(200, 211, 245, .11);
+  --fill-plan: rgba(247, 118, 142, .14);
+  /* The wash of a state: a call that runs, forms, fails or is dropped paints
+     over the fill of its family, as it paints over its border. */
+  --fill-run: rgba(224, 175, 104, .16); --fill-form: rgba(122, 162, 247, .16);
+  --fill-err: rgba(247, 118, 142, .16); --fill-idle: rgba(139, 148, 163, .10);
   /* --radius is the one corner of the page: every box rounds by it, so the
      softness of the sheet is a change of one line. */
   --radius: 3px;
@@ -55,6 +64,12 @@ html[data-theme="light"] {
   --chip-search: rgba(45, 108, 223, .38); --chip-edit: rgba(107, 63, 212, .38);
   --chip-web: rgba(161, 98, 7, .38); --chip-child: rgba(27, 33, 48, .30);
   --chip-plan: rgba(200, 55, 47, .38);
+  --fill-term: rgba(47, 125, 59, .10); --fill-read: rgba(13, 111, 138, .10);
+  --fill-search: rgba(45, 108, 223, .10); --fill-edit: rgba(107, 63, 212, .10);
+  --fill-web: rgba(161, 98, 7, .10); --fill-child: rgba(27, 33, 48, .07);
+  --fill-plan: rgba(200, 55, 47, .10);
+  --fill-run: rgba(161, 98, 7, .12); --fill-form: rgba(45, 108, 223, .12);
+  --fill-err: rgba(200, 55, 47, .12); --fill-idle: rgba(107, 114, 128, .08);
 }
 * { box-sizing: border-box; }
 /* The scrollbar is the one piece of chrome the page does not own: the platform
@@ -148,50 +163,78 @@ img.attach {
 }
 .strip { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
 .chip {
-  /* --chip is the border of the pill and --mark the color of its icon: a tool
-     family sets both with one class, so the type of a call is its own hue. */
-  --chip: var(--line); --mark: var(--accent);
+  /* --chip is the border of the pill, --mark the color of its icon and --fill
+     the wash it sits on: a tool family sets all three with one class, so the
+     type of a call is its own hue, its face and its border alike. */
+  --chip: var(--line); --mark: var(--accent); --fill: transparent;
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   min-width: 30px; max-width: 100%;
   padding: 2px 7px; border: 1px solid var(--chip); border-radius: var(--radius);
-  background: var(--panel); color: var(--dim); font: inherit; font-size: 12px; cursor: pointer;
+  /* The wash is a layer over the panel, not a color of its own: a theme tints a
+     chip by naming one alpha color, and the sheet under it never shows through. */
+  background-image: linear-gradient(var(--fill), var(--fill));
+  background-color: var(--panel);
+  color: var(--dim); font: inherit; font-size: 12px; cursor: pointer;
 }
-/* Type color of a call: the tool family names its own hue, so a run of calls
-   reads as a sequence of kinds. A state rule below paints over the border, so
-   the state of a call still wins over its type, and the hover rule above
-   answers a pointer over a chip of any type. */
-.chip.term { --chip: var(--chip-term); --mark: var(--ok); }
-.chip.read { --chip: var(--chip-read); --mark: var(--cyan); }
-.chip.search { --chip: var(--chip-search); --mark: var(--accent); }
-.chip.edit { --chip: var(--chip-edit); --mark: var(--violet); }
-.chip.web { --chip: var(--chip-web); --mark: var(--warn); }
-.chip.child { --chip: var(--chip-child); --mark: var(--head); }
-.chip.plan { --chip: var(--chip-plan); --mark: var(--err); }
-.chip.think { --chip: var(--chip-edit); --mark: var(--violet); }
+/* Type color of a call: the tool family names its own hue for the border and for
+   the face, so a run of calls reads as a sequence of kinds. A state rule below
+   paints over both, so the state of a call still wins over its type. */
+.chip.term { --chip: var(--chip-term); --mark: var(--ok); --fill: var(--fill-term); }
+.chip.read { --chip: var(--chip-read); --mark: var(--cyan); --fill: var(--fill-read); }
+.chip.search { --chip: var(--chip-search); --mark: var(--accent); --fill: var(--fill-search); }
+.chip.edit { --chip: var(--chip-edit); --mark: var(--violet); --fill: var(--fill-edit); }
+.chip.web { --chip: var(--chip-web); --mark: var(--warn); --fill: var(--fill-web); }
+.chip.child { --chip: var(--chip-child); --mark: var(--head); --fill: var(--fill-child); }
+.chip.plan { --chip: var(--chip-plan); --mark: var(--err); --fill: var(--fill-plan); }
+.chip.think { --chip: var(--chip-edit); --mark: var(--violet); --fill: var(--fill-edit); }
 /* A plan call that closes tasks is a green mark, not the red of a plan. */
-.chip.done { --chip: var(--chip-term); --mark: var(--ok); }
-.chip:hover { border-color: var(--accent); }
+.chip.done { --chip: var(--chip-term); --mark: var(--ok); --fill: var(--fill-term); }
+/* A pointer over a chip lifts it to the accent of the page, face and border. */
+.chip:hover {
+  border-color: var(--accent);
+  background-image: linear-gradient(var(--wash-active), var(--wash-active));
+}
 .chip svg { width: 12px; height: 12px; flex: 0 0 auto; color: var(--mark); }
 .chip .label {
   max-width: 160px; min-width: 0; color: var(--text);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* A run of calls fills the row like justified text: a chip that carries a label
+   takes the free width of the line and its label grows with it, so the right
+   edge of the row is straight and a file name loses its tail later. A chip
+   without a label stays compact: an icon and a size stretched over a line is a
+   bar of empty space. */
+.chip.labeled { flex: 1 1 auto; }
+.chip.labeled .label { flex: 1 1 auto; max-width: none; }
 .chip .state { color: var(--dim); white-space: nowrap; }
-.chip.running { border-color: var(--warn); }
+.chip.running {
+  border-color: var(--warn);
+  background-image: linear-gradient(var(--fill-run), var(--fill-run));
+}
 .chip.running svg { color: var(--warn); }
 /* A call the model is still writing: the chip breathes until the call starts, so
    a long write is on screen while its arguments are generated. */
-.chip.forming { border-color: var(--accent); animation: chipBreath 1.6s ease-in-out infinite; }
+.chip.forming {
+  border-color: var(--accent);
+  background-image: linear-gradient(var(--fill-form), var(--fill-form));
+  animation: chipBreath 1.6s ease-in-out infinite;
+}
 .chip.forming svg { color: var(--accent); }
 @keyframes chipBreath {
   0%, 100% { opacity: 1; }
   50% { opacity: .4; }
 }
 @media (prefers-reduced-motion: reduce) { .chip.forming { animation: none; } }
-.chip.error { border-color: var(--err); }
+.chip.error {
+  border-color: var(--err);
+  background-image: linear-gradient(var(--fill-err), var(--fill-err));
+}
 .chip.error svg { color: var(--err); }
 /* A call the model wrote and never ran: the run ended over its arguments. */
-.chip.cancelled { border-color: var(--line); }
+.chip.cancelled {
+  border-color: var(--line);
+  background-image: linear-gradient(var(--fill-idle), var(--fill-idle));
+}
 .chip.cancelled svg, .chip.cancelled .state { color: var(--dim); }
 dialog#modal {
   margin: auto; max-width: min(900px, 90vw); max-height: 80vh; padding: 0; overflow: hidden;
@@ -224,6 +267,14 @@ dialog#modal::backdrop { background: var(--backdrop); }
 .session .kill:hover { border-color: var(--err); }
 .session .kill:hover svg { color: var(--err); }
 .block.report { border-left: 3px solid var(--violet); --tint: var(--wash-report); }
+/* A subagent at work is a voice of the conversation, not a tool call: the run
+   takes the shape of the other blocks and the violet of the child family. */
+.block.sub {
+  border-color: var(--chip-child); border-left: 3px solid var(--violet);
+  --tint: var(--wash-report);
+}
+.block.sub .role { color: var(--violet); font-weight: 600; }
+.block.sub .sub { border-left: none; }
 /* A subagent at work: the live activity of a child run, one line per event.
    The sigil at the head of a line is its type, and the row is styled by it. */
 .sub {
@@ -1182,6 +1233,7 @@ function chip(kind, title, key, label, type) {
   node.type = "button";
   let base = "chip" + (type ? " " + type : "");
   let markCls = "";
+  let labeled = false;
   node.className = base;
   node.title = title;
   node.appendChild(icon(kind));
@@ -1204,16 +1256,23 @@ function chip(kind, title, key, label, type) {
     labelEl.className = "label";
     labelEl.textContent = text;
     node.insertBefore(labelEl, state);
+    // The class of a growing chip rides paint, not the node: mark and type
+    // rebuild the class list and must not drop it.
+    labeled = true;
+    paint();
   }
 
   function paint() {
-    node.className = base + (markCls ? " " + markCls : "");
+    node.className = base + (labeled ? " labeled" : "") + (markCls ? " " + markCls : "");
   }
 
   return {
     node: node,
     state: state,
     key: key,
+    // sub is the transcript block of a child run: the box its live stream grows
+    // into, opened by the head line of the stream and kept on the chip.
+    sub: null,
     // mark is the state class of the chip. The color of the tool family rides
     // under it, so a call that starts, ends or stops keeps its own hue.
     mark(cls) {
@@ -1660,6 +1719,50 @@ function subagentPanel(text) {
   return box;
 }
 
+// subagentRole is the role named on the head line of a stream. The block of a
+// child run is titled by it, so the reader sees whose work the block is.
+function subagentRole(text) {
+  const words = String(text || "").slice(SUB_HEAD.length).trim().split(/\s+/);
+
+  return words[0] || "";
+}
+
+// subagentBlock opens the transcript block of a child run: the run is a voice of
+// the conversation and not a tool call, so it takes a block of its own, named by
+// the role, with the live stream growing inside.
+function subagentBlock(role) {
+  const entry = block("sub", "subagent " + (role || "child"));
+  const box = mk("div", "sub");
+  entry.body.appendChild(box);
+
+  return box;
+}
+
+// plainPanel is the box a text stream grows into: a command that is not a child
+// run has no voice to name, so it keeps the bare panel.
+function plainPanel() {
+  const box = mk("div", "sub");
+  breakStrip();
+  transcript().appendChild(box);
+
+  return box;
+}
+
+// subagentGrow routes one chunk of a child run into the block of that run, which
+// opens on the head line. The chip of the call stays: the chip is the record of
+// the call, the block is the work.
+function subagentGrow(card, chunk) {
+  const data = full.get(card.key);
+  if (!data) return;
+  if (!card.sub) {
+    if (!isSubagent(data.live)) return;
+    card.sub = subagentBlock(subagentRole(data.live));
+  }
+  card.sub.appendChild(subagentRows(chunk));
+  card.sub.scrollTop = card.sub.scrollHeight;
+  scrollDown();
+}
+
 // report shows a server report as a collapsed block: it is there when asked
 // for, and it never owns the screen.
 function report(title, text) {
@@ -1826,13 +1929,14 @@ function runSlash(line) {
   // /research arrives as rows of a subagent stream, the output of /bash as text.
   const stream = (type, params) => {
     const id = "w" + (++seq);
-    const panel = mk("div", "sub");
-    breakStrip();
-    transcript().appendChild(panel);
+    let box = null;
     cmdLive.set(id, (chunk) => {
-      if (type === "research") panel.appendChild(subagentRows(chunk));
-      else append(panel, chunk);
-      panel.scrollTop = panel.scrollHeight;
+      // The first chunk names the voice: a child run opens a block of its own,
+      // any other command keeps the bare panel.
+      if (!box) box = type === "research" ? subagentBlock(subagentRole(chunk)) : plainPanel();
+      if (type === "research") box.appendChild(subagentRows(chunk));
+      else append(box, chunk);
+      box.scrollTop = box.scrollHeight;
       scrollDown();
     });
     command(type, params, id).then((r) => {
@@ -2270,6 +2374,7 @@ function apply(event) {
       const card = cards.get(data.id);
       if (card) {
         card.live(data.text);
+        subagentGrow(card, data.text);
         if (modalKey === card.key) refreshModal();
         break;
       }

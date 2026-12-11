@@ -10,6 +10,12 @@ import (
 	"github.com/kryoz/ksh/internal/provider"
 )
 
+// pathDescription is the shared wording of the path argument of the anchored
+// tools. Tool descriptions are prompt bytes, so the anchor protocol is stated
+// once in the tooling layer and this const repeats only what each schema needs
+// to name its own argument.
+const pathDescription = "Project-relative file path."
+
 // Tool is one callable tool exposed to the model.
 type Tool interface {
 	Name() string

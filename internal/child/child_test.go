@@ -416,6 +416,54 @@ func TestRunCutsTheReport(t *testing.T) {
 	}
 }
 
+// TestRunCompactsToolResults pins the compaction of a child run: its tool
+// results go through the optimizer the parent handed over. The history of the
+// run is the whole of its context, so one wide grep that enters it raw is paid
+// for by every request the run makes after it.
+func TestRunCompactsToolResults(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	call := provider.ToolCall{
+		ID:   "c1",
+		Name: "grep",
+		Args: json.RawMessage(`{"pattern":"one"}`),
+	}
+	turns := []([]provider.Event){
+		provider.ToolTurn("searching", call, provider.Usage{}),
+		provider.TextTurn("FINDINGS\na.txt:1", provider.Usage{}),
+	}
+	parent, fake := newParent(t, root, turns)
+
+	opts := testOptions(root, parent)
+	optimizer := &stubOptimizer{}
+	opts.Optimize = optimizer
+	runner := child.New(parent, child.ResearchRole(), testConfig(), opts, nil)
+
+	if _, err := runner.Run(context.Background(), "goal", "", ""); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if len(optimizer.seen) != 1 || optimizer.seen[0] != "grep" {
+		t.Fatalf("optimizer saw %v, want the grep result of the run", optimizer.seen)
+	}
+	calls := fake.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("provider calls = %d, want the search turn and the report turn", len(calls))
+	}
+	var result string
+	for _, msg := range calls[1].Messages {
+		if msg.Role == provider.RoleTool {
+			result = msg.Content
+		}
+	}
+	if !strings.Contains(result, "[compacted]") {
+		t.Fatalf("tool result of the child = %q, want the compacted text", result)
+	}
+}
+
 func testConfig() child.Config {
 	cfg := child.DefaultConfig()
 	cfg.Enabled = true
@@ -497,12 +545,78 @@ func equalSpecs(a, b []provider.ToolSpec) bool {
 	return true
 }
 
+// TestGuidanceHeaderNamesTheDoors pins the declaration to the callable
+// surface: the header must name the door of every enabled role and stay silent
+// about a role the run does not have.
+func TestGuidanceHeaderNamesTheDoors(t *testing.T) {
+	cases := []struct {
+		name   string
+		roles  []child.Role
+		want   []string
+		absent []string
+	}{
+		{
+			name:   "research only",
+			roles:  []child.Role{child.ResearchRole()},
+			want:   []string{"research tool"},
+			absent: []string{"todo tool"},
+		},
+		{
+			name:   "todoist only",
+			roles:  []child.Role{child.TodoistRole()},
+			want:   []string{"run op of the todo tool"},
+			absent: []string{"research tool"},
+		},
+		{
+			name:  "both roles",
+			roles: []child.Role{child.ResearchRole(), child.TodoistRole()},
+			want: []string{
+				"research tool",
+				"run op of the todo tool",
+				" and ",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			header := child.GuidanceHeader(tc.roles...)
+			for _, want := range tc.want {
+				if !strings.Contains(header, want) {
+					t.Fatalf("GuidanceHeader() = %q, want it to name %q", header, want)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(header, absent) {
+					t.Fatalf("GuidanceHeader() = %q, want no word about %q", header, absent)
+				}
+			}
+		})
+	}
+
+	if header := child.GuidanceHeader(); header != "" {
+		t.Fatalf("GuidanceHeader() with no role = %q, want the empty note", header)
+	}
+}
+
 // stubSource stands in for the research tool of the parent, which the child must
 // see in its schema and refuse to run.
 type stubSource struct{}
 
 func (stubSource) Run(ctx context.Context, req tools.RunRequest) (tools.RunReport, error) {
 	return tools.RunReport{}, nil
+}
+
+// stubOptimizer records the tools whose results a run hands to compaction and
+// answers with a marker, so a test reads the compacted text off the run's history.
+type stubOptimizer struct {
+	seen []string
+}
+
+func (o *stubOptimizer) Compact(tool string, args json.RawMessage, content string) string {
+	o.seen = append(o.seen, tool)
+
+	return "[compacted] " + content
 }
 
 func writeFile(t *testing.T, dir, name, text string) {

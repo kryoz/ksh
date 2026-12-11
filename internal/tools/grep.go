@@ -40,7 +40,7 @@ func (t *Grep) Name() string {
 
 // Description implements Tool.
 func (t *Grep) Description() string {
-	return "Search project files with ripgrep. Hits come back as lineNumber, anchor and content, and a row returned here is already served: it can be edited with replace without a separate read. Address edits by the anchor, not by the number. Context lines are served too."
+	return "Search project files with ripgrep. Hits come back as served rows, with context lines, editable without a separate read."
 }
 
 // Schema implements Tool.
@@ -52,7 +52,7 @@ func (t *Grep) Schema() json.RawMessage {
 		},
 		"path": map[string]any{
 			"type":        "string",
-			"description": "File or directory to search, relative to the project root. Defaults to the root.",
+			"description": "File or directory to search (default the project root).",
 		},
 		"glob": map[string]any{
 			"type":        "string",

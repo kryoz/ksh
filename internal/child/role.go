@@ -1,6 +1,8 @@
 package child
 
 import (
+	"strings"
+
 	"github.com/kryoz/ksh/internal/prompt"
 )
 
@@ -21,6 +23,9 @@ type Role struct {
 	Refusal func(name string) string
 	// Note is the tooling-layer guidance, shipped while the role is enabled.
 	Note string
+	// Door names the entry point the parent calls: the tool or the op the role
+	// rides, so the declaration of the agents reaches the callable surface.
+	Door string
 }
 
 // ResearchRole is the investigation role: read-only tools, one report.
@@ -34,6 +39,7 @@ func ResearchRole() Role {
 			"on an empty history, with read-only tools. Use it for a question that needs many reads " +
 			"and no edits: the child returns one report, and its transcript stays out of this session. " +
 			"Depth is one: the child has no research tool.",
+		Door: "the research tool (read-only investigation, one report)",
 	}
 }
 
@@ -50,6 +56,7 @@ func TodoistRole() Role {
 			"except the list and research. The child returns one report (CHANGES, CHECKS, GAPS); " +
 			"review it, then mark the task done or keep iterating. Depth is one: the child has no " +
 			"run and no research.",
+		Door: "the run op of the todo tool (one task of the list, the parent's tools)",
 	}
 }
 
@@ -94,4 +101,35 @@ func todoistRefusal(name string) string {
 	}
 
 	return "[E_READONLY] this tool does not execute in a todoist run."
+}
+
+// GuidanceHeader declares the delegated agents to the parent model and names
+// the door of every enabled role: a declaration that does not name the tool
+// the parent calls is a policy the model cannot act on. It rides the tooling
+// layer only while at least one role is enabled, so a plain run pays nothing
+// for agents it does not have.
+func GuidanceHeader(roles ...Role) string {
+	doorText := doors(roles)
+	if doorText == "" {
+		return ""
+	}
+
+	return "Delegated agents: this harness runs child agents on this session's prompt " +
+		"prefix, so a child costs no extra cache; each starts on an empty history and does one task. " +
+		"The doors are " + doorText + ". " +
+		"Depth is one: a child starts no child. Delegate the work whose reading you do not need to " +
+		"keep in this context, and read a child report as its claim, not as verified work."
+}
+
+// doors names the entry points of the given roles in the order they were
+// enabled, skipping a role that declares no door.
+func doors(roles []Role) string {
+	names := make([]string, 0, len(roles))
+	for _, role := range roles {
+		if role.Door != "" {
+			names = append(names, role.Door)
+		}
+	}
+
+	return strings.Join(names, " and ")
 }

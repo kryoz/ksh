@@ -27,7 +27,7 @@ func (t *Replace) Name() string {
 
 // Description implements Tool.
 func (t *Replace) Description() string {
-	return "Replace a range of lines with new text. Target the range by the first and last anchor from a read or grep row. An empty text deletes the range. A trailing line break sets the newline of the last line written instead of adding a blank line; a lone newline writes one blank line."
+	return "Replace a range of lines between two anchors with new text."
 }
 
 // Schema implements Tool.
@@ -35,7 +35,7 @@ func (t *Replace) Schema() json.RawMessage {
 	return Schema(map[string]any{
 		"path": map[string]any{
 			"type":        "string",
-			"description": "File path relative to the project root.",
+			"description": pathDescription,
 		},
 		"remove_from": map[string]any{
 			"type":        "string",
@@ -47,7 +47,7 @@ func (t *Replace) Schema() json.RawMessage {
 		},
 		"text": map[string]any{
 			"type":        "string",
-			"description": "Exact text to write in place of the range. Empty deletes it.",
+			"description": "Exact text to write in place of the range.",
 		},
 	}, "path", "remove_from", "remove_to", "text")
 }
@@ -105,7 +105,7 @@ func (t *ReplaceMatch) Name() string {
 
 // Description implements Tool.
 func (t *ReplaceMatch) Description() string {
-	return "Replace part of a line, or the same fragment on several lines of a range, without retyping the rest. The text around each match is kept untouched. Send only the fragment that changes. An occurrence whose edge touches an identifier character is refused with E_MATCH_NOT_ISOLATED unless allowEmbeddedMatch is set."
+	return "Replace one fragment on every line of the anchored range, without retyping the rest."
 }
 
 // Schema implements Tool.
@@ -113,7 +113,7 @@ func (t *ReplaceMatch) Schema() json.RawMessage {
 	return Schema(map[string]any{
 		"path": map[string]any{
 			"type":        "string",
-			"description": "File path relative to the project root.",
+			"description": pathDescription,
 		},
 		"replace_from": map[string]any{
 			"type":        "string",
@@ -125,7 +125,7 @@ func (t *ReplaceMatch) Schema() json.RawMessage {
 		},
 		"match": map[string]any{
 			"type":        "string",
-			"description": "Exact text to find inside the selected lines. It stays within one line; a trailing line break is the line's own terminator.",
+			"description": "Exact text to find inside the selected lines, within one line.",
 		},
 		"replacement": map[string]any{
 			"type":        "string",
@@ -194,7 +194,7 @@ func (t *Insert) Name() string {
 
 // Description implements Tool.
 func (t *Insert) Description() string {
-	return "Insert text next to an anchored line without removing it. The anchor line stays in place."
+	return "Insert text next to an anchored line, leaving that line in place."
 }
 
 // Schema implements Tool.
@@ -202,7 +202,7 @@ func (t *Insert) Schema() json.RawMessage {
 	return Schema(map[string]any{
 		"path": map[string]any{
 			"type":        "string",
-			"description": "File path relative to the project root.",
+			"description": pathDescription,
 		},
 		"anchor": map[string]any{
 			"type":        "string",
@@ -273,7 +273,7 @@ func (t *Undo) Name() string {
 
 // Description implements Tool.
 func (t *Undo) Description() string {
-	return "Undo the last anchored change to a file, restoring its previous content, byte order mark and line endings. Refused when the file changed after that edit."
+	return "Revert the last anchored edit of one file, restoring its bytes exactly. Refused when the file changed after that edit."
 }
 
 // Schema implements Tool.
@@ -281,7 +281,7 @@ func (t *Undo) Schema() json.RawMessage {
 	return Schema(map[string]any{
 		"path": map[string]any{
 			"type":        "string",
-			"description": "File path relative to the project root.",
+			"description": pathDescription,
 		},
 	}, "path")
 }
@@ -332,7 +332,7 @@ func (t *Write) Name() string {
 
 // Description implements Tool.
 func (t *Write) Description() string {
-	return "Write content to a file, creating the file and its parent directories when missing. The written rows come back with fresh anchors, so the file is editable in the next call without a read; limit caps how many rows are echoed (default 120, max 400), and the rest is read with the read tool. Content carrying the \"N:anchor|\" gutter of a row you were shown is refused: write plain text. Editing an existing file uses replace, which keeps the surrounding lines intact."
+	return "Write content to a file, creating parent directories when missing. Content carrying the \"N:anchor|\" gutter of a served row is refused: write plain text."
 }
 
 // Schema implements Tool.
@@ -340,7 +340,7 @@ func (t *Write) Schema() json.RawMessage {
 	return Schema(map[string]any{
 		"path": map[string]any{
 			"type":        "string",
-			"description": "File path relative to the project root.",
+			"description": pathDescription,
 		},
 		"content": map[string]any{
 			"type":        "string",
@@ -348,7 +348,7 @@ func (t *Write) Schema() json.RawMessage {
 		},
 		"limit": map[string]any{
 			"type":        "integer",
-			"description": "Maximum number of written rows to echo with fresh anchors (default 120, max 400).",
+			"description": "Rows of written content to echo (default 120, max 400).",
 		},
 	}, "path", "content")
 }

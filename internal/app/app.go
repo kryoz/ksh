@@ -245,17 +245,19 @@ func New(opts Options) (*App, error) {
 		GlobalDir:   globalDir,
 		ProjectDir:  projectDir,
 		SessionsDir: sessionsDir(globalDir),
-		Analyze:     analyzer,
+		// A child run's tool results enter its own history, which is the whole of
+		// its context: without the parent's compaction one wide grep costs the run
+		// a hundred kilotokens, and every later request of the run pays for it.
+		Optimize: optimizer,
+		Analyze:  analyzer,
 	}
 	runner := child.New(agent, child.ResearchRole(), researchConfig, childOpts, nil)
 	if researchConfig.Enabled {
 		registry.Add(tools.NewResearch(childSource{runner: runner}))
 	}
-	// A todoist edits files, so its run gets the post-edit checks and the
-	// result compaction the parent's edits get.
+	// A todoist edits files, so its run gets the post-edit checks the parent's edits get.
 	todoistOpts := childOpts
 	todoistOpts.Notify = checks
-	todoistOpts.Optimize = optimizer
 	todoist := child.New(agent, child.TodoistRole(), todoistConfig, todoistOpts, nil)
 	if todoistConfig.Enabled {
 		todoTool.WithRunner(childSource{runner: todoist})
@@ -615,15 +617,26 @@ func existingConfigPaths(globalDir, projectDir string) []string {
 }
 
 // childGuidance collects the tooling-layer guidance of the enabled child-run
-// roles. A switched-off role says nothing, so a plain run keeps the note
-// empty and the prefix unchanged.
+// roles, opened by the header that declares the delegated agents and names the
+// door of every enabled role.
+// A switched-off role says nothing, so a plain run keeps the note empty, the
+// header with it, and the prefix unchanged.
 func childGuidance(research, todoist child.Config) string {
-	var notes []string
+	var roles []child.Role
 	if research.Enabled {
-		notes = append(notes, child.ResearchRole().Note)
+		roles = append(roles, child.ResearchRole())
 	}
 	if todoist.Enabled {
-		notes = append(notes, child.TodoistRole().Note)
+		roles = append(roles, child.TodoistRole())
+	}
+	if len(roles) == 0 {
+		return ""
+	}
+
+	notes := make([]string, 0, len(roles)+1)
+	notes = append(notes, child.GuidanceHeader(roles...))
+	for _, role := range roles {
+		notes = append(notes, role.Note)
 	}
 
 	return joinNotes(notes...)
