@@ -87,8 +87,8 @@ func TestBashDescription(t *testing.T) {
 			if !strings.Contains(description, tt.want) {
 				t.Fatalf("description = %q, want it to name %q", description, tt.want)
 			}
-			if !strings.Contains(description, "no cd") {
-				t.Fatalf("description = %q, want it to say a command needs no cd", description)
+			if !strings.Contains(description, "DO NOT prefix your command with `cd`") {
+				t.Fatalf("description = %q, want it to tell the model not to prefix the command with cd", description)
 			}
 		})
 	}
@@ -467,7 +467,7 @@ func TestBashTimeoutDocumented(t *testing.T) {
 	t.Parallel()
 
 	bash := tools.NewBash(t.TempDir(), "", 90*time.Second)
-	for _, want := range []string{"after 1m30s", "timeout_seconds (1 to 3600)"} {
+	for _, want := range []string{"after 1m30s", "`timeout_seconds` (1 to 3600)"} {
 		if !strings.Contains(bash.Description(), want) {
 			t.Fatalf("description = %q, want it to say %q", bash.Description(), want)
 		}

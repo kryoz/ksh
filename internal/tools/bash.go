@@ -41,6 +41,15 @@ const (
 	bashMaxTimeout = time.Hour
 )
 
+// bashRootCDNotice is what the model reads when its command carried a cd to the
+// root it already stands in. The prompt has said a command needs no such prefix;
+// the notice is the reply to the command that carried one, so it is the channel
+// that can change what the model writes next.
+const bashRootCDNotice = `[bash: dropped the leading cd to the root - the shell starts there, so write the command without it]`
+
+// bashSeparators are the shell separators a leading cd can hand the command to.
+var bashSeparators = []string{"&&", ";", "\n"}
+
 // Bash runs shell commands in the project directory.
 type Bash struct {
 	root    string
@@ -88,14 +97,16 @@ func (t *Bash) Description() string {
 	// cd to a path it reads from the environment layer, and that path is
 	// decoding tokens spent on nothing.
 	dir := t.root
-	if dir == "" {
-		dir = "the project directory"
+
+	where := "in the project directory"
+	if dir != "" {
+		where = "in the project directory `" + dir + "`"
 	}
 
-	return "Run a POSIX shell command in the project directory " + dir + ". The shell starts " +
-		"there, so a command needs no cd to the project, and a cd inside one call does not carry " +
-		"to the next. Returns combined stdout and stderr. A command is killed after " + t.timeout.String() +
-		" unless timeout_seconds (1 to " + fmt.Sprint(int(bashMaxTimeout/time.Second)) +
+	return "Run a POSIX shell command " + where + ". The shell starts " +
+		"there, so DO NOT prefix your command with `cd` to the project. `cd` inside one call does not carry " +
+		"to the next. Returns combined stdout and stderr. A command is limited by timeout and will be killed after " +
+		t.timeout.String() + " unless `timeout_seconds` (1 to " + fmt.Sprint(int(bashMaxTimeout/time.Second)) +
 		") says otherwise: give a build or a test run the time it needs."
 }
 
@@ -104,7 +115,7 @@ func (t *Bash) Schema() json.RawMessage {
 	return Schema(map[string]any{
 		"command": map[string]any{
 			"type":        "string",
-			"description": "Shell command to run.",
+			"description": "Shell command to run. The shell starts in the project root, so the command needs no leading cd to it.",
 		},
 		"timeout_seconds": map[string]any{
 			"type":        "integer",
@@ -135,9 +146,16 @@ func (t *Bash) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	command, notice, blocked := t.rewrite(runCtx, input.Command)
+	run, dropped := stripRootCD(input.Command, t.root)
+	command, notice, blocked := t.rewrite(runCtx, run)
 	if blocked != "" {
 		return Result{Content: blocked, IsError: true}, nil
+	}
+	if dropped {
+		// The strip is a rewrite of the command, so the model is told what ran.
+		// The result is also the one channel that reaches the model's next
+		// command: the prompt has warned about the prefix, the result has not.
+		notice = strings.TrimSpace(bashRootCDNotice + "\n" + notice)
 	}
 
 	cmd := exec.CommandContext(runCtx, t.shell, "-c", command)
@@ -334,4 +352,72 @@ func bashTimeout(def time.Duration, seconds int) (time.Duration, error) {
 	}
 
 	return min(time.Duration(seconds), bashMaxTimeout/time.Second) * time.Second, nil
+}
+
+// stripRootCD drops the leading "cd <root> &&" a model writes in front of a
+// command that already starts in the root. The prefix costs the model its
+// decoding time on an absolute path it does not need, hides the real command
+// from the rtk rewriter, and changes nothing about where the shell runs, so the
+// tool removes it and reports it as dropped. A target that is not the root, and
+// a cd with nothing behind it, are left exactly as sent.
+func stripRootCD(command, root string) (run string, dropped bool) {
+	if root == "" {
+		return command, false
+	}
+	rest, ok := strings.CutPrefix(strings.TrimLeft(command, " \t"), "cd")
+	if !ok {
+		return command, false
+	}
+	word, rest := bashWord(strings.TrimLeft(rest, " \t"))
+	if target := unquoteWord(word); target != root && target != "." {
+		return command, false
+	}
+	body, ok := bashSeparator(rest)
+	if !ok || body == "" {
+		return command, false
+	}
+
+	return body, true
+}
+
+// bashWord is the first word of a shell line and the text that follows it. A
+// quoted run is one word, a separator ends it, and an unterminated quote leaves
+// the rest as the word, which then matches no path.
+func bashWord(text string) (word, rest string) {
+	for i := 0; i < len(text); i++ {
+		switch ch := text[i]; ch {
+		case '\'', '"':
+			for i++; i < len(text) && text[i] != ch; i++ {
+			}
+			if i >= len(text) {
+				return text, ""
+			}
+		case ' ', '\t', '\n', ';':
+			return text[:i], text[i:]
+		}
+	}
+
+	return text, ""
+}
+
+// unquoteWord removes one layer of shell quotes around a word.
+func unquoteWord(word string) string {
+	if len(word) >= 2 && (word[0] == '\'' || word[0] == '"') && word[len(word)-1] == word[0] {
+		return word[1 : len(word)-1]
+	}
+
+	return word
+}
+
+// bashSeparator is a command separator at the head of the text: it answers with
+// the command that follows it.
+func bashSeparator(text string) (string, bool) {
+	text = strings.TrimLeft(text, " \t")
+	for _, sep := range bashSeparators {
+		if strings.HasPrefix(text, sep) {
+			return strings.TrimLeft(text[len(sep):], " \t\n"), true
+		}
+	}
+
+	return "", false
 }
