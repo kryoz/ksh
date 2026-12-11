@@ -2,6 +2,7 @@ package child
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -18,16 +19,16 @@ func TestStreamEvents(t *testing.T) {
 	tests := []struct {
 		name   string
 		events []protocol.Event
-		want   []string
+		want   []protocol.ChildActivity
 	}{
 		{
-			name: "text deltas leave one line at the end of a message",
+			name: "text deltas leave one event at the end of a message",
 			events: []protocol.Event{
 				text("hello\n"),
 				text("world"),
 				event(t, protocol.EventMessageEnd, nil),
 			},
-			want: []string{"| hello world"},
+			want: []protocol.ChildActivity{{Kind: protocol.ActivityText, Text: "hello\nworld"}},
 		},
 		{
 			name: "a tool call reports the call and its result",
@@ -39,7 +40,10 @@ func TestStreamEvents(t *testing.T) {
 					ID: "1", Name: "read", Content: "0:abcde|package main",
 				}),
 			},
-			want: []string{`> read {"path":"a.go"}`, "< read ok 20b"},
+			want: []protocol.ChildActivity{
+				{Kind: protocol.ActivityCall, CallID: "1", Name: "read", Args: `{"path":"a.go"}`},
+				{Kind: protocol.ActivityResult, CallID: "1", Name: "read", Content: "0:abcde|package main", Bytes: 20},
+			},
 		},
 		{
 			name: "a failed tool says so",
@@ -48,7 +52,9 @@ func TestStreamEvents(t *testing.T) {
 					ID: "1", Name: "grep", Content: "no matches", IsError: true,
 				}),
 			},
-			want: []string{"< grep error 10b"},
+			want: []protocol.ChildActivity{
+				{Kind: protocol.ActivityResult, CallID: "1", Name: "grep", Content: "no matches", Bytes: 10, IsError: true},
+			},
 		},
 		{
 			name: "a call flushes the text that came before it",
@@ -56,7 +62,27 @@ func TestStreamEvents(t *testing.T) {
 				text("reading"),
 				event(t, protocol.EventToolStart, protocol.ToolStartData{ID: "1", Name: "read"}),
 			},
-			want: []string{"| reading", "> read "},
+			want: []protocol.ChildActivity{
+				{Kind: protocol.ActivityText, Text: "reading"},
+				{Kind: protocol.ActivityCall, CallID: "1", Name: "read"},
+			},
+		},
+		{
+			name: "a long result travels clipped, with its true size",
+			events: []protocol.Event{
+				event(t, protocol.EventToolEnd, protocol.ToolEndData{
+					ID: "1", Name: "read", Content: strings.Repeat("x", activityResultClip+10),
+				}),
+			},
+			want: []protocol.ChildActivity{
+				{
+					Kind:    protocol.ActivityResult,
+					CallID:  "1",
+					Name:    "read",
+					Content: strings.Repeat("x", activityResultClip) + "...",
+					Bytes:   activityResultClip + 10,
+				},
+			},
 		},
 		{
 			name:   "an event with no activity shape is dropped",
@@ -74,13 +100,19 @@ func TestStreamEvents(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			var got []string
-			s := newStream(func(chunk string) { got = append(got, strings.TrimRight(chunk, "\n")) })
+			var got []protocol.ChildActivity
+			s := newStream(func(chunk string) {
+				activity, ok := protocol.ParseChildActivity(chunk)
+				if !ok {
+					t.Fatalf("line %q is not an activity record", chunk)
+				}
+				got = append(got, activity)
+			})
 			for _, ev := range test.events {
 				s.event(ev)
 			}
-			if strings.Join(got, "\n") != strings.Join(test.want, "\n") {
-				t.Fatalf("stream = %q, want %q", got, test.want)
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("stream = %+v, want %+v", got, test.want)
 			}
 		})
 	}
@@ -89,22 +121,37 @@ func TestStreamEvents(t *testing.T) {
 func TestStreamHeadAndBudget(t *testing.T) {
 	t.Parallel()
 
-	var got strings.Builder
-	s := newStream(func(chunk string) { got.WriteString(chunk) })
+	var got []protocol.ChildActivity
+	s := newStream(func(chunk string) {
+		activity, ok := protocol.ParseChildActivity(chunk)
+		if !ok {
+			t.Fatalf("line %q is not an activity record", chunk)
+		}
+		got = append(got, activity)
+	})
 	s.head("todoist", ModeFresh)
-	if !strings.HasPrefix(got.String(), "# subagent todoist fresh\n") {
-		t.Fatalf("head = %q, want the subagent line a client keys on", got.String())
+	if len(got) != 1 || got[0].Kind != protocol.ActivityHead ||
+		got[0].Role != "todoist" || got[0].Mode != ModeFresh {
+		t.Fatalf("head = %+v, want the head line a client keys on", got)
 	}
 
-	for i := 0; i < 2000; i++ {
+	for i := 0; i < 8000; i++ {
 		s.event(event(t, protocol.EventToolStart, protocol.ToolStartData{ID: "1", Name: "read"}))
 	}
-	text := got.String()
-	if !strings.HasSuffix(text, "# activity truncated\n") {
-		t.Fatalf("stream past the budget = %q, want it to end on the cut", text)
+	last := got[len(got)-1]
+	if last.Kind != protocol.ActivityNote || last.Text != activityDone {
+		t.Fatalf("stream past the budget ends on %+v, want the cut note", last)
 	}
-	if len(text) > activityMaxChars+len("# activity truncated\n") {
-		t.Fatalf("stream is %d chars, want it bounded by %d", len(text), activityMaxChars)
+	total := 0
+	for _, activity := range got {
+		data, err := json.Marshal(activity)
+		if err != nil {
+			t.Fatalf("marshalling the stream: %v", err)
+		}
+		total += len(data) + 1
+	}
+	if total > activityMaxChars+len(activityDone)+120 {
+		t.Fatalf("stream is %d chars, want it bounded by %d", total, activityMaxChars)
 	}
 }
 

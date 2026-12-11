@@ -19,7 +19,7 @@ import (
 )
 
 // TestRunBuildsAChildRequestOnTheParentPrefix is the acceptance test of the
-// mechanism: the child system prompt is the parent's byte for byte, the role
+// work role: the child system prompt is the parent's byte for byte, the role
 // rides in the first user message, the tool schema is the parent's, the
 // history is empty, and the pinned boundary is the system message.
 func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
@@ -32,7 +32,7 @@ func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
 		provider.TextTurn("FINDINGS\na.txt:1", provider.Usage{PromptTokens: 40, CompletionTokens: 5}),
 	}
 	parent, fake := newParent(t, root, turns)
-	runner := child.New(parent, child.ResearchRole(), testConfig(), testOptions(root, parent), nil)
+	runner := child.New(parent, child.TodoistRole(), testConfig(), testOptions(root, parent), nil)
 
 	result, err := runner.Run(context.Background(), "how is a.txt built?", "internal/tools", "short lines")
 	if err != nil {
@@ -48,8 +48,8 @@ func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
 	if want := parentSystem(t, parent); run.System != want {
 		t.Fatalf("child system prompt differs from the parent's:\n%q\n%q", run.System, want)
 	}
-	if !strings.HasPrefix(run.Messages[0].Content, prompt.ResearchHead) {
-		t.Fatal("the researcher role is not the first thing the child is told")
+	if !strings.HasPrefix(run.Messages[0].Content, prompt.TodoistHead) {
+		t.Fatal("the work role is not the first thing the child is told")
 	}
 	if !strings.Contains(run.Messages[0].Content, "how is a.txt built?") {
 		t.Fatalf("goal missing from the first message: %q", run.Messages[0].Content)
@@ -71,8 +71,8 @@ func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
 	if result.Mode != child.ModeFresh {
 		t.Fatalf("Mode = %q, want %q", result.Mode, child.ModeFresh)
 	}
-	if result.Role != "research" {
-		t.Fatalf("Role = %q, want research", result.Role)
+	if result.Role != "todoist" {
+		t.Fatalf("Role = %q, want todoist", result.Role)
 	}
 	if result.Report == "" || !strings.Contains(result.Report, "a.txt:1") {
 		t.Fatalf("Report = %q", result.Report)
@@ -88,6 +88,72 @@ func TestRunBuildsAChildRequestOnTheParentPrefix(t *testing.T) {
 	}
 	if !strings.Contains(result.PrefixReason, "fake") {
 		t.Fatalf("PrefixReason = %q, want the reason in words", result.PrefixReason)
+	}
+}
+
+// TestResearchRunOwnsItsContext is the acceptance test of the investigation
+// role: the run reads its own system prompt instead of the parent's, is offered
+// only the tools it may run, is told the goal without the role text repeated,
+// and reports its own context rather than a missed shared pin.
+func TestResearchRunOwnsItsContext(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+
+	turns := []([]provider.Event){
+		provider.TextTurn("FINDINGS\na.txt:1", provider.Usage{PromptTokens: 10, CompletionTokens: 5}),
+	}
+	parent, fake := newParent(t, root, turns)
+	runner := child.New(parent, child.ResearchRole(), testConfig(), testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "how is a.txt built?", "root", "short lines")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	calls := fake.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("provider calls = %d, want the child run only", len(calls))
+	}
+	run := calls[0]
+
+	if !strings.Contains(run.System, prompt.ResearchHead) {
+		t.Fatal("the researcher role is not the system prompt of the run")
+	}
+	if strings.Contains(run.System, "project system prompt") {
+		t.Fatal("the parent's system prompt rode into an own-context run")
+	}
+	if run.System == parentSystem(t, parent) {
+		t.Fatal("child system prompt equals the parent's")
+	}
+	if !strings.HasPrefix(run.Messages[0].Content, "GOAL\n") {
+		t.Fatalf("first message = %q, want the goal alone, without the role text", run.Messages[0].Content)
+	}
+	if !strings.Contains(run.Messages[0].Content, "how is a.txt built?") ||
+		!strings.Contains(run.Messages[0].Content, "root") ||
+		!strings.Contains(run.Messages[0].Content, "short lines") {
+		t.Fatalf("goal, scope or report form missing: %q", run.Messages[0].Content)
+	}
+
+	want := map[string]bool{"read": true, "grep": true, "find": true}
+	if len(run.Tools) != len(want) {
+		t.Fatalf("child schema = %d tools, want the %d tools of the role", len(run.Tools), len(want))
+	}
+	for _, spec := range run.Tools {
+		if !want[spec.Name] {
+			t.Fatalf("child schema carries %q, want only the tools the role may run", spec.Name)
+		}
+	}
+
+	if !result.OwnContext {
+		t.Fatal("OwnContext = false, want the research role to report its own context")
+	}
+	if result.PrefixPinned {
+		t.Fatal("PrefixPinned = true, want no shared boundary of an own-context run")
+	}
+	if !strings.Contains(result.PrefixReason, "own context") {
+		t.Fatalf("PrefixReason = %q, want the own context stated in words", result.PrefixReason)
 	}
 }
 

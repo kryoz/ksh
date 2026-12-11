@@ -66,6 +66,9 @@ type Result struct {
 	PrefixPinned bool
 	// PrefixReason says why the boundary is not held.
 	PrefixReason string
+	// OwnContext says the run read its own system prompt: there was no shared
+	// prefix to pin, and the report says so instead of reporting a missed pin.
+	OwnContext bool
 	// Requests counts the model calls the run made.
 	Requests int
 	// Tokens are the prompt and completion tokens the run spent.
@@ -140,18 +143,26 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 	}
 
 	support := r.prefixSupport(ctx)
-	first, err := r.firstMessage(goal, scope, report)
+	role, err := r.role.Head(r.opts.GlobalDir, r.opts.ProjectDir)
 	if err != nil {
-		return Result{}, err
+		return Result{}, fmt.Errorf("reading the %s role: %w", r.role.Name, err)
 	}
+	first := r.firstMessage(role, goal, scope, report)
 
 	parentCompiler := r.parent.Compiler()
 	if parentCompiler == nil {
 		return Result{}, fmt.Errorf("the parent agent has no prompt compiler to share")
 	}
-	// The child compiler reads the same prompt files on the parent's frozen
-	// stamp, so the shared prefix is byte-identical and the provider cache holds.
-	compiler := prompt.New(parentCompiler.ChildOptions())
+	// A role that shares the prefix reads the same prompt files on the parent's
+	// frozen stamp, so the shared prefix is byte-identical and the provider cache
+	// holds. A role that owns its context replaces the system prompt with its own
+	// text and pays for that prompt: it is smaller than the parent's, and the run
+	// is not asked to obey instructions written for a coding agent.
+	promptOpts := parentCompiler.ChildOptions()
+	if r.role.OwnContext {
+		promptOpts.RoleSystem = role
+	}
+	compiler := prompt.New(promptOpts)
 	// The anchor registry lives for one run: the right to edit a file does not
 	// outlive the run that earned it, so a later run cannot undo an earlier one.
 	anchors := anchor.NewRegistry()
@@ -173,11 +184,7 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 		Notify:         r.opts.Notify,
 		Optimize:       r.opts.Optimize,
 		PrefixMessages: prefixBoundary(),
-		Prefix: prompt.PrefixPin{
-			Child:     true,
-			Confirmed: support.Supported,
-			Reason:    support.Reason,
-		},
+		Prefix:         r.pin(support),
 	})
 
 	runCtx, stopBudget := core.WithBudget(ctx, budget)
@@ -199,6 +206,7 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 		Mode:             r.cfg.Mode,
 		PrefixPinned:     support.Supported,
 		PrefixReason:     support.Reason,
+		OwnContext:       r.role.OwnContext,
 		Requests:         budget.Used(),
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,
@@ -216,8 +224,15 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 
 // prefixSupport asks the endpoint whether it holds a pinned boundary. The check
 // is bounded by its own timeout, and a check that did not happen is reported as
-// words, never as a confirmed pin.
+// words, never as a confirmed pin. A role that owns its context has no boundary
+// to pin: asking would report a miss the run never had.
 func (r *Runner) prefixSupport(ctx context.Context) provider.PrefixSupport {
+	if r.role.OwnContext {
+		return provider.PrefixSupport{
+			Reason: "the " + r.role.Name + " role runs on its own context: the parent's prefix is not shared",
+		}
+	}
+
 	model := r.parent.Model()
 	if model.Provider == "fake" {
 		return provider.PrefixSupport{Reason: "the fake provider has no prefix cache to pin"}
@@ -234,16 +249,27 @@ func (r *Runner) prefixSupport(ctx context.Context) provider.PrefixSupport {
 	return support
 }
 
-// firstMessage is the child's first user message: the role, then the goal. The
-// role lives here and not in a system layer, so the system prompt stays
-// byte-identical to the parent's.
-func (r *Runner) firstMessage(goal, scope, report string) (string, error) {
-	role, err := r.role.Head(r.opts.GlobalDir, r.opts.ProjectDir)
-	if err != nil {
-		return "", fmt.Errorf("reading the %s role: %w", r.role.Name, err)
+// pin is the shared-boundary declaration of the request. A role that owns its
+// context declares no child boundary at all: the rule that flags an unpinned
+// child request has nothing to say about a run that never shared a prefix.
+func (r *Runner) pin(support provider.PrefixSupport) prompt.PrefixPin {
+	if r.role.OwnContext {
+		return prompt.PrefixPin{}
 	}
 
-	parts := []string{role, "GOAL\n" + strings.TrimSpace(goal)}
+	return prompt.PrefixPin{Child: true, Confirmed: support.Supported, Reason: support.Reason}
+}
+
+// firstMessage is the child's first user message: the goal, the scope, the form
+// of the report. A role that shares the parent's prefix rides in this message,
+// because its text must not enter the system prompt the parent shares. A role
+// that owns its context is already the system prompt and is not repeated here.
+func (r *Runner) firstMessage(role, goal, scope, report string) string {
+	parts := make([]string, 0, 4)
+	if !r.role.OwnContext {
+		parts = append(parts, role)
+	}
+	parts = append(parts, "GOAL\n"+strings.TrimSpace(goal))
 	if text := strings.TrimSpace(scope); text != "" {
 		parts = append(parts, "SCOPE\n"+text)
 	}
@@ -251,11 +277,15 @@ func (r *Runner) firstMessage(goal, scope, report string) (string, error) {
 		parts = append(parts, "REPORT FORM\n"+text)
 	}
 
-	return strings.Join(parts, "\n\n"), nil
+	return strings.Join(parts, "\n\n")
 }
 
-// childRegistry keeps the parent's tool list whole and refuses what the role
-// does not allow.
+// childRegistry builds the tool list of the run. A role that shares the parent's
+// prefix keeps the parent's schema whole and answers a tool it may not run with
+// a refusal: the schema is the first layer of the shared prefix, and any cut of
+// it voids the cache. A role that owns its context is offered only the tools it
+// may run: its schema is its own, so a stub the model must not call is noise it
+// pays for on every request.
 func (r *Runner) childRegistry(anchors *anchor.Registry) *tools.Registry {
 	parent := r.parent.Tools()
 	items := make([]tools.Tool, 0, len(parent.Names()))
@@ -264,6 +294,9 @@ func (r *Runner) childRegistry(anchors *anchor.Registry) *tools.Registry {
 		if tool, ok := r.childTool(spec.Name, anchors); ok {
 			items = append(items, tool)
 
+			continue
+		}
+		if r.role.OwnContext {
 			continue
 		}
 		items = append(items, refused{spec: spec, text: r.role.Refusal(spec.Name)})

@@ -1546,7 +1546,7 @@ func (m *Model) updateTool(id, text string) {
 	if tool == nil {
 		return
 	}
-	tool.progress = oneLine(text, previewRunes)
+	tool.progress = oneLine(progressText(text), previewRunes)
 	m.refresh()
 }
 
@@ -1967,6 +1967,16 @@ func oneLine(text string, limit int) string {
 	return flattened
 }
 
+// progressText is the text a streaming tool update shows: a line of a child
+// run prints its event, the output of any other tool prints as it arrived.
+func progressText(text string) string {
+	if activity, ok := protocol.ParseChildActivity(text); ok {
+		return activity.Line()
+	}
+
+	return text
+}
+
 // startBackend spawns the backend and connects a Client to its stdio. stderr
 // receives the child diagnostics; pass nil to discard them.
 func startBackend(ctx context.Context, command []string, stderr io.Writer) (*backend, error) {
@@ -2297,7 +2307,7 @@ func (l *linePrinter) printEvent(event protocol.Event) {
 		// A long run prints its newest output line, so a CI log shows movement.
 		var data protocol.ToolUpdateData
 		if decodeData(event.Data, &data) {
-			l.printf("[progress] %s\n", oneLine(data.Text, previewRunes))
+			l.printf("[progress] %s\n", oneLine(progressText(data.Text), previewRunes))
 		}
 	case protocol.EventToolEnd:
 		var data protocol.ToolEndData

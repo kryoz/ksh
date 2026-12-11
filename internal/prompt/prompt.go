@@ -115,6 +115,11 @@ type Options struct {
 	// used when a harness feature changes what a tool returns. It is fixed
 	// for the session, so it cannot move the cached prefix.
 	ToolingNote string
+	// RoleSystem replaces the whole system prompt with the text of a child role:
+	// the run of a role that owns its context reads its own instructions, the
+	// environment facts and the tool protocol, and carries nothing of the
+	// parent's prompt. Empty keeps the authored slots of the project.
+	RoleSystem string
 	// PrimaryLang names the primary language of the project, read from
 	// config.json. A language the harness has a built-in prompt for opens the
 	// system slot with it; any other name adds nothing. It is fixed for the
@@ -330,6 +335,11 @@ func (c *Compiler) systemPrompt() ([]Layer, string) {
 }
 
 func (c *Compiler) buildSystem() ([]Layer, string, error) {
+	if role := strings.TrimSpace(c.opts.RoleSystem); role != "" {
+		layers := c.roleSystem(role)
+
+		return layers, joinLayers(layers), nil
+	}
 	var layers []Layer
 	for _, slot := range slotFiles() {
 		for _, scope := range []struct{ name, dir string }{
@@ -410,11 +420,19 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 
 	layers = append(layers, newLayer(SlotTooling, ScopeBuiltin, "builtin://tooling", Base))
 
-	parts := make([]string, 0, len(layers))
-	for _, layer := range layers {
-		parts = append(parts, layer.Text)
+	return layers, joinLayers(layers), nil
+}
+
+// roleSystem is the system prompt of a child run that owns its context: the
+// environment facts, the role text in place of the parent's identity, and the
+// tool protocol that closes every prompt. Nothing of the parent's prompt rides
+// with it, so the run pays for its own, smaller prefix.
+func (c *Compiler) roleSystem(role string) []Layer {
+	return []Layer{
+		newPinnedLayer(SlotSystemHead, ScopeBuiltin, "builtin://environment", c.env),
+		newPinnedLayer(SlotSystemHead, ScopeBuiltin, "builtin://role", role),
+		newPinnedLayer(SlotTooling, ScopeBuiltin, "builtin://tooling", Base),
 	}
-	return layers, strings.Join(parts, LayerJoin), nil
 }
 
 func (c *Compiler) render(text, path, slot string) (string, error) {
@@ -442,6 +460,16 @@ func slotFiles() []struct {
 		{slot: SlotSystem, file: "SYSTEM.md"},
 		{slot: SlotAppend, file: "APPEND_SYSTEM.md"},
 	}
+}
+
+// joinLayers is the system prompt: the layers in order, one blank line apart.
+func joinLayers(layers []Layer) string {
+	parts := make([]string, 0, len(layers))
+	for _, layer := range layers {
+		parts = append(parts, layer.Text)
+	}
+
+	return strings.Join(parts, LayerJoin)
 }
 
 // hasSlot reports whether a layer of the slot was authored.

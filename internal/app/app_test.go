@@ -574,7 +574,8 @@ func TestAppResearchWiring(t *testing.T) {
 	if !strings.Contains(payload.Text, "research mode: fresh") {
 		t.Fatalf("report = %q, want the mode declared in words", payload.Text)
 	}
-	if len(activity) == 0 || !strings.HasPrefix(activity[0], "# subagent research ") {
+	if len(activity) == 0 || !strings.Contains(activity[0], `"kind":"head"`) ||
+		!strings.Contains(activity[0], `"role":"research"`) {
 		t.Fatalf("activity = %q, want the child stream to reach the caller", activity)
 	}
 

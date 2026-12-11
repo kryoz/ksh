@@ -32,7 +32,7 @@ const (
 	CmdBash              = "bash"
 	// CmdRTK asks the output optimizer: show, path, verify, stats, reset.
 	CmdRTK = "rtk"
-	// CmdResearch starts one research run: a child agent on the parent's prefix.
+	// CmdResearch starts one research run: a child agent on its own context.
 	CmdResearch = "research"
 	// CmdDetectLang scans the project for its primary programming language and
 	// stores it in the project config.

@@ -42,7 +42,7 @@ internal/tools       read, grep, find, replace, replace_match, insert, undo_last
 internal/anchor      line anchors: xxh32, allocation, served registry, edits
 internal/lsp         LSP over stdio, server pool, diagnostics window
 internal/web         SearXNG search + page fetch with private-address guard
-internal/child       child runs on the parent prefix: roles research and todoist, one task each
+internal/child       child runs, one task each: research on its own context, todoist on the parent prefix
 internal/rtk         command rewriting via `rtk rewrite`, output compaction pipeline, savings metrics
 internal/blackhole   deterministic session compaction + recall over the raw history
 internal/transport   command dispatcher, stdio server, event fan-out hub
@@ -95,9 +95,12 @@ cmd/ksh              CLI: tui | serve | print | analyze | models
    must not move the prefix under a running conversation. A new process picks
    the change up; `/new` and `/resume` swap the session file, not the compiler,
    so they do not re-read the prompt.
-10. A child run shares the parent's prefix byte for byte: the role head rides in
-    the first user message, never in the system prompt, and the tool schema
-    stays the parent's. A role gates execution, not the schema. Depth is one: a
+10. A child run that shares the prefix shares it byte for byte: the role head rides
+    in the first user message, never in the system prompt, and the tool schema
+    stays the parent's - a role gates execution, not the schema. A role with
+    `OwnContext` (research) reads its own system prompt built from
+    `prompt.Options.RoleSystem`, is offered only the tools it may run, pins no
+    boundary, and pays for its own prefix. Depth is one: a
     child gets no `research`, and a todoist run gets no `todo` either.
 
 ## Protocol surface
@@ -189,6 +192,12 @@ Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
   `research` / `todoist` section of `config.json` (project wins) and the
   `KSH_RESEARCH_ENABLED` / `KSH_TODOIST_ENABLED` switches; the role head is
   `RESEARCH.md` / `TODOIST.md` at any scope, replacing the built-in text whole.
+  `research` is an own-context role (`Role.OwnContext`): its head is the system
+  prompt of the run, its schema is only the tools it may run, and it pins no
+  shared boundary; `todoist` keeps the parent's prefix and the parent's schema.
+  The activity stream of a run is one `protocol.ChildActivity` JSON record per
+  line over `tool_update`, so a client draws the run with the blocks of a
+  normal run.
 - The `todo` tool owns the session task list, and the list is tail material: the
   compiler never sees it in the prefix, and the reminders of
   `internal/tools/todo_remind.go` speak in the tail only, on a rationed budget.

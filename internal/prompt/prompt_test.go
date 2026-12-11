@@ -208,6 +208,67 @@ func TestCompileContextFiles(t *testing.T) {
 	}
 }
 
+// TestRoleSystemReplacesThePrompt pins the own-context prompt of a child role:
+// the environment and the role text open it, the tool protocol closes it, and
+// nothing of the project's authored slots, context files or language profile
+// rides with it.
+func TestRoleSystemReplacesThePrompt(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	writePromptFile(t, project, "AGENTS.md", "project rules")
+	writePromptFile(t, project, "SYSTEM.md", "authored system")
+	writePromptFile(t, project, "SYSTEM_HEAD.md", "authored head")
+	writePromptFile(t, project, "APPEND_SYSTEM.md", "authored append")
+
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   project,
+		ContextFiles: []string{"AGENTS.md"},
+		PrimaryLang:  "go",
+		ToolingNote:  "feature note",
+		RoleSystem:   "role instructions",
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	for _, want := range []string{"role instructions", prompt.Base} {
+		if !strings.Contains(plan.System, want) {
+			t.Fatalf("System = %q, want it to carry %q", plan.System, want)
+		}
+	}
+	for _, absent := range []string{"authored system", "authored head", "authored append", "project rules", "feature note"} {
+		if strings.Contains(plan.System, absent) {
+			t.Fatalf("System = %q, want no %q in an own-context prompt", plan.System, absent)
+		}
+	}
+	if last := plan.Layers[len(plan.Layers)-1]; last.Slot != prompt.SlotTooling {
+		t.Fatalf("last layer = %+v, want the tool protocol to close the prompt", last)
+	}
+	if first := plan.Layers[0]; !strings.Contains(first.Text, "Project root") {
+		t.Fatalf("first layer = %q, want the environment facts to open the prompt", first.Text)
+	}
+}
+
+// TestRoleSystemEmptyKeepsTheProjectPrompt is the other side of the same rule:
+// with no role text the compiler reads the project as always.
+func TestRoleSystemEmptyKeepsTheProjectPrompt(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	writePromptFile(t, project, "SYSTEM.md", "authored system")
+
+	compiler := prompt.New(prompt.Options{ProjectDir: project, ContextFiles: []string{}})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if !strings.Contains(plan.System, "authored system") {
+		t.Fatalf("System = %q, want the authored system slot", plan.System)
+	}
+}
+
 // TestTemplateVariables pins the whole variable set of the template engine:
 // the project as an absolute path and the session clock, nothing else. A slot
 // that asks for any other name is a compile error.

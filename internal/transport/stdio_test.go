@@ -458,7 +458,7 @@ type stubResearcher struct{}
 
 func (s *stubResearcher) Research(ctx context.Context, goal, scope, report string, emit func(string)) (json.RawMessage, error) {
 	if emit != nil {
-		emit("# subagent research fresh\n")
+		emit(`{"kind":"head","role":"research","mode":"fresh"}` + "\n")
 	}
 
 	return json.Marshal(map[string]string{"mode": "fresh", "text": "child report for " + goal})

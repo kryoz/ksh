@@ -31,10 +31,13 @@ type RunRequest struct {
 // The runner fills it; the tool only formats it.
 type RunReport struct {
 	// Role is the name of the role the run took: research, todoist.
-	Role             string
-	Mode             string
-	PrefixPinned     bool
-	PrefixReason     string
+	Role         string
+	Mode         string
+	PrefixPinned bool
+	PrefixReason string
+	// OwnContext says the role ran on its own system prompt: the report states
+	// its own context instead of a missed shared pin.
+	OwnContext       bool
 	Requests         int
 	PromptTokens     int
 	CompletionTokens int
@@ -66,7 +69,7 @@ func (t *Research) Name() string {
 
 // Description implements Tool.
 func (t *Research) Description() string {
-	return "Run one investigation on a child agent that shares this session's prompt prefix, on an empty history, with read-only tools. The child returns one report; its transcript stays out of this session. Depth is one: the child has no research tool. Use it for a question that needs many reads and no edits."
+	return "Run one investigation on a child agent that reads its own compact prompt, on an empty history, with read-only tools. The child returns one report; its transcript stays out of this session. Depth is one: the child has no research tool. Use it for a question that needs many reads and no edits."
 }
 
 // Schema implements Tool.
@@ -114,17 +117,20 @@ func (t *Research) Execute(ctx context.Context, args json.RawMessage, emit func(
 	return Result{Content: RenderRun(out)}, nil
 }
 
-// RenderRun formats one child report for the model. The role, the mode and
-// the pinning state are stated in words: an engine that silently ignores the
-// pin reads as a cache hit, and the reader has to be able to tell the
-// difference.
+// RenderRun formats one child report for the model. The role, the mode and the
+// context the run read are stated in words: an engine that silently ignores the
+// pin reads as a cache hit, and a run that never shared a prefix must not read
+// as one that missed a pin.
 func RenderRun(r RunReport) string {
 	var out strings.Builder
 
 	fmt.Fprintf(&out, "%s mode: %s\n", r.Role, r.Mode)
-	if r.PrefixPinned {
+	switch {
+	case r.OwnContext:
+		out.WriteString("context: the role's own prompt; the parent's prefix was not shared\n")
+	case r.PrefixPinned:
 		out.WriteString("shared prefix boundary: pinned\n")
-	} else {
+	default:
 		reason := strings.TrimSpace(r.PrefixReason)
 		if reason == "" {
 			reason = "the engine did not confirm it"

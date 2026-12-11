@@ -8,18 +8,24 @@ import (
 
 // Role is one persona a child run can take: the head text it is given, the
 // tools it may execute, and the words a refusal and the tooling layer use.
-// A role never touches the tool schema and never enters the system prompt:
-// the schema stays the parent's and the head rides in the first user
-// message, so the shared prefix holds.
+// A role that shares the parent's prefix keeps its head out of the system
+// prompt: the head rides in the first user message, so the shared prefix holds.
+// A role that owns its context puts the head in the system prompt of its run and
+// pays for that prompt itself.
 type Role struct {
 	// Name labels results and names the transcript directory: research,
 	// todoist.
 	Name string
-	// Head resolves the role text for the first user message of a run.
+	// Head resolves the role text for the run.
 	Head func(globalDir, projectDir string) (string, error)
+	// OwnContext says the run reads its own system prompt instead of the
+	// parent's: the role text is the prompt, the tool schema is the role's own,
+	// and there is no shared boundary to pin.
+	OwnContext bool
 	// Allows reports whether a tool of the parent registry executes here.
 	Allows func(name string) bool
-	// Refusal is what a tool outside Allows answers.
+	// Refusal is what a tool outside Allows answers, for a role that keeps the
+	// parent's schema whole.
 	Refusal func(name string) string
 	// Note is the tooling-layer guidance, shipped while the role is enabled.
 	Note string
@@ -28,14 +34,15 @@ type Role struct {
 	Door string
 }
 
-// ResearchRole is the investigation role: read-only tools, one report.
+// ResearchRole is the investigation role: read-only tools, one report, its own
+// compact prompt instead of the parent's context.
 func ResearchRole() Role {
 	return Role{
-		Name:    "research",
-		Head:    prompt.ResearchRole,
-		Allows:  researchAllows,
-		Refusal: researchRefusal,
-		Note: "research: the research tool runs one child agent on this session's prompt prefix, " +
+		Name:       "research",
+		Head:       prompt.ResearchRole,
+		OwnContext: true,
+		Allows:     researchAllows,
+		Note: "research: the research tool runs one child agent on its own compact prompt, " +
 			"on an empty history, with read-only tools. Use it for a question that needs many reads " +
 			"and no edits: the child returns one report, and its transcript stays out of this session. " +
 			"Depth is one: the child has no research tool.",
@@ -68,16 +75,6 @@ func researchAllows(name string) bool {
 	}
 
 	return false
-}
-
-// researchRefusal answers a tool the investigation role cannot run.
-func researchRefusal(name string) string {
-	if name == "research" {
-		return "[E_READONLY] research runs are one level deep: this run has no research tool."
-	}
-
-	return "[E_READONLY] research runs are read-only: this tool does not execute here. " +
-		"Answer from what read, grep, find, lsp_diagnostics, web_fetch and web_search give you."
 }
 
 // todoistAllows is the work set: everything but the state the parent owns.
@@ -114,9 +111,9 @@ func GuidanceHeader(roles ...Role) string {
 		return ""
 	}
 
-	return "Delegated agents: this harness runs child agents on this session's prompt " +
-		"prefix, so a child costs no extra cache; each starts on an empty history and does one task. " +
-		"The doors are " + doorText + ". " +
+	return "Delegated agents: this harness runs child agents on an empty history, one task each. " +
+		"A role that shares this session's prompt prefix costs no extra cache; a role that owns its " +
+		"context pays for its own, smaller prompt. The doors are " + doorText + ". " +
 		"Depth is one: a child starts no child. Delegate the work whose reading you do not need to " +
 		"keep in this context, and read a child report as its claim, not as verified work."
 }

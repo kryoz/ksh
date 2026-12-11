@@ -2,41 +2,31 @@ package child
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
 
 	"github.com/kryoz/ksh/internal/protocol"
 )
 
-// Activity line sigils. A child run streams its work to the parent's tool call
-// as one line per event, and the sigil is the type a client styles by:
-// '#' a note, '>' a tool call, '<' a tool result, '|' assistant text,
-// 't' a turn separator.
+// Bounds of the activity stream. The stream is a client's view of the run, not
+// the model's context, so a call travels with its arguments and its answer: a
+// client draws the work of a child as the blocks it draws anywhere else, and a
+// block of a call needs the arguments and the result, not a note about them.
 const (
-	activityTurn   = 't'
-	activityCall   = '>'
-	activityResult = '<'
-	activityText   = '|'
-	activityNote   = '#'
-)
-
-const (
-	// activityHead is the word the first line of every stream carries: a client
-	// reads the role off it and knows the output is a subagent's work.
-	activityHead = "subagent"
-	// activityClip bounds one activity line: the stream is a shape of the run,
-	// not a transcript, so an argument list and an answer are named, not quoted.
-	activityClip     = 90
-	activityTextClip = 220
-	// activityMaxChars bounds one run's stream: the parent's tool output is model
-	// context, so a long run streams its shape, not its log.
-	activityMaxChars = 16000
+	// activityArgsClip bounds the argument text of one call.
+	activityArgsClip = 4000
+	// activityTextClip bounds one assistant text of the child.
+	activityTextClip = 2000
+	// activityResultClip bounds the answer of one tool of the child.
+	activityResultClip = 2000
+	// activityMaxChars bounds one run's stream: a long run streams its shape,
+	// not its log, and the cut is announced.
+	activityMaxChars = 200000
 	activityDone     = "activity truncated"
 )
 
 // stream turns the events of a child run into activity lines for the parent.
-// It is stateful: assistant text arrives as deltas and leaves as one line, and
-// the byte budget is counted over the whole run.
+// It is stateful: assistant text arrives as deltas and leaves as one event at
+// the end of the message, and the byte budget is counted over the whole run.
 type stream struct {
 	emit  func(string)
 	spent int
@@ -52,14 +42,14 @@ func newStream(emit func(string)) *stream {
 // head opens the stream with the role and the mode, the one line a client keys
 // the whole output on.
 func (s *stream) head(role, mode string) {
-	s.line(activityNote, activityHead+" "+role+" "+mode)
+	s.line(protocol.ChildActivity{Kind: protocol.ActivityHead, Role: role, Mode: mode})
 }
 
 // event turns one child event into activity lines.
 func (s *stream) event(ev protocol.Event) {
 	switch ev.Type {
 	case protocol.EventTurnStart:
-		s.line(activityTurn, "turn")
+		s.line(protocol.ChildActivity{Kind: protocol.ActivityTurn})
 	case protocol.EventTextDelta:
 		s.collect(ev.Data)
 	case protocol.EventMessageEnd:
@@ -71,7 +61,7 @@ func (s *stream) event(ev protocol.Event) {
 	}
 }
 
-// collect keeps an assistant text delta; the text leaves as one line at the end
+// collect keeps an assistant text delta; the text leaves as one event at the end
 // of the message, so the stream never shows a fragment of a word.
 func (s *stream) collect(data []byte) {
 	var payload protocol.TextDeltaData
@@ -81,14 +71,14 @@ func (s *stream) collect(data []byte) {
 	s.text.WriteString(payload.Text)
 }
 
-// flush writes the collected assistant text as one line.
+// flush writes the collected assistant text as one event.
 func (s *stream) flush() {
-	text := oneLine(s.text.String())
+	text := s.text.String()
 	s.text.Reset()
-	if text == "" {
+	if strings.TrimSpace(text) == "" {
 		return
 	}
-	s.line(activityText, clipText(text, activityTextClip))
+	s.line(protocol.ChildActivity{Kind: protocol.ActivityText, Text: clipText(text, activityTextClip)})
 }
 
 // call reports a tool the child started.
@@ -102,33 +92,46 @@ func (s *stream) call(data []byte) {
 	if name == "" {
 		name = "tool"
 	}
-	s.line(activityCall, name+" "+clipText(oneLine(string(payload.Args)), activityClip))
+	s.line(protocol.ChildActivity{
+		Kind:   protocol.ActivityCall,
+		CallID: payload.ID,
+		Name:   name,
+		Args:   clipText(string(payload.Args), activityArgsClip),
+	})
 }
 
-// result reports what a tool of the child answered.
+// result reports what a tool of the child answered. The size is the true one,
+// so a client states the volume the clip hid.
 func (s *stream) result(data []byte) {
 	var payload protocol.ToolEndData
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return
 	}
-	status := "ok"
-	if payload.IsError {
-		status = "error"
-	}
-	s.line(activityResult, payload.Name+" "+status+" "+strconv.Itoa(len(payload.Content))+"b")
+	s.line(protocol.ChildActivity{
+		Kind:    protocol.ActivityResult,
+		CallID:  payload.ID,
+		Name:    payload.Name,
+		Content: clipText(payload.Content, activityResultClip),
+		Bytes:   len(payload.Content),
+		IsError: payload.IsError,
+	})
 }
 
 // line writes one activity line, under the byte budget of the run. Past the
 // budget the stream says it stopped and goes quiet: a client must read a cut
 // as a cut, not as a run that finished.
-func (s *stream) line(sigil byte, text string) {
+func (s *stream) line(activity protocol.ChildActivity) {
 	if s.emit == nil || s.spent >= activityMaxChars {
 		return
 	}
-	line := string(sigil) + " " + text + "\n"
+	data, err := json.Marshal(activity)
+	if err != nil {
+		return
+	}
+	line := string(data) + "\n"
 	if s.spent+len(line) > activityMaxChars {
-		s.spent = activityMaxChars + len(activityDone)
-		s.emit(string(activityNote) + " " + activityDone + "\n")
+		s.spent = activityMaxChars
+		s.note(activityDone)
 
 		return
 	}
@@ -136,10 +139,17 @@ func (s *stream) line(sigil byte, text string) {
 	s.emit(line)
 }
 
-// oneLine folds a text to a single line: an activity stream is one line per
-// event, and a newline inside a text would read as two events.
-func oneLine(text string) string {
-	return strings.Join(strings.Fields(strings.ReplaceAll(text, "\r", " ")), " ")
+// note writes a harness word about the stream itself. It rides the budget
+// guard of line, so it is the one line a cut stream always ends on.
+func (s *stream) note(text string) {
+	if s.emit == nil {
+		return
+	}
+	data, err := json.Marshal(protocol.ChildActivity{Kind: protocol.ActivityNote, Text: text})
+	if err != nil {
+		return
+	}
+	s.emit(string(data) + "\n")
 }
 
 // clipText shortens a text to n runes, marking the cut.
