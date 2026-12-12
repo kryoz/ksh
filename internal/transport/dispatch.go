@@ -35,6 +35,13 @@ type SessionRotator interface {
 	DeleteSessions() (int, error)
 }
 
+// DoctorReporter answers the /doctor command: the external programs the harness
+// calls, and the install of the ones the machine lacks. It is the app's method,
+// injected so the transport does not import the app.
+type DoctorReporter interface {
+	Doctor(ctx context.Context, action string) (json.RawMessage, error)
+}
+
 // RTKReporter answers the /rtk command of the output optimizer. It is the
 // app's method, injected so the transport does not import the app.
 type RTKReporter interface {
@@ -96,7 +103,7 @@ type FileLister interface {
 }
 
 // Deps is what a dispatcher needs: one agent, its model catalog, and the app
-// methods the extra commands call. Sessions, rtk, researcher, detector,
+// methods the extra commands call. Sessions, rtk, doctor, researcher, detector,
 // compaction, files and projects may be nil, which leaves their commands
 // unsupported.
 type Deps struct {
@@ -104,6 +111,7 @@ type Deps struct {
 	Catalog    ModelCatalog
 	Sessions   SessionRotator
 	RTK        RTKReporter
+	Doctor     DoctorReporter
 	Research   Researcher
 	DetectLang LangDetector
 	Compact    Compactor
@@ -168,6 +176,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.bash(ctx, cmd, sink)
 	case protocol.CmdRTK:
 		return d.rtk(ctx, cmd)
+	case protocol.CmdDoctor:
+		return d.doctor(ctx, cmd)
 	case protocol.CmdResearch:
 		return d.runResearch(ctx, cmd, sink)
 	case protocol.CmdDetectLang:
@@ -333,7 +343,7 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdPrompt, protocol.CmdSteer, protocol.CmdAbort,
 			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
-			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdResearch,
+			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdDoctor, protocol.CmdResearch,
 			protocol.CmdDetectLang, protocol.CmdListProjects, protocol.CmdSetProject,
 			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetEffort,
 			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
@@ -534,6 +544,28 @@ func (d *Dispatcher) rtk(ctx context.Context, cmd protocol.Command) (any, string
 	report, err := d.deps.RTK.RTK(ctx, params.Action)
 	if err != nil {
 		return nil, "rtk_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// doctor answers the doctor command. Like rtk, the report is text the server
+// renders: a client shows the machine it runs on without probing it itself.
+func (d *Dispatcher) doctor(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if d.deps.Doctor == nil {
+		return nil, "unsupported", "the doctor is not active in this server"
+	}
+
+	var params protocol.DoctorParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+
+	report, err := d.deps.Doctor.Doctor(ctx, params.Action)
+	if err != nil {
+		return nil, "doctor_failed", err.Error()
 	}
 
 	return json.RawMessage(report), "", ""

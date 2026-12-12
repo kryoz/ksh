@@ -20,6 +20,7 @@ var longCommands = map[string]bool{
 	protocol.CmdResearch:       true,
 	protocol.CmdDetectLang:     true,
 	protocol.CmdRTK:            true,
+	protocol.CmdDoctor:         true,
 	protocol.CmdAnalyzeRequest: true,
 	protocol.CmdListFiles:      true,
 	// The project commands walk the filesystem: a listing of a huge directory

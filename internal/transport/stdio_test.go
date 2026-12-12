@@ -295,6 +295,26 @@ func TestServeResearchUnsupported(t *testing.T) {
 	}
 }
 
+// TestServeDoctorUnsupported covers the command on a server with no doctor wired
+// in: a client must hear that the report is unavailable, not read an empty one.
+func TestServeDoctorUnsupported(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"doctor","params":{"action":"show"}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
+			t.Fatalf("doctor response = %+v, want an unsupported refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
 // TestServeDetectLangUnsupported covers the command on a server with no
 // detector wired in: the refusal is a protocol error, not a silent no-op.
 func TestServeDetectLangUnsupported(t *testing.T) {

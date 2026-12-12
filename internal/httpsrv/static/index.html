@@ -2110,6 +2110,7 @@ function runSlash(line) {
       break;
     case "bash": stream("bash", { command: args }); break;
     case "rtk": command("rtk", { action: args }).then(done); break;
+    case "doctor": command("doctor", { action: args }).then(done); break;
     case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
     case "project": (args ? setProject(args) : showProjects()); break;

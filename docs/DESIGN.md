@@ -63,6 +63,7 @@ delete_session {id, path}                         delete_all_sessions {id}
 navigate {id, entryId}                            get_commands {id}
 bash {id, command}                                extension_ui_response {id, value}
 rtk {id, action: "show"|"path"|"verify"|"stats"|"clear-stats"|"reset"|"help"}
+doctor {id, action: "show"|"fix"|"help"}          -> {action, text}; отчёт о внешних программах машины, text готов к печати
 research {id, goal, scope, report}
 detect_lang {id}
 list_files {id}                                   -> {files, count}; get_commands отвечает ещё и таблицей слэш-команд
@@ -135,7 +136,7 @@ extension_ui_request, extension_log
 агента: stdio-клиент и N web-потоков читают одно и то же разветвление. У каждого
 подписчика своя ограниченная очередь, и при переполнении она теряет старейшие события,
 а не паркует агента; потери подписчик считает. Долгие команды (`bash`, `research`,
-`detect_lang`, `rtk`, `analyze_request`, `list_files`, `set_lang`) на обоих транспортах
+`detect_lang`, `rtk`, `doctor`, `analyze_request`, `list_files`, `set_lang`) на обоих транспортах
 уходят на собственную горутину, чтобы клиент, который их послал, мог послать ещё и
 `abort`; короткие сохраняют порядок. HTTP-транспорт слушает только loopback: токен на
 каждом запросе, проверка Origin, список разрешённых `Host` против DNS rebinding, и
@@ -164,6 +165,7 @@ internal/child/                         дочерние прогоны, одн�
                                         контексте, todoist на префиксе родителя
 internal/rtk/                           перекоманда через `rtk rewrite`, конвейер компакции вывода,
                                         метрики экономии
+internal/deps/                          внешние программы машины: таблица, проба PATH, установка безопасного подмножества
 internal/blackhole/                     детерминированная компакция сессии + recall по сырой истории
 internal/transport/                     диспетчер команд, stdio-сервер, вещатель событий
 internal/httpsrv/                       SSE-поток событий и POST команд, встроенная web-страница

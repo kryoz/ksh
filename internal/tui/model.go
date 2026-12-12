@@ -22,6 +22,7 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/kryoz/ksh/internal/analysis"
+	"github.com/kryoz/ksh/internal/deps"
 	"github.com/kryoz/ksh/internal/files"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
@@ -61,6 +62,7 @@ const (
 	pendingSetModel       = "set_model"
 	pendingBash           = "bash"
 	pendingRTK            = "rtk"
+	pendingDoctor         = "doctor"
 	pendingResearch       = "research"
 	pendingDetectLang     = "detect_lang"
 	pendingCompact        = "compact"
@@ -186,6 +188,13 @@ type bashResponse struct {
 // rtkResponse is the data of an rtk response: the report is rendered by the
 // server, so the client prints it as it arrives.
 type rtkResponse struct {
+	Action string `json:"action"`
+	Text   string `json:"text"`
+}
+
+// doctorResponse is the data of a doctor response: the report is rendered by the
+// server, so the client prints it as it arrives.
+type doctorResponse struct {
 	Action string `json:"action"`
 	Text   string `json:"text"`
 }
@@ -1030,6 +1039,9 @@ func (m *Model) runSlash(text string) tea.Cmd {
 		return m.runBashCommand(args)
 	case "rtk":
 		m.send(protocol.CmdRTK, pendingRTK, protocol.RTKParams{Action: args})
+	case "doctor":
+		m.notice = "checking the programs ksh calls on this machine"
+		m.send(protocol.CmdDoctor, pendingDoctor, protocol.DoctorParams{Action: args})
 	case "research":
 		if args == "" {
 			m.notice = "usage: /research <goal>"
@@ -1319,6 +1331,11 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		}
 	case pendingRTK:
 		var data rtkResponse
+		if decodeData(response.Data, &data) {
+			m.appendRaw(data.Text)
+		}
+	case pendingDoctor:
+		var data doctorResponse
 		if decodeData(response.Data, &data) {
 			m.appendRaw(data.Text)
 		}
@@ -2147,6 +2164,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 		opts.Stdout = os.Stdout
 	}
 
+	// A required program the machine lacks is named once, before the terminal is
+	// taken: a session that cannot grep should say why before the first prompt.
+	if missing := deps.RequiredMissing(ctx); len(missing) > 0 {
+		_, _ = fmt.Fprintf(os.Stderr, "ksh: required programs missing: %s. Run: ksh doctor --fix\n",
+			strings.Join(missing, ", "))
+	}
+
 	// Backend diagnostics go to stderr only in line mode: in the TUI they
 	// would scribble over the alternate screen.
 	var backendStderr io.Writer
@@ -2316,6 +2340,10 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 	case "rtk":
 		l.setPending(id, pendingRTK)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdRTK, Params: paramsOf(protocol.RTKParams{Action: args})})
+	case "doctor":
+		l.printf("\n[doctor] %s\n", oneLine(args, -1))
+		l.setPending(id, pendingDoctor)
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdDoctor, Params: paramsOf(protocol.DoctorParams{Action: args})})
 	case "research":
 		if args == "" {
 			l.printf("usage: /research <goal>\n")
@@ -2495,6 +2523,11 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		}
 	case pendingRTK:
 		var data rtkResponse
+		if decodeData(response.Data, &data) {
+			l.print(data.Text + "\n")
+		}
+	case pendingDoctor:
+		var data doctorResponse
 		if decodeData(response.Data, &data) {
 			l.print(data.Text + "\n")
 		}

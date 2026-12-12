@@ -52,6 +52,9 @@ const (
 	CmdSetLang = "set_lang"
 	// CmdSetEffort sets the reasoning effort of the running model for this session.
 	CmdSetEffort = "set_effort"
+	// CmdDoctor reports the external programs the harness calls on this machine
+	// and installs the ones it lacks.
+	CmdDoctor = "doctor"
 )
 
 // Event types emitted by the core.
@@ -207,6 +210,12 @@ type RTKParams struct {
 	Action string `json:"action,omitempty"`
 }
 
+// DoctorParams is the payload of CmdDoctor. An empty action means "show"; "fix"
+// runs the install commands that need no administrator shell.
+type DoctorParams struct {
+	Action string `json:"action,omitempty"`
+}
+
 // ResearchParams is the payload of CmdResearch. Goal is required; scope and
 // report shape what the child run investigates and how it answers.
 type ProjectParams struct {
@@ -239,6 +248,7 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "effort", Args: "[minimal|low|medium|high|default]", Help: "reasoning effort of the model; default lets the endpoint decide"},
 		{Name: "bash", Args: "<command>", Help: "run a shell command"},
 		{Name: "rtk", Args: "[show|verify|stats|clear-stats|reset]", Help: "command rewrite and output compaction"},
+		{Name: "doctor", Args: "[show|fix]", Help: "external programs the harness calls: check them, install the missing ones"},
 		{Name: "research", Args: "<goal>", Help: "investigate on a child agent, read-only"},
 		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
 		{Name: "lang", Args: "[go|c|php|android|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},

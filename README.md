@@ -16,6 +16,33 @@ make lint test
 Go 1.27 (`go.mod` требует `go 1.27.0`, инструмент `go 1.27.4`). Нужен
 `GOTOOLCHAIN=auto`, чтобы команда go сама скачала нужный тулчейн.
 
+## Внешние программы
+
+ksh — один бинарник, но часть работы он отдаёт программам машины. `ksh doctor`
+смотрит PATH и `config.json` и говорит, чего не хватает и чем это ставится:
+
+| Программа | Кто зовёт | Без неё |
+|---|---|---|
+| `rg` | `grep`, `find`, список файлов для `@` | тулы падают |
+| `/bin/sh` | `bash`, `!`, роль todoist | команды не идут |
+| `rtk` | перекоманда команд и компакция вывода | команды идут как есть |
+| `gopls`, `typescript-language-server`, `pyright-langserver`, `rust-analyzer` | проверка после правки | правка не проверена |
+| редактор (`nano` по умолчанию) | `ctrl+g` | помогает `editor.command` |
+| `golangci-lint` | `make lint` | инструмент контрибьютора |
+
+`ksh doctor --fix` (в сессии — `/doctor fix`) исполняет только то, что не требует
+административной оболочки: `brew install`, `go install`, `npm install -g` при
+записуемом global prefix, `rustup component add`. Команды, которым нужен `sudo`
+(`apt-get`, `dnf`, `pacman`, npm с системным prefix), печатаются готовой строкой:
+ksh не поднимает себе права и не паркует клиента на запросе пароля. `/doctor show`
+(он же `ksh doctor` без флага) ничего не устанавливает.
+
+Ставящие команды идут argv, без shell: таблица фиксирована, и опечатка в ней не
+должна получить шанс исполнить что-то ещё. `ksh doctor` завершается ошибкой, если
+обязательная программа так и осталась отсутствовать — на это можно опереться из
+setup-скрипта. При старте TUI отсутствующая обязательная программа называется
+одной строкой в stderr.
+
 ## Конфигурация
 
 Глобальный уровень `~/.ksh`, проектный `.ksh` — проектный дополняет глобальный,
@@ -453,6 +480,8 @@ ksh serve --http 127.0.0.1:8787   the same core plus the web client on that addr
 ksh print -p "text"      one-shot run, answer on stdout
 ksh analyze              analytics for the next request, without sending it
 ksh models               list the catalog
+ksh doctor               external programs the harness calls on this machine
+ksh doctor --fix         install the ones that need no administrator shell
 ```
 
 Флаги: `--root`, `--model`, `--session`, `--continue`, `--lenient-vars`.
@@ -639,7 +668,7 @@ ksh analyze | jq '.signals[] | {code, severity, fix}'
 
 Один JSON-объект на строку, разделитель LF. Команды: `prompt`, `steer`,
 `abort`, `get_state`, `get_messages`, `set_model`, `list_models`,
-`analyze_request`, `get_commands`, `list_files`, `bash`, `rtk`, `research`,
+`analyze_request`, `get_commands`, `list_files`, `bash`, `rtk`, `doctor`, `research`,
 `detect_lang`, `list_projects`, `set_project`, `get_settings`, `set_lang`,
 `set_effort`, `compact`, `new_session`,
 `list_sessions`, `resume_session`, `delete_session`, `delete_all_sessions`.
@@ -826,6 +855,7 @@ internal/lsp         LSP поверх stdio: серверы, кэш диагно
 internal/web         поиск через SearXNG и чтение страниц с охраной адресов
 internal/child       дочерние прогоны: research на своём контексте, todoist на префиксе родителя
 internal/transport   stdio-сервер
+internal/deps        внешние программы машины: таблица, проба PATH, установка безопасного подмножества
 internal/config      models.json, lsp, web, rtk, blackhole, research, todoist
 internal/app         сборка всех частей
 internal/tui         транскрипт из блоков: карточки инструментов, группы read, todo-чеклист, липкая панель задач, thinking, markdown

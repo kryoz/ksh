@@ -57,6 +57,7 @@ func newRootCommand() *cobra.Command {
 		c.printCommand(),
 		c.analyzeCommand(),
 		c.modelsCommand(),
+		c.doctorCommand(),
 	)
 
 	// Runtime failures are operational, not usage mistakes: printing the
@@ -192,6 +193,7 @@ func (c *cli) serveCommand() *cobra.Command {
 				Catalog:    projectCatalog{app: application},
 				Sessions:   application,
 				RTK:        application,
+				Doctor:     application,
 				Research:   application,
 				DetectLang: application,
 				Compact:    application,
