@@ -1789,7 +1789,8 @@ function subFeed(box, chunk) {
 
 // subPaint draws one event of a child run. The vocabulary is the transcript's
 // own: a call is a chip that opens its modal, the answer of the child is a
-// document, a turn opens the next row of calls.
+// document, and the calls of consecutive turns share one row until the text of
+// the child breaks it.
 function subPaint(box, ev) {
   if (!ev) return;
   // The head names the run for the block title; it is not a block of the run.
@@ -1811,10 +1812,12 @@ function subPaint(box, ev) {
     return;
   }
 
-  // A turn is the rhythm of the run, not a line to read: it closes the chip row
-  // so the calls of the next turn open a fresh one, and says nothing of its own.
-  subRow(box, null);
+  // A turn is the rhythm of the run, not a line to read: it says nothing of its
+  // own and breaks no row, so the calls of the next turn keep stacking into the
+  // open one. Only the text of the child closes the row, the way an answer does
+  // in the transcript, and the chips pack tight across turns.
   if (ev.kind === "turn") return;
+  subRow(box, null);
   if (ev.kind === "text") {
     const body = mk("div", "body");
     mdRender(body, ev.text || "");
@@ -1834,8 +1837,8 @@ function subLine(text, cls) {
 }
 
 // subRow is the chip row of a box: calls stack into one line and wrap, the way
-// they do in the transcript. Anything that is not a call closes the row, so the
-// next call opens a row under the text and the box keeps the order of the run.
+// they do in the transcript. The text of the child closes the row, so the next
+// call opens a row under it and the box keeps the order of the run.
 function subRow(box, open) {
   if (open === null) {
     box.row = null;

@@ -604,6 +604,25 @@ func TestPageShipsChipArgumentsAsText(t *testing.T) {
 	}
 }
 
+// TestPagePacksChildChips guards the chip row of a subagent block: the calls of
+// consecutive turns stack into the open row and only the text of the child breaks
+// it, so the row packs as tight as the strip of the main transcript.
+func TestPagePacksChildChips(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	pg := page(t, server.URL)
+
+	turn := strings.Index(pg, `if (ev.kind === "turn") return;`)
+	brk := strings.Index(pg, "subRow(box, null);")
+	if turn < 0 || brk < 0 {
+		t.Fatal("the subagent block must break the chip row on the text of the child")
+	}
+	if turn > brk {
+		t.Fatal("a turn of a child run must not close the chip row: only the text closes it")
+	}
+}
+
 // page is the web client as the server ships it.
 func page(t *testing.T, url string) string {
 	t.Helper()
