@@ -471,6 +471,23 @@ func TestPageShipsTheSheet(t *testing.T) {
 			t.Fatalf("the page is missing %q", want)
 		}
 	}
+
+	// The three marks of the draft ride the footer to the right of the box they
+	// act on, and the header carries no rtk button: the optimizer is a slash
+	// command. The model is picked by the select of the header, so the status
+	// line names the project and the run, not the model a second time.
+	input := strings.Index(page, `<textarea id="input"`)
+	attach := strings.Index(page, `<button id="attach"`)
+	stop := strings.Index(page, `<button id="abort"`)
+	if input < 0 || attach < input || stop < attach {
+		t.Fatal("the footer buttons must sit to the right of the input box, in order")
+	}
+	if strings.Contains(page, `<button id="rtk">`) {
+		t.Fatal("rtk is a slash command, not a button of the header")
+	}
+	if strings.Contains(page, "s.model,") {
+		t.Fatal("the model belongs to the select of the header, not to the status line")
+	}
 }
 
 // TestPageShipsAttachmentRendering guards how a prompt attachment reaches the

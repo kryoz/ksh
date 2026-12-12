@@ -131,7 +131,7 @@ body.resizing { user-select: none; }
 body.resizing.v { cursor: col-resize; }
 body.resizing.h { cursor: row-resize; }
 body.resizing #transcript, body.resizing #dock, body.resizing footer { pointer-events: none; }
-/* Send and stop ride the footer, next to the box they act on: an icon-only
+/* Send, stop and the attachment mark ride the footer to the right of the box: icon-only
    button is a square, and its glyph takes the hue of what it does. */
 footer button {
   display: inline-flex; align-items: center; justify-content: center;
@@ -470,7 +470,6 @@ header button.icon:hover svg { color: var(--accent); }
   <button id="sessions">Sessions</button>
   <button id="projects">Project</button>
   <button id="inspector">Inspector</button>
-  <button id="rtk">RTK</button>
   <button id="menu">Menu</button>
   <button id="theme" class="icon" title="theme" aria-label="theme"></button>
   <span class="grow"></span>
@@ -492,8 +491,8 @@ header button.icon:hover svg { color: var(--accent); }
      aria-label="input height" tabindex="0"
      title="Drag to size the input, double-click to reset"></div>
 <footer>
-  <button id="attach" title="attach an image" aria-label="attach an image"></button>
   <textarea id="input" placeholder="message, or /help for commands (Enter sends, Shift+Enter newline)"></textarea>
+  <button id="attach" title="attach an image" aria-label="attach an image"></button>
   <button id="abort" title="stop the running turn" aria-label="stop"></button>
   <button id="send" title="send" aria-label="send"></button>
   <input type="file" id="image" accept="image/*" multiple hidden>
@@ -1983,7 +1982,6 @@ function refreshState() {
     showProject(s.project);
     $("status").textContent = [
       s.project,
-      s.model,
       s.running ? "running" : "idle",
       s.steer ? "steer " + s.steer : "",
       s.follow_up ? "queue " + s.follow_up : "",
@@ -2653,8 +2651,8 @@ function showAttachCount() {
   mark.querySelector(".count").textContent = String(files.length);
 }
 
-// The footer carries the two marks of the draft: the send glyph and the stop
-// glyph, drawn like every other icon of the page.
+// The footer carries the three marks of the draft: the send glyph, the stop
+// glyph and the attachment clip, drawn like every other icon of the page.
 $("send").appendChild(icon("send"));
 $("abort").appendChild(icon("stop"));
 $("attach").appendChild(icon("clip"));
@@ -2677,7 +2675,6 @@ $("inspector").onclick = () => command("analyze_request").then((r) => {
   if (r.success) report("verdict " + r.data.verdict, JSON.stringify(r.data.report, null, 2));
   else meta(r.error.message, "error");
 });
-$("rtk").onclick = () => command("rtk", { action: "stats" }).then((r) => report("rtk", JSON.stringify(r.data, null, 2)));
 $("menu").onclick = showMenu;
 $("models").onchange = (e) => command("set_model", { model: e.target.value }).then(refreshState);
 $("theme").onclick = cycleTheme;
