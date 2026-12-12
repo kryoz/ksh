@@ -315,6 +315,12 @@ func buildBody(req Request) ([]byte, error) {
 	if req.Model.Temperature > 0 {
 		body["temperature"] = req.Model.Temperature
 	}
+	// The effort is sent only when one is set: an endpoint that has never been
+	// asked for a level keeps its own default, and a field it does not know is
+	// a 400 on the strictest of them.
+	if req.Model.ReasoningEffort != "" {
+		body["reasoning_effort"] = req.Model.ReasoningEffort
+	}
 	if req.Model.PromptCacheID != "" {
 		body["prompt_cache_key"] = req.Model.PromptCacheID
 	}

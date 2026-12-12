@@ -37,6 +37,21 @@ const (
 	// CmdDetectLang scans the project for its primary programming language and
 	// stores it in the project config.
 	CmdDetectLang = "detect_lang"
+	// CmdListProjects lists the directories a client can pick as the project.
+	CmdListProjects = "list_projects"
+	// CmdSetProject switches the running agent to another project directory: the
+	// configuration, the prompt and the session family of that directory replace
+	// the current ones.
+	CmdSetProject = "set_project"
+	// CmdGetSettings reports the settings a client offers: the language template of
+	// the open project, the reasoning effort of the running model, and the
+	// vocabulary of both.
+	CmdGetSettings = "get_settings"
+	// CmdSetLang chooses the built-in language template of the system prompt and
+	// saves it to the project config.
+	CmdSetLang = "set_lang"
+	// CmdSetEffort sets the reasoning effort of the running model for this session.
+	CmdSetEffort = "set_effort"
 )
 
 // Event types emitted by the core.
@@ -63,7 +78,11 @@ const (
 	EventSpeedReport = "speed_report"
 	EventQueueUpdate = "queue_update"
 	EventModelChange = "model_change"
-	EventLog         = "log"
+	// EventProjectChange reports that the agent moved to another project
+	// directory: the name, the root and the session file of the project it runs
+	// on now.
+	EventProjectChange = "project_change"
+	EventLog           = "log"
 )
 
 // ResponseType is the discriminator value of a response record.
@@ -145,6 +164,18 @@ type SetModelParams struct {
 	Model string `json:"model"`
 }
 
+// SetLangParams is the payload of CmdSetLang. An empty language asks for no
+// template.
+type SetLangParams struct {
+	Language string `json:"language"`
+}
+
+// SetEffortParams is the payload of CmdSetEffort. An empty effort lets the
+// endpoint decide.
+type SetEffortParams struct {
+	Effort string `json:"effort"`
+}
+
 // AnalyzeParams is the payload of CmdAnalyzeRequest.
 type AnalyzeParams struct {
 	DryRun bool `json:"dry_run,omitempty"`
@@ -178,6 +209,12 @@ type RTKParams struct {
 
 // ResearchParams is the payload of CmdResearch. Goal is required; scope and
 // report shape what the child run investigates and how it answers.
+type ProjectParams struct {
+	Path string `json:"path,omitempty"`
+}
+
+// ResearchParams is the payload of CmdResearch. Goal is required; scope and
+// report shape what the child run investigates and how it answers.
 type ResearchParams struct {
 	Goal   string `json:"goal"`
 	Scope  string `json:"scope,omitempty"`
@@ -199,10 +236,13 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "inspector", Help: "cached prompt, layers, analytics"},
 		{Name: "model", Args: "<id>", Help: "switch the model"},
 		{Name: "models", Help: "list the model catalog"},
+		{Name: "effort", Args: "[minimal|low|medium|high|default]", Help: "reasoning effort of the model; default lets the endpoint decide"},
 		{Name: "bash", Args: "<command>", Help: "run a shell command"},
 		{Name: "rtk", Args: "[show|verify|stats|clear-stats|reset]", Help: "command rewrite and output compaction"},
 		{Name: "research", Args: "<goal>", Help: "investigate on a child agent, read-only"},
 		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
+		{Name: "lang", Args: "[go|c|php|android|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},
+		{Name: "project", Args: "[path]", Help: "switch the project: /project picks a directory, /project <path> opens it"},
 		{Name: "compact", Help: "fold the old conversation into a deterministic summary; recall reads it back"},
 		{Name: "new", Help: "start a fresh session"},
 		{Name: "resume", Args: "<n>", Help: "resume a saved session"},
@@ -305,12 +345,23 @@ type QueueUpdateData struct {
 // ModelChangeData is the payload of EventModelChange.
 type ModelChangeData struct {
 	Model string `json:"model"`
+	// Effort is the reasoning effort the model now asks the endpoint for. Empty
+	// means the endpoint decides.
+	Effort string `json:"effort,omitempty"`
 }
 
 // LogData is the payload of EventLog.
 type LogData struct {
 	Level   string `json:"level"`
 	Message string `json:"message"`
+}
+
+// ProjectChangeData is the payload of EventProjectChange: the project the agent
+// runs on now, named, rooted and with the session file it writes.
+type ProjectChangeData struct {
+	Project     string `json:"project"`
+	Root        string `json:"root"`
+	SessionPath string `json:"session_path"`
 }
 
 // NewResponse encodes data into a successful response for cmd.

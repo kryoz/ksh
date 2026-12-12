@@ -73,14 +73,16 @@ func TestWritePrimaryLang(t *testing.T) {
 		name     string
 		existing string
 		language string
+		gone     bool
 		wantErr  bool
 	}{
 		{name: "a new file is created", language: "go"},
 		{name: "an existing file keeps its other keys",
 			existing: `{"editor":{"command":"nano"},"rtk":{"enabled":false}}`, language: "php"},
 		{name: "an existing key is replaced", existing: `{"primaryProjectLang":"go"}`, language: "c"},
+		{name: "an empty name removes the key and keeps the rest",
+			existing: `{"primaryProjectLang":"go","editor":{"command":"nano"}}`, language: "", gone: true},
 		{name: "a name with a path is refused", language: "../etc/passwd", wantErr: true},
-		{name: "an empty name is refused", language: "", wantErr: true},
 		{name: "a name with a space is refused", language: "go 1.27", wantErr: true},
 	}
 
@@ -114,8 +116,12 @@ func TestWritePrimaryLang(t *testing.T) {
 			if err := json.Unmarshal(data, &fields); err != nil {
 				t.Fatalf("the written file is not JSON: %v", err)
 			}
-			if fields[config.PrimaryLangKey] != tc.language {
-				t.Fatalf("%s = %v, want %q", config.PrimaryLangKey, fields[config.PrimaryLangKey], tc.language)
+			if value, has := fields[config.PrimaryLangKey]; tc.gone {
+				if has {
+					t.Fatalf("%s = %v, want the key removed: %s", config.PrimaryLangKey, value, data)
+				}
+			} else if !has || value != tc.language {
+				t.Fatalf("%s = %v, want %q", config.PrimaryLangKey, value, tc.language)
 			}
 			for _, key := range []string{"editor", "rtk"} {
 				if tc.existing != "" && strings.Contains(tc.existing, key) && fields[key] == nil {

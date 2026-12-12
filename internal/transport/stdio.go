@@ -22,6 +22,13 @@ var longCommands = map[string]bool{
 	protocol.CmdRTK:            true,
 	protocol.CmdAnalyzeRequest: true,
 	protocol.CmdListFiles:      true,
+	// The project commands walk the filesystem: a listing of a huge directory
+	// must not park the client that asked for it.
+	protocol.CmdListProjects: true,
+	// The settings commands rebuild the prompt of the project, so they are as
+	// long as the project commands they resemble.
+	protocol.CmdSetLang:    true,
+	protocol.CmdSetProject: true,
 }
 
 // Server answers protocol commands for one agent over JSONL in and out.

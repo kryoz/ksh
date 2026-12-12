@@ -434,6 +434,50 @@ func sseBody(chunks ...string) string {
 	return sb.String()
 }
 
+// TestOpenAIReasoningEffort pins the effort on the wire: a model that carries one
+// asks the endpoint for it, a model that carries none sends no field at all, so an
+// endpoint that has never been asked keeps its own default.
+func TestOpenAIReasoningEffort(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		effort string
+		want   any
+	}{
+		{name: "a set effort is sent", effort: "high", want: "high"},
+		{name: "no effort sends no field", effort: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Fatalf("Decode() error = %v", err)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, sseBody(`{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`))
+			}))
+			defer srv.Close()
+
+			p := provider.NewOpenAI("openai")
+			req := provider.Request{
+				Model:    provider.Model{ID: "m", BaseURL: srv.URL, ReasoningEffort: tc.effort},
+				Messages: []provider.Message{{Role: provider.RoleUser, Content: "hi"}},
+			}
+			if _, err := p.Stream(context.Background(), req); err != nil {
+				t.Fatalf("Stream() error = %v", err)
+			}
+			if got["reasoning_effort"] != tc.want {
+				t.Fatalf("reasoning_effort = %v, want %v", got["reasoning_effort"], tc.want)
+			}
+		})
+	}
+}
+
 func sseServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 

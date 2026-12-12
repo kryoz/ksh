@@ -17,15 +17,16 @@ import (
 // and reports the evidence. The report is pre-rendered text, so every client
 // shows the same lines without knowing the shape of a scan.
 func (a *App) DetectLang(ctx context.Context) (json.RawMessage, error) {
-	report, err := langdetect.Detect(ctx, a.root)
+	proj := a.current()
+	report, err := langdetect.Detect(ctx, proj.root)
 	if err != nil {
 		return nil, err
 	}
 	if report.Language == "" {
-		return nil, fmt.Errorf("no source files of a known language under %s", a.root)
+		return nil, fmt.Errorf("no source files of a known language under %s", proj.root)
 	}
 
-	path := filepath.Join(a.projectDir, "config.json")
+	path := filepath.Join(proj.projectDir, "config.json")
 	if err := config.WritePrimaryLang(path, report.Language); err != nil {
 		return nil, err
 	}

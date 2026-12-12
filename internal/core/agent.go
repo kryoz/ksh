@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -114,9 +115,27 @@ type Config struct {
 	Speed SpeedProbe
 }
 
+// ProjectParts is the set of agent parts a project directory owns: its session
+// family, its tools, its prompt and its post-edit checks. A project switch
+// replaces them as one set, because none of them can keep serving a root that is
+// no longer the open project.
+type ProjectParts struct {
+	Session  *session.Session
+	Tools    *tools.Registry
+	Compiler *prompt.Compiler
+	Notify   Notifier
+	Optimize Optimizer
+}
+
 // State is the snapshot clients poll with get_state.
 type State struct {
-	Model       string         `json:"model"`
+	Model string `json:"model"`
+	// Effort is the reasoning effort the running model asks the endpoint for.
+	// Empty means the endpoint decides.
+	Effort string `json:"effort"`
+	// Project is the name of the project directory the agent runs on: the last
+	// element of its root, which is what a client shows in a status line.
+	Project     string         `json:"project"`
 	SessionPath string         `json:"session_path"`
 	Running     bool           `json:"running"`
 	Steer       int            `json:"steer"`
@@ -176,6 +195,8 @@ func (a *Agent) State() State {
 	defer a.mu.Unlock()
 	return State{
 		Model:       a.cfg.Model.ID,
+		Effort:      a.cfg.Model.ReasoningEffort,
+		Project:     projectName(a.cfg.Compiler),
 		SessionPath: a.cfg.Session.Path(),
 		Running:     a.running,
 		Steer:       len(a.steers),
@@ -183,6 +204,16 @@ func (a *Agent) State() State {
 		Usage:       a.usage,
 		Speed:       a.speed,
 	}
+}
+
+// AnnounceProject emits project_change: the agent moved to another project
+// directory, and every client must show the new name and the new session file.
+func (a *Agent) AnnounceProject(root, sessionPath string) {
+	a.emit(protocol.EventProjectChange, protocol.ProjectChangeData{
+		Project:     filepath.Base(root),
+		Root:        root,
+		SessionPath: sessionPath,
+	})
 }
 
 // Prompt starts a run, or steers the running one.
@@ -280,6 +311,19 @@ func (a *Agent) SetModel(model provider.Model) {
 	a.emit(protocol.EventModelChange, protocol.ModelChangeData{Model: model.ID})
 }
 
+// SetEffort sets the reasoning effort of the running model and announces it as a
+// model change. The effort rides on the model, so switching models returns to the
+// effort that model carries, and the session keeps no record of the change: it is
+// a dial of the run, not a fact of the conversation.
+func (a *Agent) SetEffort(effort string) {
+	a.mu.Lock()
+	a.cfg.Model.ReasoningEffort = effort
+	model := a.cfg.Model
+	a.mu.Unlock()
+
+	a.emit(protocol.EventModelChange, protocol.ModelChangeData{Model: model.ID, Effort: effort})
+}
+
 // Tools returns the active tool registry.
 func (a *Agent) Tools() *tools.Registry {
 	return a.cfg.Tools
@@ -334,6 +378,31 @@ func (a *Agent) TrySetSession(sess *session.Session) (*session.Session, bool) {
 	a.speed = provider.Speed{}
 
 	return previous, true
+}
+
+// TrySetProject swaps every project-bound part of the agent at once. A switch
+// that let one of them stay behind would answer a prompt of one project with the
+// tools, the prompt, the checks or the session file of another. The swap is
+// atomic with the running check, like a session swap: a turn must not have its
+// compiler pulled out from under it. The caller owns what is replaced and closes
+// the session file and the language servers of the project being left.
+func (a *Agent) TrySetProject(parts ProjectParts) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.running {
+		return false
+	}
+
+	a.cfg.Session = parts.Session
+	a.cfg.Tools = parts.Tools
+	a.cfg.Compiler = parts.Compiler
+	a.cfg.Notify = parts.Notify
+	a.cfg.Optimize = parts.Optimize
+	// Usage and speed describe the conversation that is being replaced.
+	a.usage = provider.Usage{}
+	a.speed = provider.Speed{}
+
+	return true
 }
 
 // session returns the active session for internal use. Every read of the
@@ -1004,4 +1073,19 @@ func requestMessages(plan prompt.Plan) []provider.Message {
 // names a file changed it, and a bash run can change files without saying so.
 func isMutation(name string, result tools.Result) bool {
 	return !result.IsError && (result.Path != "" || name == "bash")
+}
+
+// projectName is the name a client shows for the project the agent runs on: the
+// last element of the root the prompt compiler was built for. A project switch
+// swaps the compiler, so the name follows the switch with no state of its own.
+func projectName(compiler *prompt.Compiler) string {
+	if compiler == nil {
+		return ""
+	}
+	root := compiler.Root()
+	if root == "" {
+		return ""
+	}
+
+	return filepath.Base(root)
 }

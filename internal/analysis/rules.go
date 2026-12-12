@@ -113,11 +113,14 @@ func runRules(in ruleInput, rules []Rule) []Signal {
 // volatilePrefix flags dates, identifiers and home paths inside a cached
 // layer: they change between requests and invalidate the whole prefix. Pinned
 // layers are exempt by construction: they are stamped once per session.
+// Context files are exempt as well: they are project data and never go through
+// the template, so a date literal in AGENTS.md is static text that cannot move
+// the prefix hash.
 func volatilePrefix(in ruleInput) []Signal {
 	patterns := volatilePatterns()
 	var out []Signal
 	for _, layer := range in.Plan.Layers {
-		if !layer.Cacheable || layer.Pinned || layer.Text == "" {
+		if !layer.Cacheable || layer.Pinned || layer.Slot == prompt.SlotContext || layer.Text == "" {
 			continue
 		}
 		hits := volatileHits(patterns, layer.Text)

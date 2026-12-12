@@ -28,8 +28,8 @@ func TestAppRunsWithFakeModel(t *testing.T) {
 	}
 	defer func() { _ = application.Close() }()
 
-	if application.Model.ID != "demo" {
-		t.Fatalf("Model.ID = %q, want demo", application.Model.ID)
+	if application.Model().ID != "demo" {
+		t.Fatalf("Model().ID = %q, want demo", application.Model().ID)
 	}
 	// The page reader is always on, and so are the language server checks; the
 	// search tool needs a configured backend, which the isolated test home does

@@ -26,6 +26,16 @@ const NonVisionImagePlaceholder = "[image omitted: model does not support vision
 // price an image with.
 const ImageTokenCost = 1000
 
+// Reasoning efforts a model can be asked for. The list is the vocabulary of the
+// OpenAI-compatible `reasoning_effort` field; an empty effort sends no field and
+// leaves the decision to the endpoint.
+const (
+	EffortMinimal = "minimal"
+	EffortLow     = "low"
+	EffortMedium  = "medium"
+	EffortHigh    = "high"
+)
+
 // Stream event types.
 const (
 	EventDelta    = "delta"
@@ -91,6 +101,10 @@ type Model struct {
 	// not support answers with a 400, so the flag has to be a fact the user
 	// states, never a guess.
 	Vision bool `json:"vision"`
+	// ReasoningEffort is how much thinking the endpoint is asked for: one of
+	// the Efforts below, empty means the endpoint decides. It rides the model
+	// so a switch to another model returns to that model's own setting.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // Request is a single completion call.
@@ -134,6 +148,28 @@ type Event struct {
 type Provider interface {
 	ID() string
 	Stream(ctx context.Context, req Request) (<-chan Event, error)
+}
+
+// Efforts lists the reasoning efforts a client can pick, in the order a picker
+// shows them. The empty effort is the "endpoint decides" choice and is not here:
+// a client names it by sending nothing.
+func Efforts() []string {
+	return []string{EffortMinimal, EffortLow, EffortMedium, EffortHigh}
+}
+
+// ValidEffort reports whether name is an effort the harness can send. The empty
+// name is valid: it is the effort switched off.
+func ValidEffort(name string) bool {
+	if name == "" {
+		return true
+	}
+	for _, effort := range Efforts() {
+		if effort == name {
+			return true
+		}
+	}
+
+	return false
 }
 
 // SupportsVision reports whether a model sees image input. It is the single

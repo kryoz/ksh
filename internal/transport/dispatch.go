@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/kryoz/ksh/internal/anchor"
-	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
@@ -63,6 +62,32 @@ type LangDetector interface {
 	DetectLang(ctx context.Context) (json.RawMessage, error)
 }
 
+// ModelCatalog answers the model commands of the open project. It is a
+// point-of-use interface because a project switch replaces the catalog the
+// models come from: the dispatcher reads the current one through the app.
+type ModelCatalog interface {
+	Get(id string) (provider.Model, bool)
+	List() []provider.Model
+}
+
+// ProjectSwitcher answers the project commands: the directories a client can pick
+// as the project, and the switch to one of them. It is the app's method set,
+// injected so the transport does not import the app.
+type ProjectSwitcher interface {
+	ListProjects(path string) (json.RawMessage, error)
+	SetProject(path string) (json.RawMessage, error)
+}
+
+// Settings answers the settings commands: the language template of the open
+// project, the reasoning effort of the running model, and the changes a client can
+// make. It is the app's method set, injected so the transport does not import the
+// app.
+type Settings interface {
+	Lang() (string, []string)
+	SetLang(language string) (json.RawMessage, error)
+	SetEffort(effort string) (json.RawMessage, error)
+}
+
 // FileLister answers the list_files command: the project files a client
 // completes @ mentions from. It is the app's method, injected so the transport
 // does not import the app.
@@ -72,16 +97,19 @@ type FileLister interface {
 
 // Deps is what a dispatcher needs: one agent, its model catalog, and the app
 // methods the extra commands call. Sessions, rtk, researcher, detector,
-// compaction and files may be nil, which leaves their commands unsupported.
+// compaction, files and projects may be nil, which leaves their commands
+// unsupported.
 type Deps struct {
 	Agent      *core.Agent
-	Catalog    *config.Catalog
+	Catalog    ModelCatalog
 	Sessions   SessionRotator
 	RTK        RTKReporter
 	Research   Researcher
 	DetectLang LangDetector
 	Compact    Compactor
 	Files      FileLister
+	Project    ProjectSwitcher
+	Settings   Settings
 }
 
 // EventSink receives an event a command produces outside the agent stream, so
@@ -126,6 +154,16 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.commands(), "", ""
 	case protocol.CmdListFiles:
 		return d.listFiles(ctx)
+	case protocol.CmdListProjects:
+		return d.listProjects(cmd)
+	case protocol.CmdSetProject:
+		return d.setProject(cmd)
+	case protocol.CmdGetSettings:
+		return d.settings()
+	case protocol.CmdSetLang:
+		return d.setLang(cmd)
+	case protocol.CmdSetEffort:
+		return d.setEffort(cmd)
 	case protocol.CmdBash:
 		return d.bash(ctx, cmd, sink)
 	case protocol.CmdRTK:
@@ -296,7 +334,9 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
 			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdResearch,
-			protocol.CmdDetectLang, protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
+			protocol.CmdDetectLang, protocol.CmdListProjects, protocol.CmdSetProject,
+			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetEffort,
+			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
 			protocol.CmdResumeSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
 		},
 		"slash":  protocol.SlashCommands(),
@@ -317,6 +357,127 @@ func (d *Dispatcher) listFiles(ctx context.Context) (any, string, string) {
 	}
 
 	return map[string]any{"files": paths, "count": len(paths)}, "", ""
+}
+
+// projectParams reads the payload of the project commands. An empty payload is
+// allowed: the list opens on the siblings of the open project.
+func projectParams(cmd protocol.Command) (protocol.ProjectParams, string, string) {
+	var params protocol.ProjectParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return params, "bad_params", err.Error()
+		}
+	}
+
+	return params, "", ""
+}
+
+// listProjects answers the project picker: the directories a client can pick as
+// the project, with the recents of this install.
+func (d *Dispatcher) listProjects(cmd protocol.Command) (any, string, string) {
+	if d.deps.Project == nil {
+		return nil, "unsupported", "project selection is not available in this server"
+	}
+	params, code, message := projectParams(cmd)
+	if code != "" {
+		return nil, code, message
+	}
+
+	report, err := d.deps.Project.ListProjects(params.Path)
+	if err != nil {
+		return nil, "list_projects_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// setProject switches the running agent to another project directory. A running
+// turn is refused: its prompt, its tools and its session file belong to the
+// project it started in.
+func (d *Dispatcher) setProject(cmd protocol.Command) (any, string, string) {
+	if d.deps.Project == nil {
+		return nil, "unsupported", "project selection is not available in this server"
+	}
+	if d.deps.Agent.State().Running {
+		return nil, "busy", "a turn is running: abort it before switching the project"
+	}
+	params, code, message := projectParams(cmd)
+	if code != "" {
+		return nil, code, message
+	}
+	if params.Path == "" {
+		return nil, "bad_params", "path is required"
+	}
+
+	report, err := d.deps.Project.SetProject(params.Path)
+	if err != nil {
+		return nil, "set_project_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// settings answers the settings command: what the open project runs on and the
+// vocabulary a picker offers, in one answer, so a client builds its menu from a
+// single read.
+func (d *Dispatcher) settings() (any, string, string) {
+	if d.deps.Settings == nil {
+		return nil, "unsupported", "settings are not available in this server"
+	}
+	language, languages := d.deps.Settings.Lang()
+
+	return map[string]any{
+		"language":  language,
+		"languages": languages,
+		"effort":    d.deps.Agent.Model().ReasoningEffort,
+		"efforts":   provider.Efforts(),
+	}, "", ""
+}
+
+// setLang picks the built-in language template of the system prompt and rebuilds
+// the prompt of the running session. An empty language asks for no template. A
+// running turn is refused by the app: its request carries the prompt it started
+// with.
+func (d *Dispatcher) setLang(cmd protocol.Command) (any, string, string) {
+	if d.deps.Settings == nil {
+		return nil, "unsupported", "settings are not available in this server"
+	}
+	var params protocol.SetLangParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+	report, err := d.deps.Settings.SetLang(strings.TrimSpace(params.Language))
+	if err != nil {
+		return nil, "set_lang_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// setEffort sets the reasoning effort of the running model. The words "default",
+// "none" and "off" are the effort switched off: the endpoint decides again.
+func (d *Dispatcher) setEffort(cmd protocol.Command) (any, string, string) {
+	if d.deps.Settings == nil {
+		return nil, "unsupported", "settings are not available in this server"
+	}
+	var params protocol.SetEffortParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+	effort := strings.TrimSpace(params.Effort)
+	if effort == "default" || effort == "none" || effort == "off" {
+		effort = ""
+	}
+	report, err := d.deps.Settings.SetEffort(effort)
+	if err != nil {
+		return nil, "set_effort_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
 }
 
 func (d *Dispatcher) bash(ctx context.Context, cmd protocol.Command, sink EventSink) (any, string, string) {

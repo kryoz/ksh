@@ -258,6 +258,16 @@ func (c *Compiler) ChildOptions() Options {
 	return out
 }
 
+// Root returns the project directory this compiler was built for. A project
+// switch builds a new compiler, so the root a client reads here is the root the
+// running prompt belongs to.
+func (c *Compiler) Root() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.opts.Root
+}
+
 // Compile builds the plan for one request and records the previous prefix
 // hash so analytics can detect cache invalidation.
 func (c *Compiler) Compile(tools []provider.ToolSpec, history []provider.Message, tail string) (Plan, error) {

@@ -225,6 +225,10 @@ img.attach {
   50% { opacity: .4; }
 }
 @media (prefers-reduced-motion: reduce) { .chip.forming { animation: none; } }
+/* A call that runs long breathes too: a slow bash command is work in progress,
+   and a chip that sits still reads as a row that stopped moving. */
+.chip.running.slow { animation: chipBreath 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .chip.running.slow { animation: none; } }
 .chip.error {
   border-color: var(--err);
   background-image: linear-gradient(var(--fill-err), var(--fill-err));
@@ -246,6 +250,12 @@ dialog#modal::backdrop { background: var(--backdrop); }
 #modal .head span { flex: 1; color: var(--accent); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #modal .body { flex: 1; min-height: 0; overflow: auto; padding: 4px 12px 12px; }
 #modal h4 { margin: 10px 0 4px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+/* The settings sheet: one row per setting, the control on the right, so the rows
+   read as a list of dials and not as a form to fill. */
+.setting { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
+.setting select { flex: 1; min-width: 0; }
+.setting .note { flex: 1; min-width: 0; color: var(--dim); font-size: 12px; }
+.setting button { flex: 0 0 auto; }
 /* The session picker: one row per session file, the title is its first line and
    the facts line is what a picker shows. The active row is the open session, and
    every row carries the mark that removes it. */
@@ -266,6 +276,12 @@ dialog#modal::backdrop { background: var(--backdrop); }
 .session .kill svg { width: 14px; height: 14px; color: var(--dim); }
 .session .kill:hover { border-color: var(--err); }
 .session .kill:hover svg { color: var(--err); }
+/* Walking into a directory is not a destructive act, so its mark keeps the
+   plain hue of the row and takes the accent on hover, like the row itself. */
+.session .into { flex: 0 0 auto; width: 30px; padding: 0; }
+.session .into svg { width: 14px; height: 14px; color: var(--dim); }
+.session .into:hover { border-color: var(--accent); }
+.session .into:hover svg { color: var(--accent); }
 .block.report { border-left: 3px solid var(--violet); --tint: var(--wash-report); }
 /* A subagent at work is a voice of the conversation, not a tool call: the run
    takes the shape of the other blocks and the violet of the child family. */
@@ -283,7 +299,6 @@ dialog#modal::backdrop { background: var(--backdrop); }
   border-radius: var(--radius); font-size: 13px;
 }
 .sub .strip { margin: 0; }
-.sub .turn { color: var(--dim); font-size: 11px; }
 .sub .note { color: var(--violet); font-size: 11px; }
 /* The plain panel of a streaming command is a text stream, not a run: it keeps
    the shape the command wrote. */
@@ -397,6 +412,14 @@ header button.icon {
 }
 header button.icon svg { width: 15px; height: 15px; color: var(--dim); }
 header button.icon:hover svg { color: var(--accent); }
+/* The Project button carries the name of the open project beside its folder mark:
+   a long directory name is clipped in the header, the tooltip carries it whole. */
+#projects {
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#projects svg { flex: 0 0 auto; width: 14px; height: 14px; color: var(--dim); }
+#projects:hover svg { color: var(--accent); }
 /* The head of the modal carries the tools of its view: the action of the list,
    then the mark that closes the sheet. */
 #modal .head button {
@@ -445,9 +468,10 @@ header button.icon:hover svg { color: var(--accent); }
   <select id="models" title="model"></select>
   <button id="new">New session</button>
   <button id="sessions">Sessions</button>
+  <button id="projects">Project</button>
   <button id="inspector">Inspector</button>
   <button id="rtk">RTK</button>
-  <button id="lang">Detect lang</button>
+  <button id="menu">Menu</button>
   <button id="theme" class="icon" title="theme" aria-label="theme"></button>
   <span class="grow"></span>
   <span class="state" id="speed" title="token rates"></span>
@@ -514,6 +538,8 @@ const ICONS = {
   sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4",
   moon: "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z",
   auto: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18M12 3a9 9 0 0 1 0 18",
+  folder: "M3 6h6l2 2h10v11H3z",
+  up: "M12 19V5M5 12l7-7 7 7",
 };
 
 // TOOL_ICON is the mark of a tool call. A call the page does not know takes the
@@ -1233,6 +1259,7 @@ function chip(kind, title, key, label, type, into) {
   node.type = "button";
   let base = "chip" + (type ? " " + type : "");
   let markCls = "";
+  let started = 0;
   let labeled = false;
   node.className = base;
   node.title = title;
@@ -1277,7 +1304,18 @@ function chip(kind, title, key, label, type, into) {
     // under it, so a call that starts, ends or stops keeps its own hue.
     mark(cls) {
       markCls = cls;
+      // The running mark opens the clock of the call: a run that outlives the
+      // slow bound starts to breathe, and the reader sees the tool is working.
+      if (cls === "running" && !started) started = Date.now();
       paint();
+    },
+    // slow is the breathing of a call that runs long. The clock of the run is
+    // the chip's own, so a chip that never started running never breathes.
+    slow(on) {
+      node.classList.toggle("slow", !!on && started > 0);
+    },
+    runningSince() {
+      return started;
     },
     // type is the color group of the call. The arguments can name it after the
     // chip opened, so a plan call that closes tasks turns green with them.
@@ -1439,6 +1477,16 @@ function sealForming() {
 function sealRunning() {
   cards.forEach((made) => made.cancel());
   cards.clear();
+}
+
+// A call that runs long breathes: one ticker watches the open chips, so a slow
+// bash command reads as work in progress the way a forming chip reads as the
+// model writing. The bound is the patience of a reader, not a timeout.
+const slowRunMs = 5000;
+
+function tickSlow() {
+  const now = Date.now();
+  cards.forEach((made) => made.slow(made.runningSince() > 0 && now - made.runningSince() >= slowRunMs));
 }
 
 // dropForming forgets the forming chips of a transcript that is being replaced.
@@ -1742,7 +1790,7 @@ function subFeed(box, chunk) {
 
 // subPaint draws one event of a child run. The vocabulary is the transcript's
 // own: a call is a chip that opens its modal, the answer of the child is a
-// document, a turn is a mark of the run's rhythm.
+// document, a turn opens the next row of calls.
 function subPaint(box, ev) {
   if (!ev) return;
   // The head names the run for the block title; it is not a block of the run.
@@ -1764,7 +1812,10 @@ function subPaint(box, ev) {
     return;
   }
 
+  // A turn is the rhythm of the run, not a line to read: it closes the chip row
+  // so the calls of the next turn open a fresh one, and says nothing of its own.
   subRow(box, null);
+  if (ev.kind === "turn") return;
   if (ev.kind === "text") {
     const body = mk("div", "body");
     mdRender(body, ev.text || "");
@@ -1772,10 +1823,10 @@ function subPaint(box, ev) {
 
     return;
   }
-  box.appendChild(subLine(ev.kind === "turn" ? "turn" : (ev.text || ""), ev.kind === "turn" ? "turn" : "note"));
+  box.appendChild(subLine(ev.text || "", "note"));
 }
 
-// subLine is one short word of the run: the mark of a turn, a note of the stream.
+// subLine is one short word of the run: a note of the stream.
 function subLine(text, cls) {
   const node = mk("div", cls);
   node.textContent = text;
@@ -1907,13 +1958,31 @@ function refreshCtx() {
   });
 }
 
+// projectRoot is the directory behind the project name in the header: the state
+// carries the name, the switch and the project_change event carry the path.
+let projectRoot = "";
+
+// showProject names the project in the header. The button keeps its folder mark:
+// a control that renamed itself to a bare directory name reads as a label, and
+// the picker disappears from sight. The status line carries the name too, and the
+// tooltip of the button carries the whole path.
+function showProject(name) {
+  const button = $("projects");
+  button.textContent = "";
+  button.appendChild(icon("folder"));
+  button.appendChild(document.createTextNode(name || "Project"));
+  button.title = projectRoot ? "project: " + projectRoot : "switch the project directory";
+}
+
 function refreshState() {
   command("get_state").then((r) => {
     if (!r.success) return;
     const s = r.data;
     running = !!s.running;
     $("runstate").className = "dot" + (s.running ? " on" : "");
+    showProject(s.project);
     $("status").textContent = [
+      s.project,
       s.model,
       s.running ? "running" : "idle",
       s.steer ? "steer " + s.steer : "",
@@ -2032,10 +2101,18 @@ function runSlash(line) {
     case "inspector": command("analyze_request").then(done); break;
     case "model": command("set_model", { model: args }).then(done); loadModels(); break;
     case "models": command("list_models").then(done); break;
+    case "effort":
+      command("set_effort", { effort: args }).then((r) => { done(r); refreshState(); });
+      break;
+    case "lang":
+      if (!args) { showMenu(); break; }
+      command("set_lang", { language: args }).then(done);
+      break;
     case "bash": stream("bash", { command: args }); break;
     case "rtk": command("rtk", { action: args }).then(done); break;
     case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
+    case "project": (args ? setProject(args) : showProjects()); break;
     case "compact": command("compact").then(done); break;
     case "new": newSession(); break;
     case "resume": resumeSlash(args); break;
@@ -2192,6 +2269,205 @@ function newSession() {
     startSession("new session: " + r.data.session_path);
   });
 }
+
+// showProjects is the project picker: the recents of this install and the
+// directories of the browsed path. One click opens a directory as the project;
+// the mark beside the row walks into the directory instead.
+function showProjects(path) {
+  return command("list_projects", { path: path || "" }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    const data = r.data;
+    const body = $("modalBody");
+    body.textContent = "";
+    body.appendChild(noteRow("open project: " + data.root + (running ? " - a turn is running" : "")));
+    if (data.parent) body.appendChild(upRow(data.parent));
+    (data.recent || []).forEach((ref) => body.appendChild(
+      projectRow(ref.path, ref.name, ref.name + (ref.active ? " (open)" : (ref.exists ? "" : " (missing)")), ref.active)));
+    (data.dirs || []).forEach((dir) => body.appendChild(
+      projectRow(dir.path, dir.name, dir.project ? "project" : "", false)));
+    if (!(data.dirs || []).length && !(data.recent || []).length) {
+      body.appendChild(noteRow("no directories to pick here"));
+    }
+    $("modalTitle").textContent = "projects in " + data.at;
+    $("sessionsDeleteAll").hidden = true;
+    $("modal").showModal();
+  });
+}
+
+// projectRow is one pickable directory: its title is the name to read, its facts
+// line the full path and what marks it. The row is a container and not a button:
+// the mark that walks into a directory sits beside the one that opens it.
+function projectRow(path, name, note, active) {
+  const row = mk("div", "session" + (active ? " active" : ""));
+  row.title = path;
+
+  const open = mk("button", "open");
+  open.type = "button";
+  open.disabled = running;
+
+  const title = mk("span", "title");
+  title.textContent = name;
+  open.appendChild(title);
+
+  const facts = mk("span", "facts");
+  facts.textContent = [path, note].filter(Boolean).join("  |  ");
+  open.appendChild(facts);
+
+  open.onclick = () => {
+    $("modal").close();
+    setProject(path);
+  };
+  row.appendChild(open);
+
+  const dive = mk("button", "into");
+  dive.type = "button";
+  dive.title = "open this directory";
+  dive.setAttribute("aria-label", "open this directory");
+  dive.appendChild(icon("folder"));
+  dive.onclick = () => showProjects(path);
+  row.appendChild(dive);
+
+  return row;
+}
+
+// upRow is the way back: the parent of the browsed directory, which is a place to
+// browse from and not a project to open.
+function upRow(parent) {
+  const row = mk("div", "session");
+  row.title = parent;
+
+  const up = mk("button", "open");
+  up.type = "button";
+
+  const title = mk("span", "title");
+  title.textContent = "..";
+  up.appendChild(title);
+
+  const facts = mk("span", "facts");
+  facts.textContent = parent;
+  up.appendChild(facts);
+
+  up.onclick = () => showProjects(parent);
+  row.appendChild(up);
+
+  return row;
+}
+
+// setProject moves the whole app to another project directory: the model catalog,
+// the system prompt and the session file are that directory's from the answer on,
+// so the page reloads everything it shows.
+function setProject(path) {
+  return command("set_project", { path: path }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    projectRoot = r.data.root;
+    loadModels();
+    startSession("project: " + r.data.root);
+  });
+}
+
+// showMenu is the settings sheet: the language template of the project's system
+// prompt, the language scan, and the reasoning effort of the running model. The
+// values come from the server, so the sheet shows what the project runs on, not
+// what this tab last picked.
+function showMenu() {
+  return command("get_settings").then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    const data = r.data;
+    const body = $("modalBody");
+    body.textContent = "";
+    body.appendChild(sectionTitle("system prompt"));
+    body.appendChild(templateRow(data));
+    body.appendChild(detectRow());
+    body.appendChild(sectionTitle("reasoning effort"));
+    body.appendChild(effortRow(data));
+    $("modalTitle").textContent = "settings" + (running ? " - a turn is running" : "");
+    $("sessionsDeleteAll").hidden = true;
+    $("modal").showModal();
+  });
+}
+
+// sectionTitle is the heading of one block of the settings sheet.
+function sectionTitle(text) {
+  const node = mk("h4");
+  node.textContent = text;
+
+  return node;
+}
+
+// pickRow is one setting a select changes: the choice is sent as soon as it is
+// made, so the sheet has no Apply button to forget.
+function pickRow(options, current, onPick) {
+  const row = mk("div", "setting");
+  const select = document.createElement("select");
+  options.forEach((item) => {
+    const option = document.createElement("option");
+    option.value = item.value;
+    option.textContent = item.label;
+    select.appendChild(option);
+  });
+  select.value = current;
+  select.onchange = () => onPick(select.value);
+  row.appendChild(select);
+
+  return row;
+}
+
+// templateRow picks the built-in language template of the system prompt. The
+// choice is saved to the project config and the running session recompiles its
+// prompt; the empty value asks for no template, leaving the authored slots alone.
+function templateRow(data) {
+  const options = [{ value: "", label: "none (authored slots only)" }].concat(
+    (data.languages || []).map((language) => ({ value: language, label: language })));
+
+  return pickRow(options, data.language || "", (value) => {
+    command("set_lang", { language: value }).then((r) => {
+      meta(r.success ? "language template: " + (value || "none")
+        : r.error.code + ": " + r.error.message, r.success ? "" : "error");
+    });
+  });
+}
+
+// effortRow picks the reasoning effort of the running model. The empty value is
+// the endpoint deciding, and it is a choice a reader can make, so it is on the list.
+function effortRow(data) {
+  const options = [{ value: "", label: "endpoint default" }].concat(
+    (data.efforts || []).map((effort) => ({ value: effort, label: effort })));
+
+  return pickRow(options, data.effort || "", (value) => {
+    command("set_effort", { effort: value }).then((r) => {
+      meta(r.success
+        ? "reasoning effort: " + (value || "endpoint default")
+          + (value ? " (saved to the project config)" : " (project key removed)")
+        : r.error.code + ": " + r.error.message, r.success ? "" : "error");
+      refreshState();
+    });
+  });
+}
+
+// detectRow is the language scan, moved out of the header into the sheet: the
+// report it answers with goes to the transcript, the sheet stays open for the next
+// dial. The scan writes the same key the template picker writes.
+function detectRow() {
+  const row = mk("div", "setting");
+  const note = mk("span", "note");
+  note.textContent = "primary language of the project, saved to .ksh/config.json";
+  const button = mk("button");
+  button.type = "button";
+  button.textContent = "Определить";
+  button.onclick = () => {
+    button.disabled = true;
+    command("detect_lang").then((r) => {
+      button.disabled = false;
+      if (r.success) report("language", JSON.stringify(r.data, null, 2));
+      else meta(r.error.code + ": " + r.error.message, "error");
+    });
+  };
+  row.appendChild(note);
+  row.appendChild(button);
+
+  return row;
+}
+
 
 // resumeSlash is /resume: no argument opens the picker, a number opens the row of
 // the list the picker last showed, the way the terminal resolves it.
@@ -2394,13 +2670,14 @@ $("attach").onclick = () => $("image").click();
 $("image").onchange = showAttachCount;
 $("new").onclick = newSession;
 $("sessions").onclick = showSessions;
+$("projects").onclick = () => showProjects();
 $("sessionsDeleteAll").onclick = deleteAllSessions;
 $("inspector").onclick = () => command("analyze_request").then((r) => {
   if (r.success) report("verdict " + r.data.verdict, JSON.stringify(r.data.report, null, 2));
   else meta(r.error.message, "error");
 });
 $("rtk").onclick = () => command("rtk", { action: "stats" }).then((r) => report("rtk", JSON.stringify(r.data, null, 2)));
-$("lang").onclick = () => command("detect_lang").then((r) => report("language", JSON.stringify(r.data, null, 2)));
+$("menu").onclick = showMenu;
 $("models").onchange = (e) => command("set_model", { model: e.target.value }).then(refreshState);
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
@@ -2422,7 +2699,7 @@ function listen() {
   ["agent_start", "turn_start", "text_delta", "thinking_delta", "toolcall_delta",
    "message_end", "tool_start", "tool_update", "tool_end", "turn_end", "agent_end",
    "agent_settled", "request_report", "speed_report", "queue_update",
-   "model_change", "log"].forEach((type) => {
+   "model_change", "project_change", "log"].forEach((type) => {
     source.addEventListener(type, (event) => apply(JSON.parse(event.data)));
   });
 }
@@ -2508,6 +2785,12 @@ function apply(event) {
       $("models").value = data.model;
       refreshState();
       break;
+    case "project_change":
+      // The header names the project the agent runs on: a switch made in another
+      // tab reaches this one as an event, and the label follows it.
+      projectRoot = data.root || "";
+      showProject(data.project);
+      break;
     default:
       break;
   }
@@ -2520,6 +2803,7 @@ refreshState();
 refreshCtx();
 listen();
 setInterval(refreshState, 5000);
+setInterval(tickSlow, 1000);
 </script>
 </body>
 </html>

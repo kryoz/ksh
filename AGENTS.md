@@ -1,8 +1,9 @@
 # ksh
 
 Agent harness in Go: agent core, one JSONL protocol, TUI and CLI on top of it.
-Module `github.com/kryoz/ksh`. Design doc: `docs/DESIGN.md` (Russian), user-facing
-doc: `README.md` (Russian). This file is the working rules for agents editing the repo.
+Module `github.com/kryoz/ksh`. Architecture: `docs/DESIGN.md` (Russian), user-facing
+doc: `README.md` (Russian), config key index: `docs/CONFIG.md`. This file is the
+working rules for agents editing the repo: rules only, no reference material.
 
 ## Reference implementation
 
@@ -29,30 +30,8 @@ Run `make lint test` before answering. Do not weaken a test or a lint rule to pa
 
 ## Layout
 
-```
-internal/protocol    records + JSONL codec, id correlation
-internal/core        agent loop, steer/follow_up queues, cancellation
-internal/session     append-only JSONL tree, branches, compaction, custom entries
-internal/prompt      slots, layers, {{ var }} template, cache plan
-internal/langdetect  primary project language, counted by source bytes
-internal/analysis    rules K001-K012 + K014, report, verdict
-internal/provider    OpenAI-compatible SSE (qwen/openai/responses/llama.cpp/vllm/ollama/strata/gufo),
-                     fake; vision flag per model
-internal/tools       read, grep, find, replace, replace_match, insert, undo_last_change, write, bash, lsp_diagnostics, web_search, web_fetch, research, todo, recall
-internal/anchor      line anchors: xxh32, allocation, served registry, edits
-internal/lsp         LSP over stdio, server pool, diagnostics window
-internal/web         SearXNG search + page fetch with private-address guard
-internal/child       child runs, one task each: research on its own context, todoist on the parent prefix
-internal/rtk         command rewriting via `rtk rewrite`, output compaction pipeline, savings metrics
-internal/blackhole   deterministic session compaction + recall over the raw history
-internal/transport   command dispatcher, stdio server, event fan-out hub
-internal/httpsrv     SSE event stream + POST command, embedded web page
-internal/files       project file index for @ completion, shared by TUI and web
-internal/config      ~/.ksh and .ksh, models.json, lsp, web, rtk, blackhole, research, todoist, editor
-internal/app         wiring of all parts
-internal/tui         bubbletea client
-cmd/ksh              CLI: tui | serve | print | analyze | models
-```
+The package map is `docs/DESIGN.md` section 4, and `ls internal/` is the ground truth
+of what exists today. Read the map before a change that spans packages.
 
 ## Invariants that must not break
 
@@ -105,28 +84,24 @@ cmd/ksh              CLI: tui | serve | print | analyze | models
 
 ## Protocol surface
 
-`transport.Dispatcher.Dispatch` answers: `prompt`, `steer`, `abort`, `get_state`,
-`get_messages`, `set_model`, `list_models`, `analyze_request`, `get_commands`,
-`list_files`, `bash`, `rtk`, `research`, `detect_lang`, `compact`, `new_session`,
-`list_sessions`, `resume_session`. The same list is what `get_commands` returns, so
-a new command has to be added in both places.
-`CmdRunCommand` is declared in `internal/protocol` and reaches the `default`
-branch: it is not wired, do not document it as working.
+The command list and the transport semantics (project switch, settings read, event
+fan-out, HTTP guards) are documented in `docs/DESIGN.md` section 3. The rules a code
+change must obey:
 
-The slash-command table is `protocol.SlashCommands`: the TUI completes and prints
-from it, `get_commands` ships it to every other client, and the web page builds its
-menu from that answer. Adding a command there is enough; adding a second table is a
-drift bug. A client may accept an alias of a table command (`/exit` for `/quit`); it
-may not invent a command of its own.
-
-Transports share one `transport.Hub`, the single consumer of the agent event
-channel: a stdio client and N web streams read the same fan-out. Each subscriber
-owns a bounded queue and loses its oldest events rather than parking the agent,
-and it counts the loss. Long commands (`bash`, `research`, `detect_lang`, `rtk`,
-`analyze_request`, `list_files`) run on their own goroutine on both transports, so
-a client that sent one can still send `abort`; the short ones keep their order.
-The HTTP transport is loopback-only: a token on every request, an Origin check, a
-Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
+- A command lives in two places at once: `transport.Dispatcher.Dispatch` and the
+  `get_commands` answer, which ships the same list to every client.
+- `protocol.SlashCommands` is the one slash table: the TUI completes and prints from
+  it, `get_commands` ships it, the web page builds its menu from it. A second table is
+  a drift bug. A client may accept an alias of a table command (`/exit` for `/quit`);
+  it may not invent a command of its own.
+- `CmdRunCommand` is declared in `internal/protocol` and reaches the `default` branch:
+  it is not wired, do not document it as working.
+- `transport.Hub` is the single consumer of the agent event channel. Each subscriber
+  owns a bounded queue and loses its oldest events rather than parking the agent, and
+  it counts the loss. Long commands run on their own goroutine on both transports, so
+  a client that sent one can still send `abort`; the short ones keep their order.
+- The HTTP transport is loopback-only: a token on every request, an Origin check, a
+  Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
 
 ## Conventions
 
@@ -146,71 +121,38 @@ Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
 
 ## Config and runtime facts
 
-- Prompt slots are config files (`~/.ksh/*.md`, `.ksh/*.md`); `AGENTS.md` is a project
-  file read from the project root. Project slot files add to the global ones, they do
-  not replace them.
-- Two slots carry built-in text from the binary: `SYSTEM_HEAD.md` replaces
-  `prompt.DefaultSystemHead`, `APPEND_SYSTEM.md` replaces `prompt.DefaultAppendSystem`
-  (embedded `defaultappend.md`). A file at any scope replaces its built-in whole;
+The key-by-key reference - where a key is read, its default, its env switch - is
+`docs/CONFIG.md`. The facts that constrain a code change:
+
+- Prompt slots are config files (`~/.ksh/*.md`, `.ksh/*.md`), and project files add to
+  the global ones. `AGENTS.md` is a context file read from the project root, not a
+  slot: no template runs on it, so braces inside it cannot break the request.
+- `SYSTEM_HEAD.md` and `APPEND_SYSTEM.md` replace built-in text from the binary whole;
   `SYSTEM.md` has no built-in text, only the optional language profile layer.
-- The template engine substitutes the built-in set only: `cwd` (absolute project
-  path), `date`, `time`, `datetime`, stamped once per session. An unresolved
-  `{{ var }}` is a compile error of the prompt and blocks the request before the
-  analysis rules run.
-- Context files are data, not slots: no template runs on `AGENTS.md`, so braces inside
-  it cannot break the request.
+- The template substitutes the built-in set only: `cwd`, `date`, `time`, `datetime`. An
+  unresolved `{{ var }}` is a compile error of the prompt and blocks the request before
+  the analysis rules run.
 - Analysis verdict `block` stops the request. Thresholds are named constants in
   `internal/analysis/rules.go`, not literals in a body.
-- `primaryProjectLang` in `config.json` (project wins) names the project language:
-  `/detect-lang` writes it into `.ksh/config.json`, the prompt compiler reads it once
-  at startup and puts the built-in profile from `internal/prompt/langprompts/` first
-  in the `system` slot. A language with no profile adds nothing, and a running session
-  never re-reads the value.
-- Model catalog lives in `models.json`; `provider: fake` runs the harness offline and
-  is what tests use. Real external services never appear in tests.
-- `vision: true` on a model entry is the only way a model sees images: a `read` of
-  an image file attaches it on such a model and stays a refusal on the rest, and a
-  non-vision model gets a text stand-in in its place. Images stay in the session,
-  so switching to a vision model mid-conversation returns them.
-- `internal/probe` is a scratch main for prompt preview, not a shipped command.
-- The rtk optimizer is a built-in feature, not an extension: `internal/rtk` is wired
-  through `core.Config.Optimize` and the `bash` tool, and its config is the `rtk`
-  section of `config.json`. `read` output stays exact by default; lossy read
-  compaction is opt-in, and a paged read (offset/limit) is never compacted. A
-  compacted result always says which stages ran, and a rewrite is always announced
-  to the model: the model must see the command that actually executed.
-- The blackhole compaction is a built-in feature, not an extension: `internal/blackhole`
-  is the deterministic half of pi-blackhole, with no observational memory. `/compact`
-  folds the live window of the branch into a structural summary appended as a
-  `compaction` entry - no model call, and the folded entries stay in the file - and
-  the `recall` tool reads them back: ranked text, regex, `#N`, `#N:text`, `#N:path`,
-  `mode:file`, `mode:touched`, `page:N`, inside a response budget. Its config is the
-  `blackhole` section of `config.json` and the `KSH_BLACKHOLE_ENABLED` switch; off,
-  the tool, the command note and the prompt guidance are all absent.
-- Child runs are two roles over one mechanism: `research` investigates read-only and
-  ships off, `todoist` executes one todo task and ships on. Their config is the
-  `research` / `todoist` section of `config.json` (project wins) and the
-  `KSH_RESEARCH_ENABLED` / `KSH_TODOIST_ENABLED` switches; the role head is
-  `RESEARCH.md` / `TODOIST.md` at any scope, replacing the built-in text whole.
-  `research` is an own-context role (`Role.OwnContext`): its head is the system
-  prompt of the run, its schema is only the tools it may run, and it pins no
-  shared boundary; `todoist` keeps the parent's prefix and the parent's schema.
-  The activity stream of a run is one `protocol.ChildActivity` JSON record per
-  line over `tool_update`, so a client draws the run with the blocks of a
-  normal run.
+- Tests run on `provider: fake`; real external services never appear in tests.
+- `vision: true` on a model entry is the only way a model sees images: a `read` of an
+  image file attaches it on such a model and stays a refusal on the rest.
+- The rtk optimizer and the blackhole compaction are built-in features, not extensions.
+  `read` output stays exact by default, a paged read (offset/limit) is never compacted,
+  a compacted result always says which stages ran, and a rewrite is always announced to
+  the model: the model must see the command that actually executed.
 - The `todo` tool owns the session task list, and the list is tail material: the
   compiler never sees it in the prefix, and the reminders of
   `internal/tools/todo_remind.go` speak in the tail only, on a rationed budget.
-- The external editor resolves from the `editor` section of `config.json`, then
-  `VISUAL`, then `EDITOR`, then `nano`.
-- `bash` bounds a command at 30s when the model sends no timeout; `timeout_seconds`
-  raises it up to one hour.
+- `internal/probe` is a scratch main for prompt preview, not a shipped command.
 
 ## Scope rules
 
 - `docs/DESIGN.md` is the source of truth for architecture. If a change alters a
   documented invariant (protocol records, prompt layer order, cache invariants,
   session format), update that doc in the same change and say so.
+- `docs/CONFIG.md` is the index of config keys: a new key, a default, an env switch
+  goes there, not back into this file. Reference material in this file is a drift bug.
 - Extensions (`internal/ext`, `extensions/`) are stage M3 and not implemented yet;
   do not invent an extension API shape beyond what the design doc fixes.
 - No DB, no migrations, no public API contracts here: the only public contract is the

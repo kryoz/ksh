@@ -19,7 +19,7 @@ import (
 var modelKeyNames = []string{
 	"default", "models", "id", "provider", "baseURL", "apiKey", "apiKeyEnv",
 	"contextWindow", "maxOutput", "cacheFormat", "promptCacheId", "temperature",
-	"isDefault", "vision",
+	"isDefault", "vision", "reasoningEffort",
 }
 
 // strictModelFile decodes a catalog file and refuses keys it does not know.
@@ -91,6 +91,9 @@ type ModelEntry struct {
 	IsDefault     bool    `json:"isDefault"`
 	// Vision declares the model takes image input. Off when the key is absent.
 	Vision bool `json:"vision"`
+	// ReasoningEffort asks the endpoint for a thinking level: minimal, low,
+	// medium or high. Empty sends no field, which is the endpoint's own default.
+	ReasoningEffort string `json:"reasoningEffort"`
 }
 
 // LoadCatalog reads catalog files in order; later files override by model id.
@@ -110,6 +113,12 @@ func LoadCatalog(paths ...string) (*Catalog, error) {
 			return nil, fmt.Errorf("parsing model catalog %s: %w", path, err)
 		}
 		for _, entry := range file.Models {
+			// An effort the wire does not know is a 400 on every request of the
+			// model, so the catalog refuses it where the typo was made.
+			if effort := strings.TrimSpace(entry.ReasoningEffort); effort != "" && !provider.ValidEffort(effort) {
+				return nil, fmt.Errorf("model catalog %s: model %q has reasoningEffort %q; known efforts: %s",
+					path, entry.ID, effort, strings.Join(provider.Efforts(), ", "))
+			}
 			catalog.put(entry)
 		}
 		if file.Default != "" && !catalog.known(file.Default) {
@@ -162,16 +171,17 @@ func (c *Catalog) DefaultID() string {
 
 func (c *Catalog) put(entry ModelEntry) {
 	model := provider.Model{
-		ID:            entry.ID,
-		Provider:      entry.Provider,
-		BaseURL:       entry.BaseURL,
-		APIKey:        resolveKey(entry),
-		ContextWindow: entry.ContextWindow,
-		MaxOutput:     entry.MaxOutput,
-		CacheFormat:   entry.CacheFormat,
-		PromptCacheID: entry.PromptCacheID,
-		Temperature:   entry.Temperature,
-		Vision:        entry.Vision,
+		ID:              entry.ID,
+		Provider:        entry.Provider,
+		BaseURL:         entry.BaseURL,
+		APIKey:          resolveKey(entry),
+		ContextWindow:   entry.ContextWindow,
+		MaxOutput:       entry.MaxOutput,
+		CacheFormat:     entry.CacheFormat,
+		PromptCacheID:   entry.PromptCacheID,
+		Temperature:     entry.Temperature,
+		Vision:          entry.Vision,
+		ReasoningEffort: strings.TrimSpace(entry.ReasoningEffort),
 	}
 	if model.ID == "" {
 		return

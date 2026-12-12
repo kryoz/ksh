@@ -1,0 +1,356 @@
+package app
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/kryoz/ksh/internal/anchor"
+	"github.com/kryoz/ksh/internal/blackhole"
+	"github.com/kryoz/ksh/internal/child"
+	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/lsp"
+	"github.com/kryoz/ksh/internal/prompt"
+	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/rtk"
+	"github.com/kryoz/ksh/internal/session"
+	"github.com/kryoz/ksh/internal/tools"
+	"github.com/kryoz/ksh/internal/web"
+)
+
+// project is the state of one project directory: the configuration its .ksh and
+// the global home carry, the prompt compiled from them, the tools bound to the
+// directory, the session family that stores its conversations, and the features
+// the prompt names. A project switch builds a new one and swaps it into the
+// agent, which is what makes a switch the equal of a `ksh` started in that
+// directory.
+type project struct {
+	root       string
+	globalDir  string
+	projectDir string
+
+	// The environment the project's .env and .envrc applied to the process, kept
+	// so a switch to another project can take it back.
+	env config.EnvSet
+
+	catalog  *config.Catalog
+	model    provider.Model
+	provider provider.Provider
+
+	compiler  *prompt.Compiler
+	tools     *tools.Registry
+	session   *session.Session
+	servers   *lsp.Manager
+	checks    *languageChecks
+	optimizer *rtk.Optimizer
+
+	// reader and todoTool are kept because the wiring that needs the agent runs
+	// after the registry is built.
+	reader   *tools.ReadFile
+	todoTool *tools.Todo
+
+	// The language whose built-in profile opens the system slot, kept so the
+	// template picker reports what the project runs on.
+	lang string
+
+	// The feature configuration the wiring reads once the agent exists.
+	blackholeConfig blackhole.Config
+	researchConfig  child.Config
+	todoistConfig   child.Config
+
+	compactor *blackhole.Feature
+	runner    *child.Runner
+}
+
+// buildProject assembles the project of opts.Root. Every part of it is read from
+// disk here, once, so the running session carries one prompt and one
+// configuration and the cached prefix does not move under the conversation.
+func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
+	root := opts.Root
+	if root == "" {
+		root = "."
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolving project root: %w", err)
+	}
+
+	// The environment files are applied first: the config sections below read
+	// their env switches, and the catalog resolves an API key from the
+	// environment, so the keys the project carries have to be in the process
+	// before any of them runs.
+	env, err := config.LoadEnv(absRoot)
+	if err != nil {
+		return nil, err
+	}
+
+	globalDir, projectDir := config.DefaultPaths(absRoot)
+	catalog, err := config.LoadCatalog(
+		filepath.Join(globalDir, "models.json"),
+		filepath.Join(projectDir, "models.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	model, err := pickModel(catalog, opts.ModelID)
+	if err != nil {
+		return nil, err
+	}
+
+	// The optimizer is built before the prompt: its guidance rides in the
+	// tooling layer, so the prompt has to know what the feature will do.
+	rtkConfig, err := config.LoadRTK(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	optimizer := rtk.New(rtkConfig)
+	optimizer.SetConfigPaths(existingConfigPaths(globalDir, projectDir)...)
+
+	// The compaction feature is read here for the same reason: its guidance
+	// rides in the tooling layer, and its tool joins the tool schema.
+	blackholeConfig, err := config.LoadBlackhole(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	// The child-run modes are read here for the same reason: the tools they
+	// reach the model through join the tool schema, so the prompt names them
+	// in the same layer.
+	researchConfig, err := config.LoadResearch(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	todoistConfig, err := config.LoadTodoist(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// The language profile is configuration too: read once at startup, so one
+	// session carries one system prompt and the cached prefix does not move.
+	primaryLang, err := config.LoadPrimaryLang(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// The reasoning effort of the project overrides the catalog value of the
+	// model: the same key in .ksh/config.json decides what every request of this
+	// project asks the endpoint for.
+	effort, err := config.LoadReasoningEffort(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if effort != "" {
+		if !provider.ValidEffort(effort) {
+			return nil, fmt.Errorf("config %s: reasoningEffort %q is not a known effort; known efforts: %s",
+				filepath.Join(projectDir, "config.json"), effort, strings.Join(provider.Efforts(), ", "))
+		}
+		model.ReasoningEffort = effort
+	}
+
+	compiler := prompt.New(prompt.Options{
+		GlobalDir:   globalDir,
+		ProjectDir:  projectDir,
+		Root:        absRoot,
+		LenientVars: opts.LenientVars,
+		Model:       model,
+		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig)),
+		PrimaryLang: primaryLang,
+	})
+
+	sess, err := openSession(globalDir, absRoot, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	backend, err := provider.For(model)
+	if err != nil {
+		_ = sess.Close()
+
+		return nil, err
+	}
+
+	servers, err := newServers(globalDir, projectDir, absRoot)
+	if err != nil {
+		_ = sess.Close()
+
+		return nil, err
+	}
+
+	pages, err := newWeb(globalDir, projectDir)
+	if err != nil {
+		_ = sess.Close()
+		_ = servers.Close()
+
+		return nil, err
+	}
+
+	anchors := anchor.NewRegistry()
+	checks := &languageChecks{servers: servers}
+
+	// The read tool is built out of the registry list because its vision reader
+	// points at the agent, which is wired after the registry exists.
+	reader := tools.NewRead(absRoot, anchors)
+	todoTool := tools.NewTodo(todos)
+	registry := tools.NewRegistry(
+		reader,
+		tools.NewGrep(absRoot, "", anchors),
+		tools.NewFind(absRoot, ""),
+		tools.NewReplace(absRoot, anchors),
+		tools.NewReplaceMatch(absRoot, anchors),
+		tools.NewInsert(absRoot, anchors),
+		tools.NewUndo(absRoot, anchors),
+		tools.NewWrite(absRoot, anchors),
+		todoTool,
+		tools.NewBash(absRoot, "", 0).WithRewriter(optimizer.Rewriter()),
+	)
+	if servers.Enabled() {
+		registry.Add(tools.NewDiagnostics(absRoot, checks))
+	}
+	if pages.Config().Enabled {
+		registry.Add(tools.NewWebFetch(pages))
+		if pages.Configured() {
+			registry.Add(tools.NewWebSearch(pages))
+		}
+	}
+
+	return &project{
+		root:            absRoot,
+		globalDir:       globalDir,
+		projectDir:      projectDir,
+		env:             env,
+		catalog:         catalog,
+		model:           model,
+		provider:        backend,
+		compiler:        compiler,
+		tools:           registry,
+		session:         sess,
+		servers:         servers,
+		checks:          checks,
+		optimizer:       optimizer,
+		reader:          reader,
+		todoTool:        todoTool,
+		blackholeConfig: blackholeConfig,
+		researchConfig:  researchConfig,
+		todoistConfig:   todoistConfig,
+		lang:            primaryLang,
+	}, nil
+}
+
+// wire joins the parts that need the agent: the vision flag of the read tool, the
+// compaction feature with its recall tool, and the child runners with the tools
+// that reach the model through them. They join the registry in the order the
+// plain wiring left it, so a project switch keeps the tool list a client knows.
+func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
+	// The read tool ships an image only when the running model sees images, and
+	// the model is switched mid-session, so the flag is read through the agent.
+	p.reader.WithVision(func() bool { return provider.SupportsVision(agent.Model()) })
+
+	// The compaction feature reads the session through the agent, so /new,
+	// /resume and a project switch leave it pointed at the file the agent writes
+	// to. Its tool joins the registry the agent already holds.
+	p.compactor = blackhole.New(p.blackholeConfig, agent.Session)
+	if p.blackholeConfig.Enabled {
+		p.tools.Add(tools.NewRecall(recallSource{feature: p.compactor}))
+	}
+
+	// The child runners ride on the agent they run against, so they are built
+	// after the wiring. The research tool joins the registry the agent already
+	// holds; the todoist reaches the model through the todo tool's run op.
+	childOpts := child.Options{
+		Root:        p.root,
+		GlobalDir:   p.globalDir,
+		ProjectDir:  p.projectDir,
+		SessionsDir: sessionsDir(p.globalDir),
+		// A child run's tool results enter its own history, which is the whole of
+		// its context: without the parent's compaction one wide grep costs the run
+		// a hundred kilotokens, and every later request of the run pays for it.
+		Optimize: p.optimizer,
+		Analyze:  analyzer,
+	}
+	p.runner = child.New(agent, child.ResearchRole(), p.researchConfig, childOpts, nil)
+	if p.researchConfig.Enabled {
+		p.tools.Add(tools.NewResearch(childSource{runner: p.runner}))
+	}
+	// A todoist edits files, so its run gets the post-edit checks the parent's edits get.
+	todoistOpts := childOpts
+	todoistOpts.Notify = p.checks
+	todoist := child.New(agent, child.TodoistRole(), p.todoistConfig, todoistOpts, nil)
+	if p.todoistConfig.Enabled {
+		p.todoTool.WithRunner(childSource{runner: todoist})
+	}
+}
+
+// parts is the agent's view of the project: the pieces a switch swaps together.
+func (p *project) parts() core.ProjectParts {
+	return core.ProjectParts{
+		Session:  p.session,
+		Tools:    p.tools,
+		Compiler: p.compiler,
+		Notify:   p.checks,
+		Optimize: p.optimizer,
+	}
+}
+
+// close releases the files and the servers of a project that is being left.
+func (p *project) close() error {
+	sessionErr := error(nil)
+	if p.session != nil {
+		sessionErr = p.session.Close()
+	}
+	serverErr := error(nil)
+	if p.servers != nil {
+		serverErr = p.servers.Close()
+	}
+	if sessionErr != nil {
+		return sessionErr
+	}
+
+	return serverErr
+}
+
+// newWeb builds the web layer for the project: the search backend and the page
+// reader, from the merged configuration and the environment overrides.
+func newWeb(globalDir, projectDir string) (*web.Service, error) {
+	configured, err := config.LoadWeb(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return web.NewService(configured), nil
+}
+
+// newServers loads the language server configuration and builds a manager for
+// the project. Servers start lazily on the first check, so this is cheap.
+func newServers(globalDir, projectDir, root string) (*lsp.Manager, error) {
+	configured, err := config.LoadLSP(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return lsp.NewManager(root, configured), nil
+}

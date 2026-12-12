@@ -1,0 +1,146 @@
+package app
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/prompt"
+	"github.com/kryoz/ksh/internal/provider"
+)
+
+// Lang answers the language-template picker: the language whose built-in profile
+// opens the system slot of the open project, and the profiles a client can name.
+func (a *App) Lang() (string, []string) {
+	proj := a.current()
+
+	return proj.lang, prompt.LangProfiles()
+}
+
+// SetLang answers the /lang command: it stores the language in the project config,
+// rebuilds the prompt compiler of the open project and swaps it into the agent, so
+// the next request of the running session carries the chosen language template. An
+// empty language asks for no template: the key is removed and the authored slots
+// stand alone. The session clock is handed to the new compiler, so the environment
+// layer of the cached prefix does not move under the conversation. A running turn
+// is refused before the config is written: a command that will be refused must not
+// leave its choice on disk.
+func (a *App) SetLang(name string) (json.RawMessage, error) {
+	if a.Agent.State().Running {
+		return nil, errors.New("a turn is running: abort it before switching the system prompt")
+	}
+	language := strings.ToLower(strings.TrimSpace(name))
+	if language == "none" {
+		language = ""
+	}
+	if language != "" {
+		if _, ok := prompt.LangPrompt(language); !ok {
+			return nil, fmt.Errorf("no built-in prompt template for %q: known templates: %s",
+				name, strings.Join(prompt.LangProfiles(), ", "))
+		}
+	}
+
+	proj := a.current()
+	path := filepath.Join(proj.projectDir, "config.json")
+	if err := config.WritePrimaryLang(path, language); err != nil {
+		return nil, err
+	}
+
+	opts := proj.compiler.ChildOptions()
+	opts.PrimaryLang = language
+	compiler := prompt.New(opts)
+	if !a.Agent.TrySetProject(a.applyLang(compiler, language)) {
+		return nil, errors.New("a turn is running: abort it before switching the system prompt")
+	}
+
+	raw, err := json.Marshal(map[string]any{
+		"language": language,
+		"config":   path,
+		"text": "language template: " + langLabel(language) +
+			"\nconfig: " + path +
+			"\nThe running session recompiles its prompt; the next request carries it.",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encoding the language report: %w", err)
+	}
+
+	return raw, nil
+}
+
+// applyLang makes the new compiler and its language the state of the open project
+// and returns the parts the agent swaps together. The project is written under the
+// app lock, which every reader of it takes.
+func (a *App) applyLang(compiler *prompt.Compiler, language string) core.ProjectParts {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.proj.compiler = compiler
+	a.proj.lang = language
+
+	return a.proj.parts()
+}
+
+// langLabel is the language in the words a report shows: an empty name is no
+// template, not a template of zero.
+func langLabel(language string) string {
+	if language == "" {
+		return "none (authored slots only)"
+	}
+
+	return language
+}
+
+// SetEffort answers the /effort command: it sets the reasoning effort of the model
+// the agent runs on and stores it in the project config, so the choice survives the
+// restart and every model of this project asks the endpoint for it. An empty effort
+// removes the project key, and the catalog value of the model rules again.
+func (a *App) SetEffort(effort string) (json.RawMessage, error) {
+	if !provider.ValidEffort(effort) {
+		return nil, fmt.Errorf("unknown reasoning effort %q: known efforts: %s",
+			effort, strings.Join(provider.Efforts(), ", "))
+	}
+	proj := a.current()
+	path := filepath.Join(proj.projectDir, "config.json")
+	if err := config.WriteReasoningEffort(path, effort); err != nil {
+		return nil, err
+	}
+	a.Agent.SetEffort(effort)
+
+	raw, err := json.Marshal(map[string]any{
+		"effort": effort,
+		"model":  a.Agent.Model().ID,
+		"config": path,
+		"text": "reasoning effort: " + effortLabel(effort) +
+			"\nmodel: " + a.Agent.Model().ID +
+			"\nconfig: " + path +
+			"\n" + effortSavedNote(effort),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encoding the effort report: %w", err)
+	}
+
+	return raw, nil
+}
+
+// effortSavedNote is the line that says what the saved value does: a saved effort
+// speaks for the project, a removed key hands the choice back to the model.
+func effortSavedNote(effort string) string {
+	if effort == "" {
+		return "The project key is removed: the catalog value of the model rules again."
+	}
+
+	return "Saved to the project config: every request of this project asks for it."
+}
+
+// effortLabel is the effort in the words a report shows: an empty effort is the
+// endpoint deciding, not a level of zero.
+func effortLabel(effort string) string {
+	if effort == "" {
+		return "endpoint default"
+	}
+
+	return effort
+}

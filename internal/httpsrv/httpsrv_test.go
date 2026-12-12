@@ -355,6 +355,99 @@ func TestPageShipsTheSessionPicker(t *testing.T) {
 	}
 }
 
+// TestPageShipsTheProjectPicker guards the project surface of the web client: the
+// picker, the walk into a directory, the way back up and the switch are all in the
+// page the server ships, so a client that lists projects can also open one.
+func TestPageShipsTheProjectPicker(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	wants := []string{
+		`<button id="projects">Project</button>`,
+		"function showProjects(",
+		"function projectRow(",
+		"function upRow(",
+		"function setProject(",
+		`command("list_projects"`,
+		`command("set_project"`,
+		`case "project": (args ? setProject(args) : showProjects()); break;`,
+		`$("projects").onclick = () => showProjects();`,
+		"function showProject(",
+		`button.appendChild(icon("folder"));`,
+		"showProject(s.project);",
+		"s.project,",
+		`case "project_change":`,
+		`"model_change", "project_change", "log"]`,
+	}
+	for _, want := range wants {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+}
+
+// TestPageShipsTheSettingsSheet guards the settings surface of the web client: the
+// system prompt preset, the reasoning effort and the language scan are in the sheet
+// the Menu button opens, and the scan is no longer a button of the header.
+func TestPageShipsTheSettingsSheet(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	wants := []string{
+		`<button id="menu">Menu</button>`,
+		"function showMenu(",
+		"function pickRow(",
+		"function templateRow(",
+		"function effortRow(",
+		"function detectRow(",
+		`command("get_settings"`,
+		`command("set_lang"`,
+		`command("set_effort"`,
+		`case "effort":`,
+		`case "lang":`,
+		`$("menu").onclick = showMenu;`,
+		"Определить",
+	}
+	for _, want := range wants {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+	if strings.Contains(page, `<button id="lang">`) {
+		t.Fatal("the language scan belongs to the settings sheet, not to the header")
+	}
+}
+
+// TestPageShipsTheLiveRunMarks guards how a running call reads on screen: a call
+// that runs long breathes, and a turn of a child run opens the next row of calls
+// without printing a word of its own over the chips.
+func TestPageShipsTheLiveRunMarks(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	wants := []string{
+		".chip.running.slow { animation: chipBreath",
+		"function tickSlow(",
+		"setInterval(tickSlow, 1000);",
+		"runningSince()",
+		`if (ev.kind === "turn") return;`,
+	}
+	for _, want := range wants {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+	if strings.Contains(page, `subLine(ev.kind === "turn"`) {
+		t.Fatal("a turn of a child run must not print a line of its own")
+	}
+}
+
 // TestPageShipsTheSheet guards the chrome of the page: the sheet is a list of
 // variables a theme replaces, and the controls of the footer and of the modal are
 // drawn marks, not the browser's own widgets.

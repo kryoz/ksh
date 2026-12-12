@@ -138,6 +138,19 @@ func TestModelStreamsEvents(t *testing.T) {
 			},
 		},
 		{
+			name:  "project change names the status bar",
+			event: eventOf(t, protocol.EventProjectChange, protocol.ProjectChangeData{Project: "repo", Root: "/home/dev/repo", SessionPath: "/s.jsonl"}),
+			check: func(t *testing.T, m Model) {
+				if m.status.project != "repo" {
+					t.Fatalf("project = %q, want repo", m.status.project)
+				}
+				status := ansi.Strip(m.statusBar())
+				if !strings.Contains(status, "repo") {
+					t.Fatalf("status bar = %q, want the project name in it", status)
+				}
+			},
+		},
+		{
 			name:  "turn end feeds the status bar",
 			event: turnEndEvent(t, "stop", provider.Usage{PromptTokens: 120, CompletionTokens: 30, CacheReadTokens: 90}),
 			check: func(t *testing.T, m Model) {

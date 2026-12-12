@@ -46,10 +46,11 @@ func LoadPrimaryLang(paths ...string) (string, error) {
 
 // WritePrimaryLang stores the primary language in one config file. Every other
 // key of the file is kept byte for byte, so a hand-edited config survives the
-// command that touches one key of it.
+// command that touches one key of it. An empty language removes the key: the
+// project asks for no language profile, which is the template switched off.
 func WritePrimaryLang(path, language string) error {
 	name := strings.TrimSpace(language)
-	if !validLangName(name) {
+	if name != "" && !validLangName(name) {
 		return fmt.Errorf("invalid language name %q: use letters, digits, dot, dash or underscore", language)
 	}
 
@@ -62,12 +63,15 @@ func WritePrimaryLang(path, language string) error {
 		return fmt.Errorf("reading config %s: %w", path, err)
 	}
 
-	value, err := json.Marshal(name)
-	if err != nil {
-		return fmt.Errorf("encoding %s: %w", PrimaryLangKey, err)
+	if name == "" {
+		delete(fields, PrimaryLangKey)
+	} else {
+		value, err := json.Marshal(name)
+		if err != nil {
+			return fmt.Errorf("encoding %s: %w", PrimaryLangKey, err)
+		}
+		fields[PrimaryLangKey] = value
 	}
-	fields[PrimaryLangKey] = value
-
 	out, err := json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding config %s: %w", path, err)

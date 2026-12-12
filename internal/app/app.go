@@ -16,8 +16,6 @@ import (
 	"time"
 
 	"github.com/kryoz/ksh/internal/analysis"
-	"github.com/kryoz/ksh/internal/anchor"
-	"github.com/kryoz/ksh/internal/blackhole"
 	"github.com/kryoz/ksh/internal/child"
 	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/core"
@@ -28,7 +26,6 @@ import (
 	"github.com/kryoz/ksh/internal/rtk"
 	"github.com/kryoz/ksh/internal/session"
 	"github.com/kryoz/ksh/internal/tools"
-	"github.com/kryoz/ksh/internal/web"
 )
 
 // sessionExt is the file extension that marks a session file of a family.
@@ -46,32 +43,59 @@ type Options struct {
 	Analyze     core.Analyzer
 }
 
-// App owns the running agent and its parts.
+// App owns the running agent and its parts. Agent and Todos are stable for the
+// life of the app: a project switch swaps the parts inside them, so every client
+// that holds the agent keeps working across a switch.
 type App struct {
-	Agent   *core.Agent
-	Catalog *config.Catalog
-	Model   provider.Model
+	Agent *core.Agent
 
 	// Todos holds the session todo list the todo tool reads and commits; it
-	// hydrates from the active session branch on every session switch.
+	// hydrates from the active session branch on every session switch, and from
+	// the session of every project a switch opens.
 	Todos *tools.TodoStore
 
-	// root, globalDir and projectDir are kept so a new session can name the
-	// next file of the same project family, and so /detect-lang knows which
-	// config file to write.
-	root       string
-	globalDir  string
-	projectDir string
+	// mu guards proj: the transport loop reads the project of the app while a
+	// switch replaces it.
+	mu   sync.Mutex
+	proj *project
 
-	// servers holds the language servers of this project, if any are running.
-	servers *lsp.Manager
-	// optimizer is the rtk feature: command rewriting and output compaction.
-	optimizer *rtk.Optimizer
-	// compactor is the blackhole feature: deterministic compaction and recall.
-	compactor *blackhole.Feature
-	// runner is the research mode: the child agent builder the /research
-	// command and the research tool share.
-	runner *child.Runner
+	// analyzer is the pre-flight hook the child runners of every project share.
+	analyzer core.Analyzer
+}
+
+// Root returns the project directory the app runs on.
+func (a *App) Root() string {
+	return a.current().root
+}
+
+// Catalog returns the model catalog of the open project. It is a method, not a
+// field, because a project switch replaces the catalog the models come from.
+func (a *App) Catalog() *config.Catalog {
+	return a.current().catalog
+}
+
+// Model returns the model the agent runs on.
+func (a *App) Model() provider.Model {
+	return a.Agent.Model()
+}
+
+// current returns the project the app is running on.
+func (a *App) current() *project {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.proj
+}
+
+// swap makes proj the app's project and returns the one it replaced.
+func (a *App) swap(proj *project) *project {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	previous := a.proj
+	a.proj = proj
+
+	return previous
 }
 
 // Session returns the session the agent is writing to. It is a method, not a
@@ -83,96 +107,14 @@ func (a *App) Session() *session.Session {
 
 // New builds an app for the given project root.
 func New(opts Options) (*App, error) {
-	root := opts.Root
-	if root == "" {
-		root = "."
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, fmt.Errorf("resolving project root: %w", err)
-	}
+	// The todo list and its reminders are not project-bound: one store holds the
+	// list of the conversation the agent is in, and the notes it speaks ride the
+	// tail of every project's requests, so a switch keeps the voice and replaces
+	// only the list.
+	todos := tools.NewTodoStore()
 
-	globalDir, projectDir := config.DefaultPaths(absRoot)
-	catalog, err := config.LoadCatalog(
-		filepath.Join(globalDir, "models.json"),
-		filepath.Join(projectDir, "models.json"),
-	)
+	proj, err := buildProject(opts, todos)
 	if err != nil {
-		return nil, err
-	}
-
-	model, err := pickModel(catalog, opts.ModelID)
-	if err != nil {
-		return nil, err
-	}
-
-	// The optimizer is built before the prompt: its guidance rides in the
-	// tooling layer, so the prompt has to know what the feature will do.
-	rtkConfig, err := config.LoadRTK(
-		filepath.Join(globalDir, "config.json"),
-		filepath.Join(projectDir, "config.json"),
-	)
-	if err != nil {
-		return nil, err
-	}
-	optimizer := rtk.New(rtkConfig)
-	optimizer.SetConfigPaths(existingConfigPaths(globalDir, projectDir)...)
-
-	// The compaction feature is read here for the same reason: its guidance
-	// rides in the tooling layer, and its tool joins the tool schema.
-	blackholeConfig, err := config.LoadBlackhole(
-		filepath.Join(globalDir, "config.json"),
-		filepath.Join(projectDir, "config.json"),
-	)
-	if err != nil {
-		return nil, err
-	}
-	// The child-run modes are read here for the same reason: the tools they
-	// reach the model through join the tool schema, so the prompt names them
-	// in the same layer.
-	researchConfig, err := config.LoadResearch(
-		filepath.Join(globalDir, "config.json"),
-		filepath.Join(projectDir, "config.json"),
-	)
-	if err != nil {
-		return nil, err
-	}
-	todoistConfig, err := config.LoadTodoist(
-		filepath.Join(globalDir, "config.json"),
-		filepath.Join(projectDir, "config.json"),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	// The language profile is configuration too: read once at startup, so one
-	// session carries one system prompt and the cached prefix does not move.
-	primaryLang, err := config.LoadPrimaryLang(
-		filepath.Join(globalDir, "config.json"),
-		filepath.Join(projectDir, "config.json"),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	compiler := prompt.New(prompt.Options{
-		GlobalDir:   globalDir,
-		ProjectDir:  projectDir,
-		Root:        absRoot,
-		LenientVars: opts.LenientVars,
-		Model:       model,
-		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig)),
-		PrimaryLang: primaryLang,
-	})
-
-	sess, err := openSession(globalDir, absRoot, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	backend, err := provider.For(model)
-	if err != nil {
-		_ = sess.Close()
 		return nil, err
 	}
 
@@ -181,130 +123,40 @@ func New(opts Options) (*App, error) {
 		analyzer = DefaultAnalyzer()
 	}
 
-	servers, err := newServers(globalDir, projectDir, absRoot)
-	if err != nil {
-		_ = sess.Close()
-
-		return nil, err
-	}
-	anchors := anchor.NewRegistry()
-	checks := &languageChecks{servers: servers}
-
-	// The read tool is built out of the registry list because its vision reader
-	// points at the agent, which is wired after the registry exists.
-	reader := tools.NewRead(absRoot, anchors)
-	todos := tools.NewTodoStore()
-	todoTool := tools.NewTodo(todos)
-	// The reminders watch the store the tool writes: their notes ride the tail
-	// of the request, so a model that leaves the list behind is called back
-	// without a byte moving in the cached prefix.
 	reminders := tools.NewTodoReminders(todos)
-	registry := tools.NewRegistry(
-		reader,
-		tools.NewGrep(absRoot, "", anchors),
-		tools.NewFind(absRoot, ""),
-		tools.NewReplace(absRoot, anchors),
-		tools.NewReplaceMatch(absRoot, anchors),
-		tools.NewInsert(absRoot, anchors),
-		tools.NewUndo(absRoot, anchors),
-		tools.NewWrite(absRoot, anchors),
-		todoTool,
-		tools.NewBash(absRoot, "", 0).WithRewriter(optimizer.Rewriter()),
-	)
-	if servers.Enabled() {
-		registry.Add(tools.NewDiagnostics(absRoot, checks))
-	}
-
-	pages, err := newWeb(globalDir, projectDir)
-	if err != nil {
-		_ = sess.Close()
-
-		return nil, err
-	}
-	if pages.Config().Enabled {
-		registry.Add(tools.NewWebFetch(pages))
-		if pages.Configured() {
-			registry.Add(tools.NewWebSearch(pages))
-		}
-	}
 
 	agent := core.New(core.Config{
-		Model:     model,
-		Provider:  backend,
-		Session:   sess,
-		Tools:     registry,
-		Compiler:  compiler,
+		Model:     proj.model,
+		Provider:  proj.provider,
+		Session:   proj.session,
+		Tools:     proj.tools,
+		Compiler:  proj.compiler,
 		Analyze:   analyzer,
-		Notify:    checks,
-		Optimize:  optimizer,
+		Notify:    proj.checks,
+		Optimize:  proj.optimizer,
 		Reminders: reminders,
 		Tail:      reminders.MidRun,
 		Speed:     provider.ProbeSpeed,
 	})
 
-	// The read tool ships an image only when the running model sees images, and
-	// the model is switched mid-session, so the flag is read through the agent.
-	reader.WithVision(func() bool { return provider.SupportsVision(agent.Model()) })
 	// The todo store saves through the agent, so a session swap never leaves it
 	// writing into a closed file; the list of the opened session hydrates here.
 	todos.WithSave(todoSaver(agent))
-	hydrateTodos(todos, sess)
-	// The compaction feature reads the session through the agent, so /new and
-	// /resume leave it pointed at the file the agent writes to. Its tool joins
-	// the registry the agent already holds.
-	compactor := blackhole.New(blackholeConfig, agent.Session)
-	if blackholeConfig.Enabled {
-		registry.Add(tools.NewRecall(recallSource{feature: compactor}))
-	}
-	// The child runners ride on the agent they run against, so they are built
-	// after the wiring. The research tool joins the registry the agent already
-	// holds; the todoist reaches the model through the todo tool's run op.
-	childOpts := child.Options{
-		Root:        absRoot,
-		GlobalDir:   globalDir,
-		ProjectDir:  projectDir,
-		SessionsDir: sessionsDir(globalDir),
-		// A child run's tool results enter its own history, which is the whole of
-		// its context: without the parent's compaction one wide grep costs the run
-		// a hundred kilotokens, and every later request of the run pays for it.
-		Optimize: optimizer,
-		Analyze:  analyzer,
-	}
-	runner := child.New(agent, child.ResearchRole(), researchConfig, childOpts, nil)
-	if researchConfig.Enabled {
-		registry.Add(tools.NewResearch(childSource{runner: runner}))
-	}
-	// A todoist edits files, so its run gets the post-edit checks the parent's edits get.
-	todoistOpts := childOpts
-	todoistOpts.Notify = checks
-	todoist := child.New(agent, child.TodoistRole(), todoistConfig, todoistOpts, nil)
-	if todoistConfig.Enabled {
-		todoTool.WithRunner(childSource{runner: todoist})
-	}
+	hydrateTodos(todos, proj.session)
+	// The child runners and the tools that reach the model through them ride on
+	// the agent, so they join the registry only once the agent exists.
+	proj.wire(agent, analyzer)
+	recordProject(proj.globalDir, proj.root)
 
-	return &App{
-		Agent:      agent,
-		Catalog:    catalog,
-		Model:      model,
-		Todos:      todos,
-		runner:     runner,
-		root:       absRoot,
-		globalDir:  globalDir,
-		projectDir: projectDir,
-		servers:    servers,
-		optimizer:  optimizer,
-		compactor:  compactor,
-	}, nil
+	return &App{Agent: agent, Todos: todos, proj: proj, analyzer: analyzer}, nil
 }
 
-// Close releases the session file and stops the language servers.
+// Close releases the session file and stops the language servers of the project
+// the app is on.
 func (a *App) Close() error {
-	sessionErr := a.Session().Close()
-
-	serverErr := error(nil)
-	if a.servers != nil {
-		serverErr = a.servers.Close()
-	}
+	proj := a.current()
+	sessionErr := proj.session.Close()
+	serverErr := proj.servers.Close()
 	if sessionErr != nil {
 		return sessionErr
 	}
@@ -316,21 +168,22 @@ func (a *App) Close() error {
 // explains switches and savings in words, and every client shows the same
 // lines without knowing the shape of a config struct.
 func (a *App) RTK(ctx context.Context, action string) (json.RawMessage, error) {
+	optimizer := a.current().optimizer
 	var text string
 
 	switch action {
 	case "", "show":
-		text = a.optimizer.Status(ctx)
+		text = optimizer.Status(ctx)
 	case "path":
-		text = strings.Join(a.optimizer.ConfigPaths(), "\n")
+		text = strings.Join(optimizer.ConfigPaths(), "\n")
 	case "verify":
-		text = a.optimizer.Verify(ctx)
+		text = optimizer.Verify(ctx)
 	case "stats":
-		text = a.optimizer.Stats()
+		text = optimizer.Stats()
 	case "clear-stats":
-		text = a.optimizer.ClearStats()
+		text = optimizer.ClearStats()
 	case "reset":
-		text = a.optimizer.Reset()
+		text = optimizer.Reset()
 	case "help":
 		text = rtk.Usage()
 	default:
@@ -343,34 +196,6 @@ func (a *App) RTK(ctx context.Context, action string) (json.RawMessage, error) {
 	}
 
 	return raw, nil
-}
-
-// newWeb builds the web layer for the project: the search backend and the page
-// reader, from the merged configuration and the environment overrides.
-func newWeb(globalDir, projectDir string) (*web.Service, error) {
-	configured, err := config.LoadWeb(
-		filepath.Join(globalDir, "config.json"),
-		filepath.Join(projectDir, "config.json"),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return web.NewService(configured), nil
-}
-
-// newServers loads the language server configuration and builds a manager for
-// the project. Servers start lazily on the first check, so this is cheap.
-func newServers(globalDir, projectDir, root string) (*lsp.Manager, error) {
-	configured, err := config.LoadLSP(
-		filepath.Join(globalDir, "config.json"),
-		filepath.Join(projectDir, "config.json"),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return lsp.NewManager(root, configured), nil
 }
 
 // languageChecks adapts the language server manager to the two hooks the
@@ -483,10 +308,7 @@ func openSession(globalDir, root string, opts Options) (*session.Session, error)
 // restart. The file is not written here: a session that stays empty leaves no
 // file behind.
 func (a *App) NewSession() (string, error) {
-	dir, prefix, err := a.family()
-	if err != nil {
-		return "", err
-	}
+	dir, prefix := a.family()
 
 	return a.openAsSession(newSessionPath(dir, prefix))
 }
@@ -495,16 +317,13 @@ func (a *App) NewSession() (string, error) {
 // project-relative slash paths. It backs the list_files command, so the terminal
 // and the web client offer the same candidates.
 func (a *App) ListFiles(ctx context.Context) ([]string, error) {
-	return files.New(a.root, "").Load(ctx)
+	return files.New(a.Root(), "").Load(ctx)
 }
 
 // ListSessions describes every session file of this project, newest first,
 // marking the one the agent writes to. It backs the list_sessions command.
 func (a *App) ListSessions() ([]session.Summary, error) {
-	dir, prefix, err := a.family()
-	if err != nil {
-		return nil, err
-	}
+	dir, prefix := a.family()
 
 	return session.List(dir, prefix, a.activePath())
 }
@@ -513,10 +332,7 @@ func (a *App) ListSessions() ([]session.Summary, error) {
 // It backs the delete_session command. The file the agent writes to is refused:
 // a session the user is in is not a row to throw away.
 func (a *App) DeleteSession(path string) (string, error) {
-	dir, prefix, err := a.family()
-	if err != nil {
-		return "", err
-	}
+	dir, prefix := a.family()
 
 	return session.Delete(dir, prefix, path, a.activePath())
 }
@@ -525,10 +341,7 @@ func (a *App) DeleteSession(path string) (string, error) {
 // agent writes to, and reports how many went. It backs the delete_all_sessions
 // command.
 func (a *App) DeleteSessions() (int, error) {
-	dir, prefix, err := a.family()
-	if err != nil {
-		return 0, err
-	}
+	dir, prefix := a.family()
 
 	return session.DeleteAll(dir, prefix, a.activePath())
 }
@@ -536,10 +349,7 @@ func (a *App) DeleteSessions() (int, error) {
 // ResumeSession switches the running agent to an existing session file of this
 // project and returns its path. It backs the resume_session command.
 func (a *App) ResumeSession(path string) (string, error) {
-	dir, prefix, err := a.family()
-	if err != nil {
-		return "", err
-	}
+	dir, prefix := a.family()
 
 	// Only a file of this project's family can be opened: the command carries a
 	// path from a client, and the agent must not be steered into an arbitrary
@@ -552,16 +362,11 @@ func (a *App) ResumeSession(path string) (string, error) {
 	return a.openAsSession(abs)
 }
 
-// family resolves the session directory and the name prefix of this project.
-func (a *App) family() (dir, prefix string, err error) {
-	root, err := filepath.Abs(a.root)
-	if err != nil {
-		return "", "", fmt.Errorf("resolving project root: %w", err)
-	}
+// family resolves the session directory and the name prefix of the open project.
+func (a *App) family() (dir, prefix string) {
+	proj := a.current()
 
-	dir, prefix = sessionFamily(a.globalDir, root)
-
-	return dir, prefix, nil
+	return sessionFamily(proj.globalDir, proj.root)
 }
 
 // activePath is the file the agent writes to, empty when it has none.

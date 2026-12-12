@@ -240,10 +240,16 @@ func (m Model) statusBar() string {
 		state = s.warning(glyphRunning + " running")
 	}
 
-	kept := []string{
+	// The project leads the line: it is the answer to "which directory am I in",
+	// and a switch moves it under the running client.
+	kept := make([]string, 0, 3)
+	if m.status.project != "" {
+		kept = append(kept, s.heading(m.status.project))
+	}
+	kept = append(kept,
 		s.paint(colorStyle(colorModel), m.status.modelID),
 		state,
-	}
+	)
 	if summary := usageSummary(m.status.usage); summary != "" {
 		kept = append(kept, s.dim(summary))
 	}
@@ -419,6 +425,60 @@ func renderModels(models []provider.Model) string {
 		fmt.Fprintf(&b, "    %-24s provider %-10s context %d cache %s\n",
 			clipped(model.ID, 24), clipped(model.Provider, 10), model.ContextWindow, model.CacheFormat)
 	}
+	return b.String()
+}
+
+// renderSettings is the settings report: what the open project runs on and what a
+// client can pick, with the two commands that change them.
+func renderSettings(data settingsResponse) string {
+	var b strings.Builder
+	language := data.Language
+	if language == "" {
+		language = "none"
+	}
+	fmt.Fprintf(&b, "\n  language template: %s\n", language)
+	fmt.Fprintf(&b, "    %s\n", strings.Join(data.Languages, " | "))
+	effort := data.Effort
+	if effort == "" {
+		effort = "endpoint default"
+	}
+	fmt.Fprintf(&b, "  reasoning effort: %s\n", effort)
+	fmt.Fprintf(&b, "    %s\n", strings.Join(data.Efforts, " | "))
+	b.WriteString("  /lang <language> picks a template, /effort <level> picks an effort")
+
+	return b.String()
+}
+
+// renderProjects is the list the project picker answered: the recents of this
+// install first, then the directories of the browsed path. The path it prints is
+// what "/project <path>" opens.
+func renderProjects(list projectListResponse) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n  projects in %s\n", list.At)
+	for _, ref := range list.Recent {
+		note := ""
+		switch {
+		case ref.Active:
+			note = "  (open)"
+		case !ref.Exists:
+			note = "  (missing)"
+		}
+		fmt.Fprintf(&b, "    recent  %s%s\n", clipped(ref.Path, 60), note)
+	}
+	for _, dir := range list.Dirs {
+		mark := " "
+		if dir.Project {
+			mark = "*"
+		}
+		fmt.Fprintf(&b, "    %s      %s\n", mark, clipped(dir.Path, 66))
+	}
+	if list.Parent != "" {
+		fmt.Fprintf(&b, "    ..      %s\n", list.Parent)
+	}
+	if len(list.Dirs) == 0 && len(list.Recent) == 0 {
+		b.WriteString("    no directories to pick\n")
+	}
+
 	return b.String()
 }
 

@@ -24,11 +24,12 @@ func (s recallSource) Recall(query string, page int) (string, error) {
 // feature names the operation in its own errors, so the message is not repeated
 // here.
 func (a *App) Compact(ctx context.Context) (json.RawMessage, error) {
-	if !a.compactor.Config().Enabled {
+	compactor := a.current().compactor
+	if !compactor.Config().Enabled {
 		return nil, fmt.Errorf("compaction is switched off: set blackhole.enabled in config.json")
 	}
 
-	report, err := a.compactor.Compact(ctx)
+	report, err := compactor.Compact(ctx)
 	if err != nil {
 		return nil, err
 	}

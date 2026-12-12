@@ -17,6 +17,7 @@ import (
 	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/httpsrv"
 	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/transport"
 	"github.com/kryoz/ksh/internal/tui"
 )
@@ -107,6 +108,12 @@ func (c *cli) clientOptions(backend []string) (tui.Options, error) {
 		return tui.Options{}, fmt.Errorf("resolving project root: %w", err)
 	}
 
+	// The client reads $VISUAL and $EDITOR from the environment, and the backend
+	// it spawns inherits what the project env files set.
+	if _, err := config.LoadEnv(absRoot); err != nil {
+		return tui.Options{}, err
+	}
+
 	globalDir, projectDir := config.DefaultPaths(absRoot)
 	editor, err := config.LoadEditor(
 		filepath.Join(globalDir, "config.json"),
@@ -182,13 +189,15 @@ func (c *cli) serveCommand() *cobra.Command {
 
 			deps := transport.Deps{
 				Agent:      application.Agent,
-				Catalog:    application.Catalog,
+				Catalog:    projectCatalog{app: application},
 				Sessions:   application,
 				RTK:        application,
 				Research:   application,
 				DetectLang: application,
 				Compact:    application,
 				Files:      application,
+				Project:    application,
+				Settings:   application,
 			}
 			hub := transport.NewHub(ctx, application.Agent.Events())
 
@@ -236,6 +245,23 @@ func (c *cli) serveCommand() *cobra.Command {
 	cmd.Flags().StringVar(&token, "token", "", "access token for the web client (generated when empty)")
 	cmd.Flags().BoolVar(&allowBash, "allow-bash", false, "let the web client run shell commands")
 	return cmd
+}
+
+// projectCatalog reads the model catalog of the project the app is on. A project
+// switch replaces that catalog, so the dispatcher asks the app instead of the
+// catalog it was handed at startup.
+type projectCatalog struct {
+	app *app.App
+}
+
+// Get implements transport.ModelCatalog.
+func (c projectCatalog) Get(id string) (provider.Model, bool) {
+	return c.app.Catalog().Get(id)
+}
+
+// List implements transport.ModelCatalog.
+func (c projectCatalog) List() []provider.Model {
+	return c.app.Catalog().List()
 }
 
 // randomToken returns a 128 bit hex token for the web client.
@@ -347,7 +373,7 @@ func (c *cli) modelsCommand() *cobra.Command {
 			defer func() { _ = application.Close() }()
 
 			out := cmd.OutOrStdout()
-			for _, model := range application.Catalog.List() {
+			for _, model := range application.Catalog().List() {
 				_, _ = fmt.Fprintf(out, "%s\t%s\twindow=%d\tcache=%s\tvision=%t\n",
 					model.ID, model.Provider, model.ContextWindow, model.CacheFormat, model.Vision)
 			}

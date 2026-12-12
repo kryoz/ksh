@@ -72,6 +72,11 @@ const (
 	pendingDeleteSessions = "delete_all_sessions"
 	pendingMessages       = "get_messages"
 	pendingHistoryTail    = "get_messages_tail"
+	pendingListProjects   = "list_projects"
+	pendingSetProject     = "set_project"
+	pendingSetEffort      = "set_effort"
+	pendingSetLang        = "set_lang"
+	pendingSettings       = "get_settings"
 )
 
 // deleteAllMark stands in pendingDelete for a delete-all that is waiting for its
@@ -161,6 +166,9 @@ type status struct {
 	// speed is the last rates the endpoint of the model reported, kept between
 	// turns so the line does not blink out when the engine goes idle.
 	speed provider.Speed
+	// project is the name of the project directory the agent runs on: the client
+	// seeds it from the root it was started with and a project switch moves it.
+	project string
 }
 
 // analyzeResponse is the data of an analyze_request response.
@@ -207,6 +215,49 @@ type detectLangResponse struct {
 	Config   string `json:"config"`
 	Profile  bool   `json:"profile"`
 	Text     string `json:"text"`
+}
+
+// settingResponse is the data of a settings response: the report is rendered by
+// the server, so the client prints it as it arrives.
+type settingResponse struct {
+	Text string `json:"text"`
+}
+
+// settingsResponse is the data of a get_settings response: the settings the open
+// project runs on, and the vocabulary a client picks from.
+type settingsResponse struct {
+	Language  string   `json:"language"`
+	Languages []string `json:"languages"`
+	Effort    string   `json:"effort"`
+	Efforts   []string `json:"efforts"`
+}
+
+// projectResponse is the data of a set_project response: the report is rendered
+// by the server, so the client prints it as it arrives.
+type projectResponse struct {
+	Root        string `json:"root"`
+	SessionPath string `json:"session_path"`
+	Model       string `json:"model"`
+	Text        string `json:"text"`
+}
+
+// projectListResponse is the data of a list_projects response: the directories a
+// client can pick as the project, with the recents of this install.
+type projectListResponse struct {
+	Root   string `json:"root"`
+	At     string `json:"at"`
+	Parent string `json:"parent"`
+	Dirs   []struct {
+		Path    string `json:"path"`
+		Name    string `json:"name"`
+		Project bool   `json:"project"`
+	} `json:"dirs"`
+	Recent []struct {
+		Path   string `json:"path"`
+		Name   string `json:"name"`
+		Exists bool   `json:"exists"`
+		Active bool   `json:"active"`
+	} `json:"recent"`
 }
 
 // setModelResponse is the data of a set_model response.
@@ -448,6 +499,13 @@ func newModel(client *Client, title, root, editor string, stdin io.Reader) Model
 	input.SetHeight(minComposerLines)
 	input.Focus()
 
+	// The status line names the project the client was started in; a project
+	// switch moves it with the event the server emits.
+	project := ""
+	if root != "" {
+		project = filepath.Base(root)
+	}
+
 	return Model{
 		client:    client,
 		keys:      newKeyMap(),
@@ -456,7 +514,7 @@ func newModel(client *Client, title, root, editor string, stdin io.Reader) Model
 		wheel:     newWheelRamp(),
 		input:     input,
 		pending:   make(map[string]string),
-		status:    status{modelID: title},
+		status:    status{modelID: title, project: project},
 		history:   history{index: -1},
 		loadFiles: func() ([]string, error) { return files.New(root, "").Load(context.Background()) },
 		editor:    editor,
@@ -982,6 +1040,26 @@ func (m *Model) runSlash(text string) tea.Cmd {
 	case "detect-lang":
 		m.notice = "scanning the project for its primary language"
 		m.send(protocol.CmdDetectLang, pendingDetectLang, nil)
+	case "lang":
+		if args == "" {
+			m.send(protocol.CmdGetSettings, pendingSettings, nil)
+		} else {
+			m.send(protocol.CmdSetLang, pendingSetLang, protocol.SetLangParams{Language: args})
+		}
+	case "effort":
+		if args == "" {
+			m.send(protocol.CmdGetSettings, pendingSettings, nil)
+		} else {
+			m.send(protocol.CmdSetEffort, pendingSetEffort, protocol.SetEffortParams{Effort: args})
+		}
+	case "project":
+		if args == "" {
+			m.notice = "listing the projects of this machine"
+			m.send(protocol.CmdListProjects, pendingListProjects, nil)
+		} else {
+			m.notice = "switching the project: " + args
+			m.send(protocol.CmdSetProject, pendingSetProject, protocol.ProjectParams{Path: args})
+		}
 	case "compact":
 		m.notice = "compacting the session"
 		m.send(protocol.CmdCompact, pendingCompact, nil)
@@ -1182,6 +1260,11 @@ func (m *Model) handleEvent(event protocol.Event) tea.Cmd {
 		if decodeData(event.Data, &data) {
 			m.status.modelID = data.Model
 		}
+	case protocol.EventProjectChange:
+		var data protocol.ProjectChangeData
+		if decodeData(event.Data, &data) {
+			m.status.project = data.Project
+		}
 	case protocol.EventLog:
 		var data protocol.LogData
 		if decodeData(event.Data, &data) && (data.Level == "error" || data.Level == "warn") {
@@ -1254,6 +1337,32 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		if decodeData(response.Data, &data) {
 			m.appendRaw(data.Text)
 			m.notice = "primary language: " + data.Language
+		}
+	case pendingSettings:
+		var data settingsResponse
+		if decodeData(response.Data, &data) {
+			m.appendRaw(renderSettings(data))
+		}
+	case pendingSetLang, pendingSetEffort:
+		var data settingResponse
+		if decodeData(response.Data, &data) {
+			m.appendRaw(data.Text)
+		}
+	case pendingListProjects:
+		var data projectListResponse
+		if decodeData(response.Data, &data) {
+			m.appendRaw(renderProjects(data))
+			m.notice = "projects of " + data.At + ": /project <path> opens one"
+		}
+	case pendingSetProject:
+		var data projectResponse
+		if decodeData(response.Data, &data) {
+			// The conversation moved to another project: the transcript of the one
+			// left behind is not this session's history any more.
+			m.setTodo("")
+			m.clearTranscript()
+			m.appendRaw(data.Text)
+			m.notice = "project: " + data.Root
 		}
 	case pendingListModels:
 		var models []provider.Model
@@ -2221,6 +2330,39 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 		l.printf("\n[detect-lang] scanning the project\n")
 		l.setPending(id, pendingDetectLang)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdDetectLang})
+	case "lang", "effort":
+		if args == "" {
+			l.printf("\n[%s] current settings\n", name)
+			l.setPending(id, pendingSettings)
+			l.send(client, protocol.Command{ID: id, Type: protocol.CmdGetSettings})
+
+			return false
+		}
+		l.printf("\n[%s] %s\n", name, oneLine(args, -1))
+		if name == "lang" {
+			l.setPending(id, pendingSetLang)
+			l.send(client, protocol.Command{ID: id, Type: protocol.CmdSetLang,
+				Params: paramsOf(protocol.SetLangParams{Language: args})})
+
+			return false
+		}
+		l.setPending(id, pendingSetEffort)
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdSetEffort,
+			Params: paramsOf(protocol.SetEffortParams{Effort: args})})
+
+		return false
+	case "project":
+		if args == "" {
+			l.printf("\n[project] listing the projects of this machine\n")
+			l.setPending(id, pendingListProjects)
+			l.send(client, protocol.Command{ID: id, Type: protocol.CmdListProjects})
+
+			return false
+		}
+		l.printf("\n[project] switching to %s\n", oneLine(args, -1))
+		l.setPending(id, pendingSetProject)
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdSetProject,
+			Params: paramsOf(protocol.ProjectParams{Path: args})})
 	case "compact":
 		l.printf("\n[compact] folding the live window into a summary\n")
 		l.setPending(id, pendingCompact)
@@ -2319,6 +2461,11 @@ func (l *linePrinter) printEvent(event protocol.Event) {
 		if decodeData(event.Data, &data) {
 			l.printf("[model] %s\n", data.Model)
 		}
+	case protocol.EventProjectChange:
+		var data protocol.ProjectChangeData
+		if decodeData(event.Data, &data) {
+			l.printf("[project] %s (%s)\n", data.Project, data.Root)
+		}
 	case protocol.EventLog:
 		var data protocol.LogData
 		if decodeData(event.Data, &data) && (data.Level == "error" || data.Level == "warn") {
@@ -2365,6 +2512,28 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		var data detectLangResponse
 		if decodeData(response.Data, &data) {
 			l.print(data.Text + "\n")
+		}
+	case pendingSettings:
+		var data settingsResponse
+		if decodeData(response.Data, &data) {
+			l.print(renderSettings(data) + "\n")
+		}
+	case pendingSetLang, pendingSetEffort:
+		var data settingResponse
+		if decodeData(response.Data, &data) {
+			l.print(data.Text + "\n")
+		}
+	case pendingListProjects:
+		var data projectListResponse
+		if decodeData(response.Data, &data) {
+			l.print(renderProjects(data))
+			l.printf("  /project <path> opens one\n")
+		}
+	case pendingSetProject:
+		var data projectResponse
+		if decodeData(response.Data, &data) {
+			l.print(data.Text + "\n")
+			l.printf("[project] open: %s\n", data.Root)
 		}
 	case pendingListModels:
 		var models []provider.Model

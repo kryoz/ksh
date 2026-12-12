@@ -124,6 +124,17 @@ func TestRules(t *testing.T) {
 				return plan
 			}(), "root /srv/app, session started 2024-05-06"),
 		},
+		{
+			name: "K001 date in a context file is clean", code: analysis.CodeVolatilePrefix,
+			plan: withLayerText(func() prompt.Plan {
+				plan := basePlan()
+				plan.Layers[0].Slot = prompt.SlotContext
+				plan.Layers[0].Scope = prompt.ScopeProject
+				plan.Layers[0].Path = "/proj/AGENTS.md"
+				return plan
+			}(), "gate node up since 2024-05-06"),
+			wantFired: false,
+		},
 
 		// K002 prefix hash changed.
 		{

@@ -66,6 +66,9 @@ rtk {id, action: "show"|"path"|"verify"|"stats"|"clear-stats"|"reset"|"help"}
 research {id, goal, scope, report}
 detect_lang {id}
 list_files {id}                                   -> {files, count}; get_commands отвечает ещё и таблицей слэш-команд
+list_projects {id, path}                          set_project {id, path}
+get_settings {id}                                 -> {language, languages, effort, efforts}
+set_lang {id, language}                           set_effort {id, effort}
 ```
 
 События MVP:
@@ -78,7 +81,7 @@ request_report        <- структурная аналитика перед о
 cache_report          <- факт: cache_read/cache_write токены, hit/miss
 speed_report          <- факт: скорости префила и декода, которые отдал эндпоинт
                         модели (strata, gufo, llama.cpp)
-queue_update, model_change, compaction_start, compaction_end
+queue_update, model_change, project_change, compaction_start, compaction_end
 extension_ui_request, extension_log
 ```
 
@@ -95,31 +98,86 @@ extension_ui_request, extension_log
 `tool_update` несёт последнюю строку вывода идущего вызова; прямой `bash` шлёт его
 с `id` команды, потому что у него нет `tool_start`.
 
+
+`set_project` меняет проект на лету: у открытой директории собираются конфигурация
+`.ksh` и `~/.ksh`, промпт (слоты, `AGENTS.md`, профиль языка, заметки фич), инструменты,
+привязанные к корню, семья сессий этого проекта и её каталог моделей — ровно как при
+пуске `ksh` в этой директории. Обмен атомарен с ходом агента, как и подмена файла
+сессии: идущий ход переключению отказывает, потому что его промпт, инструменты и файл
+сессии принадлежат оставленному проекту. Префикс кеша при этом новый по построению:
+открытый проект начинает сессию с собственным слепком environment-слоя.
+`list_projects` отдаёт директории для выбора и недавние проекты из
+`~/.ksh/projects.json`, который харнес ведёт сам.
+ Имя открытого проекта — последний элемент корня: `get_state` отдаёт его в поле
+`project`, а сам обмен отдаёт событием `project_change` с именем, корнем и файлом
+новой сессии, поэтому статусная строка клиента следует за переключением, сделанным
+и в другом клиенте.
+
+`get_settings` — один ответ, из которого клиенты строят свои ручки: язык-шаблон
+системного промпта открытого проекта, усилие рассуждения идущей модели и оба списка
+значений. `set_lang` пишет `primaryProjectLang` в конфиг проекта (тот же ключ, что и
+`detect_lang`) и пересобирает компилятор открытого проекта на его `ChildOptions`:
+метка времени environment-слоя передаётся новому компилятору, поэтому префикс кеша
+меняет только сам шаблон, а не часы; пустой язык убирает ключ. `set_effort` пишет ключ `reasoningEffort` конфига проекта и
+тут же двигает идущую модель (`core.Agent.SetEffort`, событие `model_change` с полем
+`effort`, он же в `get_state`): выбор переживает перезапуск и говорит за весь проект,
+а пустое усилие ключ убирает — проект перестаёт перекрывать значение модели, и поле
+`reasoning_effort` в запросе не появляется вовсе, эндпоинт остаётся при своём решении.
+Список выше и есть ответ `get_commands`: таблица одна, и новая команда добавляется в
+оба места — в `transport.Dispatcher.Dispatch` и в этот ответ. Таблица слэш-команд у
+`protocol.SlashCommands` такая же единственная: по ней TUI дополняет и печатает,
+`get_commands` отдаёт её всем остальным клиентам, web-страница строит из неё меню.
+Клиент вправе принять алиас команд из таблицы (`/exit` для `/quit`) и не вправе
+выдумать команду свою. `run_command` объявлен в `internal/protocol` и попадает в ветку
+`default`: он не подключён, и описывать его как рабочий нельзя.
+
+Транспорты делят один `transport.Hub` — единственного потребителя канала событий
+агента: stdio-клиент и N web-потоков читают одно и то же разветвление. У каждого
+подписчика своя ограниченная очередь, и при переполнении она теряет старейшие события,
+а не паркует агента; потери подписчик считает. Долгие команды (`bash`, `research`,
+`detect_lang`, `rtk`, `analyze_request`, `list_files`, `set_lang`) на обоих транспортах
+уходят на собственную горутину, чтобы клиент, который их послал, мог послать ещё и
+`abort`; короткие сохраняют порядок. HTTP-транспорт слушает только loopback: токен на
+каждом запросе, проверка Origin, список разрешённых `Host` против DNS rebinding, и
+`bash` отказывает без флага `--allow-bash`.
+
 ## 4. Пакеты
 
 ```
 go.mod                                  module github.com/kryoz/ksh  (go 1.27.0, toolchain go1.27.4)
-cmd/ksh/                                main: режимы tui | serve | print | json | analyze
+cmd/ksh/                                main: режимы tui | serve | print | analyze | models
 internal/protocol/                      записи, JSONL-кодек, id-корреляция
 internal/core/                          цикл агента, очереди steer/follow_up, отмена
-internal/session/                       JSONL-дерево, ветки, компрессия
+internal/session/                       append-only JSONL-дерево, ветки, компрессия, custom-записи
 internal/prompt/                        слои, слоты, {{ var }}, план кеширования
 internal/langdetect/                    основной язык проекта по исходникам
-internal/analysis/                      правила, репорт, вердикт
-internal/provider/                      openai-совместимый, anthropic, llama.cpp, fake
-internal/tools/                         read, grep, find, replace, write, bash, lsp_diagnostics, todo
-internal/lsp/                           JSON-RPC по stdio, языковые серверы, кэш диагностик
-internal/ext/                           API расширений, шина событий, реестр
-internal/transport/                     диспетчер команд, stdio, вещатель событий
-internal/httpsrv/                       SSE-поток событий и POST команд для web-клиента
-internal/files/                         индекс файлов проекта (TUI и web дополняют @ по нему)
-internal/config/                        ~/.ksh и .ksh, models.json
-extensions/                             Go-расширения (монорепо)
-docs/DESIGN.md
+internal/analysis/                      правила K001-K012 + K014, репорт, вердикт
+internal/provider/                      openai-совместимый SSE (qwen/openai/responses/llama.cpp/vllm/
+                                        ollama/strata/gufo), fake; флаг vision на модель
+internal/tools/                         read, grep, find, replace, replace_match, insert,
+                                        undo_last_change, write, bash, lsp_diagnostics, web_search,
+                                        web_fetch, research, todo, recall
+internal/anchor/                        якоря строк: xxh32, выдача, реестр показанного, правки
+internal/lsp/                           LSP по stdio, пул серверов, окно диагностик
+internal/web/                           поиск SearXNG и выдача страницы с guard на приватные адреса
+internal/child/                         дочерние прогоны, одна задача на прогон: research на своём
+                                        контексте, todoist на префиксе родителя
+internal/rtk/                           перекоманда через `rtk rewrite`, конвейер компакции вывода,
+                                        метрики экономии
+internal/blackhole/                     детерминированная компакция сессии + recall по сырой истории
+internal/transport/                     диспетчер команд, stdio-сервер, вещатель событий
+internal/httpsrv/                       SSE-поток событий и POST команд, встроенная web-страница
+internal/files/                         индекс файлов проекта для @-дополнения, общий у TUI и web
+internal/config/                        ~/.ksh и .ksh, models.json, lsp, web, rtk, blackhole,
+                                        research, todoist, editor
+internal/app/                           сборка всех частей вместе
+internal/tui/                           клиент на bubbletea
+internal/probe/                         черновик для предпросмотра промпта, не поставляется
+docs/DESIGN.md                          архитектура; docs/CONFIG.md — индекс ключей настройки
 ```
 
 Конвенции: `ctx` первым параметром везде, где есть IO; ошибки оборачивать
-`fmt.Errorf("doing X: %w", err)`; логирование один раз на границе через zap; никаких `init()`
+`fmt.Errorf("doing X: %w", err)`; логирование один раз на границе через логгер харнеса; никаких `init()`
 и пакетных мутабельных переменных — реестр расширений строится явным списком конструкторов.
 
 ## 5. Системный промпт (требование 3)
@@ -189,6 +247,9 @@ head (идентичность агента и правила выбора ин�
 работы и формы ответа. Он звучит, только когда файла слота нет ни в одной области,
 и заменяется им целиком, по образцу head. Протокол инструментов
 не заменяется ничем и приклеивается после всего авторского.
+Шаблон языка — тот же слот `system`: встроенный профиль языка (`go`, `c`, `php`,
+`android`) входит в него первым слоем, и `set_lang` (`/lang`) выбирает его вручную,
+пишая `primaryProjectLang`; пустой язык убирает слой, оставляя авторские файлы.
 Политика слияния по слоту: части идут в порядке `[global, project]`, только существующие файлы,
 склейка `"\n\n"`. Проектный файл не затирает глобальный, а дополняет его. Полный перевод
 глобального текста на проектный делается явным `include` (см. 5.3), а не магией перезаписи.
@@ -509,7 +570,7 @@ type Signal struct {
 
 | Код | Проверка | Severity | Fix в репорте |
 |---|---|---|---|
-| K001 | волатильное в кэшируемом префиксе (дата, UUID, домашний путь) | block | перенести в хвост; слой `pinned` не трогается |
+| K001 | волатильное в кэшируемом префиксе (дата, UUID, домашний путь) | block | перенести в хвост; слой `pinned` и файлы контекста не трогаются: `AGENTS.md` — данные, шаблон на них не работает, дата в них статична |
 | K002 | хэш префикса изменился с прошлого хода | warn | назвать слой-виновник |
 | K003 | схемы инструментов > 25% промпта | warn | деактивировать инструменты |
 | K004 | история > 70% окна | warn | компрессия |
@@ -786,14 +847,20 @@ type Tool struct {
 
 ```
 ~/.ksh/SYSTEM_HEAD.md  SYSTEM.md  APPEND_SYSTEM.md
-~/.ksh/config.json     vars, модель, режимы, пороги аналитики, редактор, секции research и todoist
+~/.ksh/config.json     vars, модель, режимы, пороги аналитики, редактор, секции lsp, web, rtk, blackhole, research и todoist
 ~/.ksh/models.json     каталог и эндпоинты
+~/.ksh/.env            глобальные переменные окружения
 ~/.ksh/sessions/       JSONL-сессии
 .ksh/SYSTEM_HEAD.md    SYSTEM.md  APPEND_SYSTEM.md
 .ksh/config.json       vars проекта, узкий набор инструментов для локальной модели,
                        primaryProjectLang (пишет /detect-lang, читает компилятор промпта)
 .ksh/models.json       проектные эндпоинты
+.env  .envrc           переменные окружения проекта в корне: .env поверх глобальных,
+                     .envrc поверх .env; читаются до config.json
 ```
+
+Индекс ключей этих файлов — где какой ключ читается, его дефолт и переключатель
+окружения — ведётся отдельно в `docs/CONFIG.md`.
 
 ## 12. Этапы
 
