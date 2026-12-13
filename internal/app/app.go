@@ -157,11 +157,25 @@ func (a *App) Close() error {
 	proj := a.current()
 	sessionErr := proj.session.Close()
 	serverErr := proj.servers.Close()
+	mcpErr := proj.mcpServers.Close()
 	if sessionErr != nil {
 		return sessionErr
 	}
+	if serverErr != nil {
+		return serverErr
+	}
 
-	return serverErr
+	return mcpErr
+}
+
+// MCPReport is what the MCP servers of the project have to say about the start:
+// which were skipped and why. The lines go to the user, never to the model.
+func (a *App) MCPReport() []string {
+	if proj := a.current(); proj != nil && proj.mcpServers != nil {
+		return proj.mcpServers.Report()
+	}
+
+	return nil
 }
 
 // RTK answers the /rtk command. The report is pre-rendered text: the feature
@@ -305,12 +319,22 @@ func openSession(globalDir, root string, opts Options) (*session.Session, error)
 
 // NewSession starts a fresh session in place, returning its path. It backs the
 // new_session command: a running client gets a clean conversation without a
-// restart. The file is not written here: a session that stays empty leaves no
-// file behind.
+// restart, and the project reads its configuration from disk again for it, the
+// way a project switch does, so an edit made while the client ran is in force for
+// the new conversation. The file is not written here: a session that stays empty
+// leaves no file behind.
 func (a *App) NewSession() (string, error) {
-	dir, prefix := a.family()
+	// The project is read once: the family the file is named for and the root the
+	// rebuild runs on must be the same project, and a switch from another client
+	// must not slip between the two reads.
+	proj := a.current()
+	path := newSessionPath(sessionFamily(proj.globalDir, proj.root))
 
-	return a.openAsSession(newSessionPath(dir, prefix))
+	if _, err := a.reopenProject(proj.root, path, "starting a new session", false); err != nil {
+		return "", err
+	}
+
+	return path, nil
 }
 
 // ListFiles returns the project files a client completes @ mentions from, as
@@ -347,9 +371,13 @@ func (a *App) DeleteSessions() (int, error) {
 }
 
 // ResumeSession switches the running agent to an existing session file of this
-// project and returns its path. It backs the resume_session command.
+// project and returns its path. It backs the resume_session command. The project
+// is read from disk again for the opened conversation, the way /new reads it.
 func (a *App) ResumeSession(path string) (string, error) {
-	dir, prefix := a.family()
+	// One read of the project: the family the path is checked against and the root
+	// the rebuild runs on must be the same project.
+	proj := a.current()
+	dir, prefix := sessionFamily(proj.globalDir, proj.root)
 
 	// Only a file of this project's family can be opened: the command carries a
 	// path from a client, and the agent must not be steered into an arbitrary
@@ -359,7 +387,11 @@ func (a *App) ResumeSession(path string) (string, error) {
 		return "", err
 	}
 
-	return a.openAsSession(abs)
+	if _, err := a.reopenProject(proj.root, abs, "resuming a session", false); err != nil {
+		return "", err
+	}
+
+	return abs, nil
 }
 
 // family resolves the session directory and the name prefix of the open project.
@@ -377,34 +409,6 @@ func (a *App) activePath() string {
 	}
 
 	return current.Path()
-}
-
-// openAsSession opens path as the agent's session and closes the file the agent
-// used before, so a running client switches conversations without a restart. A
-// turn in progress refuses the switch: its messages would be split over two
-// files, and the todo list of the replaced conversation would be swapped under it.
-func (a *App) openAsSession(path string) (string, error) {
-	sess, err := session.Open(path)
-	if err != nil {
-		return "", err
-	}
-
-	previous, ok := a.Agent.TrySetSession(sess)
-	if !ok {
-		_ = sess.Close()
-
-		return "", errors.New("a turn is running: abort it before switching the session file")
-	}
-	// The todo list belongs to the conversation: the new branch's list replaces
-	// the old one, and a fresh session starts empty.
-	hydrateTodos(a.Todos, sess)
-	if previous != nil {
-		if err := previous.Close(); err != nil {
-			return sess.Path(), fmt.Errorf("switching session file: %w", err)
-		}
-	}
-
-	return sess.Path(), nil
 }
 
 // sessionFamily returns the directory of a project's sessions and the name

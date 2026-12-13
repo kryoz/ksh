@@ -1,0 +1,15 @@
+{
+  "default": "qwen-flash-next",
+  "models": [
+    {
+      "id": "qwen-flash-next",
+      "provider": "strata",
+      "baseURL": "http://ai:8000/v1",
+      "apiKeyEnv": "KSH_STRATA_API_KEY",
+      "contextWindow": 524288,
+      "maxOutput": 32768,
+      "cacheFormat": "qwen",
+      "vision": true
+    }
+  ]
+}

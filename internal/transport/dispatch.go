@@ -93,6 +93,8 @@ type Settings interface {
 	Lang() (string, []string)
 	SetLang(language string) (json.RawMessage, error)
 	SetEffort(effort string) (json.RawMessage, error)
+	// SetDefaultModel stores a model as the default of the global catalog.
+	SetDefaultModel(id string) (json.RawMessage, error)
 }
 
 // FileLister answers the list_files command: the project files a client
@@ -311,6 +313,10 @@ func (d *Dispatcher) messages(cmd protocol.Command) (any, string, string) {
 	return page, "", ""
 }
 
+// setModel switches the running model and, when the payload asks for it, stores
+// it as the default of the global catalog. The switch happens first: a client
+// that asked for the save still gets the model it picked, and a refusal to write
+// the file is reported on top of it.
 func (d *Dispatcher) setModel(cmd protocol.Command) (any, string, string) {
 	var params protocol.SetModelParams
 	if err := json.Unmarshal(cmd.Params, &params); err != nil {
@@ -321,7 +327,30 @@ func (d *Dispatcher) setModel(cmd protocol.Command) (any, string, string) {
 		return nil, "unknown_model", fmt.Sprintf("model %q is not in the catalog", params.Model)
 	}
 	d.deps.Agent.SetModel(model)
-	return map[string]any{"model": model.ID}, "", ""
+
+	data := map[string]any{"model": model.ID}
+	if !params.Save {
+		return data, "", ""
+	}
+	if d.deps.Settings == nil {
+		return nil, "unsupported", "the default model cannot be saved in this server"
+	}
+	report, err := d.deps.Settings.SetDefaultModel(model.ID)
+	if err != nil {
+		data["saved"] = false
+		data["error"] = err.Error()
+
+		return data, "", ""
+	}
+	var saved struct {
+		Config string `json:"config"`
+	}
+	if json.Unmarshal(report, &saved) == nil && saved.Config != "" {
+		data["config"] = saved.Config
+	}
+	data["saved"] = true
+
+	return data, "", ""
 }
 
 func (d *Dispatcher) analyze() (any, string, string) {

@@ -414,6 +414,8 @@ func TestModelSlashCommands(t *testing.T) {
 	}{
 		{name: "inspector", input: "/inspector", wantType: protocol.CmdAnalyzeRequest, wantParams: `{"dry_run":true}`},
 		{name: "model", input: "/model gpt-4o", wantType: protocol.CmdSetModel, wantParams: `{"model":"gpt-4o"}`},
+		{name: "model with the default flag", input: "/model gpt-4o --default",
+			wantType: protocol.CmdSetModel, wantParams: `{"model":"gpt-4o","save":true}`},
 		{name: "models", input: "/models", wantType: protocol.CmdListModels},
 		{name: "bash", input: "/bash ls -la", wantType: protocol.CmdBash, wantParams: `{"command":"ls -la"}`},
 		{name: "new", input: "/new", wantType: protocol.CmdNewSession},

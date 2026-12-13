@@ -120,3 +120,69 @@ func TestLoadCatalogRejectsBrokenJSON(t *testing.T) {
 		t.Fatal("LoadCatalog() expected error for broken JSON")
 	}
 }
+
+// TestWriteDefaultModel pins the default key of a catalog file: the write replaces
+// that one key, keeps the model entries and every other key of the file, and the
+// result loads back as the default the command stored.
+func TestWriteDefaultModel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		file  string
+		id    string
+		want  string
+		keep  string
+		fails bool
+	}{
+		{name: "the default replaces the old one",
+			file: `{"default":"old","models":[{"id":"old","provider":"qwen"},{"id":"new","provider":"qwen"}]}`,
+			id:   "new", want: "new", keep: `"models"`},
+		{name: "a file without a default gains one",
+			file: `{"models":[{"id":"only","provider":"qwen"}]}`,
+			id:   "only", want: "only", keep: `"models"`},
+		{name: "an empty id is refused",
+			file:  `{"models":[{"id":"only","provider":"qwen"}]}`,
+			id:    "  ",
+			fails: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			path := filepath.Join(dir, "models.json")
+			if test.file != "" {
+				write(t, dir, "models.json", test.file)
+			}
+
+			err := config.WriteDefaultModel(path, test.id)
+			if test.fails {
+				if err == nil {
+					t.Fatal("WriteDefaultModel() error = nil, want a refusal")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("WriteDefaultModel() error = %v", err)
+			}
+
+			catalog, err := config.LoadCatalog(path)
+			if err != nil {
+				t.Fatalf("LoadCatalog() error = %v", err)
+			}
+			if got := catalog.DefaultID(); got != test.want {
+				t.Fatalf("DefaultID() = %q, want %q", got, test.want)
+			}
+
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("ReadFile() error = %v", err)
+			}
+			if test.keep != "" && !strings.Contains(string(data), test.keep) {
+				t.Fatalf("the file is %s, want it to keep %s", data, test.keep)
+			}
+		})
+	}
+}

@@ -15,6 +15,7 @@ import (
 type stubSettings struct {
 	gotLang   string
 	gotEffort string
+	gotModel  string
 }
 
 func (s *stubSettings) Lang() (string, []string) {
@@ -33,6 +34,12 @@ func (s *stubSettings) SetEffort(effort string) (json.RawMessage, error) {
 	return json.RawMessage(`{"effort":"` + effort + `"}`), nil
 }
 
+func (s *stubSettings) SetDefaultModel(id string) (json.RawMessage, error) {
+	s.gotModel = id
+
+	return json.RawMessage(`{"model":"` + id + `","config":"/tmp/models.json"}`), nil
+}
+
 // TestServeSettingsCommands covers the settings commands on a server with a
 // settings stub wired in: the payload reaches the app, the words that stand for
 // "nothing" reach it as the empty value, and the effort words that mean "the
@@ -46,6 +53,7 @@ func TestServeSettingsCommands(t *testing.T) {
 		want       string
 		wantLang   string
 		wantEffort string
+		wantModel  string
 	}{
 		{name: "settings report the language templates and the effort vocabulary",
 			line: `{"id":"1","type":"get_settings"}`, want: `"languages"`},
@@ -61,6 +69,9 @@ func TestServeSettingsCommands(t *testing.T) {
 			want: "high", wantEffort: "high"},
 		{name: "default is the effort switched off",
 			line: `{"id":"1","type":"set_effort","params":{"effort":"default"}}`, wantEffort: ""},
+		{name: "the save flag reaches the app as the default model",
+			line: `{"id":"1","type":"set_model","params":{"model":"test-model","save":true}}`,
+			want: `"saved":true`, wantModel: "test-model"},
 	}
 
 	for _, test := range tests {
@@ -86,6 +97,9 @@ func TestServeSettingsCommands(t *testing.T) {
 				}
 				if strings.Contains(test.line, "set_effort") && stub.gotEffort != test.wantEffort {
 					t.Fatalf("the app got effort %q, want %q", stub.gotEffort, test.wantEffort)
+				}
+				if strings.Contains(test.line, `"save":true`) && stub.gotModel != test.wantModel {
+					t.Fatalf("the app got the default model %q, want %q", stub.gotModel, test.wantModel)
 				}
 
 				return

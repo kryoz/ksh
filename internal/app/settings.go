@@ -125,6 +125,40 @@ func (a *App) SetEffort(effort string) (json.RawMessage, error) {
 	return raw, nil
 }
 
+// SetDefaultModel stores a model id as the default of the global catalog, so a
+// run started without --model opens on it. The id must be declared by the global
+// catalog file itself: the loader refuses a default that file does not know, and
+// a default written into a file that lacks the model would stop the next run.
+func (a *App) SetDefaultModel(id string) (json.RawMessage, error) {
+	name := strings.TrimSpace(id)
+	path := filepath.Join(a.current().globalDir, "models.json")
+
+	declared, err := config.LoadCatalog(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := declared.Get(name); !ok {
+		return nil, fmt.Errorf("model %q is not in the global catalog %s", name, path)
+	}
+
+	if err := config.WriteDefaultModel(path, name); err != nil {
+		return nil, err
+	}
+
+	raw, err := json.Marshal(map[string]any{
+		"model":  name,
+		"config": path,
+		"text": "default model: " + name +
+			"\nconfig: " + path +
+			"\nSaved to the global catalog: a run without --model opens on it.",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encoding the default model report: %w", err)
+	}
+
+	return raw, nil
+}
+
 // effortSavedNote is the line that says what the saved value does: a saved effort
 // speaks for the project, a removed key hands the choice back to the model.
 func effortSavedNote(effort string) string {

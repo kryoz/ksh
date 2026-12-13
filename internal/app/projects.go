@@ -67,49 +67,10 @@ func (a *App) SetProject(path string) (json.RawMessage, error) {
 		return nil, fmt.Errorf("%s is already the open project", root)
 	}
 
-	// The environment of the project being left goes with it: the keys its env
-	// files applied are taken back before the new project applies its own, so a
-	// key the old project set and the new one leaves unset is not left behind.
-	leaving := a.current()
-	leaving.env.Clear()
-
-	proj, err := buildProject(Options{Root: root}, a.Todos)
+	proj, err := a.reopenProject(root, "", "switching the project", true)
 	if err != nil {
-		leaving.env.Restore()
 		return nil, err
 	}
-	// The features join the new registry before it becomes the agent's, so the
-	// first request of the new project sees the tool list it will keep.
-	proj.wire(a.Agent, a.analyzer)
-
-	if !a.Agent.TrySetProject(proj.parts()) {
-		_ = proj.close()
-		proj.env.Clear()
-		leaving.env.Restore()
-
-		return nil, errors.New("a turn is running: abort it before switching the project")
-	}
-
-	// The todo list belongs to the conversation: the list of the project being
-	// opened replaces the one being left.
-	hydrateTodos(a.Todos, proj.session)
-
-	// The model carries over when the new project's catalog knows it; a catalog
-	// that does not starts the agent on its own default.
-	model, known := proj.catalog.Get(a.Agent.Model().ID)
-	if !known {
-		model = proj.model
-	}
-	previous := a.swap(proj)
-	if model.ID != a.Agent.Model().ID {
-		a.Agent.SetModel(model)
-	}
-	// Every client learns the new project from the event: the name goes into its
-	// status line, the session file into the transcript.
-	a.Agent.AnnounceProject(root, proj.session.Path())
-	// The files and the language servers of the project being left go with it.
-	_ = previous.close()
-	recordProject(proj.globalDir, root)
 
 	raw, err := json.Marshal(map[string]any{
 		"root":         root,
@@ -126,6 +87,64 @@ func (a *App) SetProject(path string) (json.RawMessage, error) {
 	}
 
 	return raw, nil
+}
+
+// reopenProject reads the project of root from disk again and swaps every
+// project-bound part into the agent at once, opening sessionPath as its session
+// file. A project switch and a session rotation are the same event from two
+// sides: both begin a conversation, so both read the configuration, the prompt
+// files and the MCP servers again, and an edit a running conversation must not
+// see is in force for the new one. A turn in progress refuses the swap, and the
+// project being left keeps its configuration and its environment.
+func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*project, error) {
+	// The environment of the project being left goes with it: the keys its env
+	// files applied are taken back before the new project applies its own, so a
+	// key the old project set and the new one leaves unset is not left behind.
+	leaving := a.current()
+	leaving.env.Clear()
+
+	proj, err := buildProject(Options{Root: root, SessionPath: sessionPath}, a.Todos)
+	if err != nil {
+		leaving.env.Restore()
+
+		return nil, err
+	}
+	// The features join the new registry before it becomes the agent's, so the
+	// first request of the new project sees the tool list it will keep.
+	proj.wire(a.Agent, a.analyzer)
+
+	if !a.Agent.TrySetProject(proj.parts()) {
+		_ = proj.close()
+		proj.env.Clear()
+		leaving.env.Restore()
+
+		return nil, fmt.Errorf("a turn is running: abort it before %s", action)
+	}
+
+	// The todo list belongs to the conversation: the list of the conversation
+	// being opened replaces the one being left.
+	hydrateTodos(a.Todos, proj.session)
+
+	// The model carries over when the new project's catalog knows it; a catalog
+	// that does not starts the agent on its own default.
+	model, known := proj.catalog.Get(a.Agent.Model().ID)
+	if !known {
+		model = proj.model
+	}
+	previous := a.swap(proj)
+	if model.ID != a.Agent.Model().ID {
+		a.Agent.SetModel(model)
+	}
+	if announce {
+		// Every client learns the new project from the event: the name goes into its
+		// status line, the session file into the transcript.
+		a.Agent.AnnounceProject(root, proj.session.Path())
+	}
+	// The files and the language servers of the project being left go with it.
+	_ = previous.close()
+	recordProject(proj.globalDir, root)
+
+	return proj, nil
 }
 
 // ListProjects answers the list_projects command: the directories a client can

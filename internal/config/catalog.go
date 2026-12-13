@@ -4,6 +4,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -195,6 +196,43 @@ func (c *Catalog) put(entry ModelEntry) {
 	}
 }
 
+// WriteDefaultModel stores a model id as the default of one catalog file. Every
+// other key of the file is kept, so the model entries survive the command that
+// touches the default of them. The id is written as it comes: the caller checks
+// it against the catalog, which is where the model was picked from.
+func WriteDefaultModel(path, id string) error {
+	name := strings.TrimSpace(id)
+	if name == "" {
+		return errors.New("model id is required")
+	}
+
+	fields := map[string]json.RawMessage{}
+	if data, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return fmt.Errorf("parsing catalog %s: %w", path, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("reading catalog %s: %w", path, err)
+	}
+
+	value, err := json.Marshal(name)
+	if err != nil {
+		return fmt.Errorf("encoding the default of %s: %w", path, err)
+	}
+	fields["default"] = value
+
+	out, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding catalog %s: %w", path, err)
+	}
+	out = append(out, '\n')
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("creating the catalog directory of %s: %w", path, err)
+	}
+
+	return writeConfigAtomic(path, out)
+}
 func resolveKey(entry ModelEntry) string {
 	if entry.APIKeyEnv != "" {
 		return os.Getenv(entry.APIKeyEnv)

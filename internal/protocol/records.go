@@ -162,9 +162,12 @@ type MessagesPage struct {
 // wire type, so a client decodes a history without importing the provider.
 type Message = provider.Message
 
-// SetModelParams is the payload of CmdSetModel.
+// SetModelParams is the payload of CmdSetModel. Save asks for the model to be
+// stored as the default of the global catalog as well, so the next run without
+// --model opens on it.
 type SetModelParams struct {
 	Model string `json:"model"`
+	Save  bool   `json:"save,omitempty"`
 }
 
 // SetLangParams is the payload of CmdSetLang. An empty language asks for no
@@ -243,7 +246,7 @@ type SlashCommandSpec struct {
 func SlashCommands() []SlashCommandSpec {
 	return []SlashCommandSpec{
 		{Name: "inspector", Help: "cached prompt, layers, analytics"},
-		{Name: "model", Args: "<id>", Help: "switch the model"},
+		{Name: "model", Args: "<id> [--default]", Help: "switch the model; --default saves it to the global catalog"},
 		{Name: "models", Help: "list the model catalog"},
 		{Name: "effort", Args: "[minimal|low|medium|high|default]", Help: "reasoning effort of the model; default lets the endpoint decide"},
 		{Name: "bash", Args: "<command>", Help: "run a shell command"},
@@ -251,7 +254,7 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "doctor", Args: "[show|fix]", Help: "external programs the harness calls: check them, install the missing ones"},
 		{Name: "research", Args: "<goal>", Help: "investigate on a child agent, read-only"},
 		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
-		{Name: "lang", Args: "[go|c|php|android|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},
+		{Name: "lang", Args: "[go|c|php|android|sysops|frontend|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},
 		{Name: "project", Args: "[path]", Help: "switch the project: /project picks a directory, /project <path> opens it"},
 		{Name: "compact", Help: "fold the old conversation into a deterministic summary; recall reads it back"},
 		{Name: "new", Help: "start a fresh session"},

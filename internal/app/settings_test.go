@@ -65,6 +65,73 @@ func TestAppReasoningEffort(t *testing.T) {
 	}
 }
 
+// TestAppDefaultModel pins the default model of an install: the command writes the
+// key of the global catalog, a later run without --model opens on it, and a model
+// the global catalog does not declare is refused, because a default that file does
+// not know stops the loader.
+func TestAppDefaultModel(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	globalDir := filepath.Join(home, ".ksh")
+	if err := os.MkdirAll(globalDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	catalog := `{"default":"demo","models":[
+		{"id":"demo","provider":"fake","contextWindow":4096,"maxOutput":64},
+		{"id":"other","provider":"fake","contextWindow":4096,"maxOutput":64}
+	]}`
+	if err := os.WriteFile(filepath.Join(globalDir, "models.json"), []byte(catalog), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	if got := application.Model().ID; got != "demo" {
+		t.Fatalf("Model() = %q, want the catalog default", got)
+	}
+
+	raw, err := application.SetDefaultModel("other")
+	if err != nil {
+		t.Fatalf("SetDefaultModel() error = %v", err)
+	}
+	if !strings.Contains(string(raw), `"model":"other"`) {
+		t.Fatalf("the report is %s, want the saved model", raw)
+	}
+
+	saved, err := os.ReadFile(filepath.Join(globalDir, "models.json"))
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if !strings.Contains(string(saved), `"default": "other"`) {
+		t.Fatalf("the catalog is %s, want the saved default", saved)
+	}
+	if !strings.Contains(string(saved), `"id": "other"`) {
+		t.Fatalf("the catalog is %s, want the model entries kept", saved)
+	}
+
+	// The next run of the install opens on the saved default.
+	next, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = next.Close() }()
+
+	if got := next.Model().ID; got != "other" {
+		t.Fatalf("the next run opened on %q, want the saved default", got)
+	}
+
+	if _, err := application.SetDefaultModel("missing"); err == nil {
+		t.Fatal("SetDefaultModel(missing) error = nil, want a refusal")
+	}
+}
+
 // readProjectConfig returns the project config file as text.
 func readProjectConfig(t *testing.T, root string) string {
 	t.Helper()

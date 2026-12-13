@@ -466,16 +466,17 @@ header button.icon:hover svg { color: var(--accent); }
 <header>
   <span class="dot" id="runstate"></span>
   <select id="models" title="model"></select>
+  <button id="modelsDefault" class="icon" title="make the selected model the default" aria-label="make the selected model the default"></button>
+  <button id="menu" class="icon" title="menu" aria-label="menu"></button>
+  <button id="projects">Project</button>
   <button id="new">New session</button>
   <button id="sessions">Sessions</button>
-  <button id="projects">Project</button>
-  <button id="inspector">Inspector</button>
-  <button id="menu">Menu</button>
   <button id="theme" class="icon" title="theme" aria-label="theme"></button>
   <span class="grow"></span>
   <span class="state" id="speed" title="token rates"></span>
   <span class="state" id="ctx" title="context window"></span>
   <span class="state" id="status">connecting</span>
+  <button id="inspector">Inspector</button>
 </header>
 <main>
   <div id="transcript"></div>
@@ -539,7 +540,8 @@ const ICONS = {
   auto: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18M12 3a9 9 0 0 1 0 18",
   folder: "M3 6h6l2 2h10v11H3z",
   up: "M12 19V5M5 12l7-7 7 7",
-};
+  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z",
+}
 
 // TOOL_ICON is the mark of a tool call. A call the page does not know takes the
 // hammer, so every chip carries a tool mark.
@@ -557,7 +559,7 @@ const TOOL_ICON = {
   lsp_diagnostics: "search",
   web_search: "globe",
   web_fetch: "globe",
-  todo: "list",
+  todo: "list"
 };
 
 // FILE_TOOL is the set of calls whose chip carries the file name on its face.
@@ -1963,6 +1965,9 @@ function refreshCtx() {
 // projectRoot is the directory behind the project name in the header: the state
 // carries the name, the switch and the project_change event carry the path.
 let projectRoot = "";
+// currentModel is the model the agent runs on, kept so a rebuilt list of models
+// keeps pointing at it instead of falling back to the first of the catalog.
+let currentModel = "";
 
 // showProject names the project in the header. The button keeps its folder mark:
 // a control that renamed itself to a bare directory name reads as a label, and
@@ -1981,6 +1986,10 @@ function refreshState() {
     if (!r.success) return;
     const s = r.data;
     running = !!s.running;
+    // The select follows the running model: the list is built once, and the state
+    // read is what keeps the mark on the model the agent actually uses.
+    currentModel = s.model || currentModel;
+    if (currentModel) $("models").value = currentModel;
     $("runstate").className = "dot" + (s.running ? " on" : "");
     showProject(s.project);
     $("status").textContent = [
@@ -2005,6 +2014,9 @@ function loadModels() {
       option.textContent = m.id;
       select.appendChild(option);
     });
+    // The select shows the model the agent runs on, not the first of the list:
+    // a rebuilt list without this reads as a switch that never happened.
+    if (currentModel) select.value = currentModel;
   });
 }
 
@@ -2100,7 +2112,16 @@ function runSlash(line) {
 
   switch (name) {
     case "inspector": command("analyze_request").then(done); break;
-    case "model": command("set_model", { model: args }).then(done); loadModels(); break;
+    case "model": {
+      // The same words as the terminal: the id, and --default to store it as the
+      // default of the global catalog.
+      const words = args.split(/\s+/).filter(Boolean);
+      const save = words.includes("--default");
+      const id = words.find((w) => w !== "--default") || "";
+      if (!id) { meta("usage: /model <id> [--default]", "error"); break; }
+      command("set_model", { model: id, save }).then(done);
+      break;
+    }
     case "models": command("list_models").then(done); break;
     case "effort":
       command("set_effort", { effort: args }).then((r) => { done(r); refreshState(); });
@@ -2273,21 +2294,28 @@ function newSession() {
 }
 
 // showProjects is the project picker: the recents of this install and the
-// directories of the browsed path. One click opens a directory as the project;
-// the mark beside the row walks into the directory instead.
+// directories of the browsed path, each under its own heading. One click opens a
+// directory as the project; the mark beside the row walks into the directory
+// instead.
 function showProjects(path) {
   return command("list_projects", { path: path || "" }).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
     const data = r.data;
+    const recent = data.recent || [];
+    const dirs = data.dirs || [];
     const body = $("modalBody");
     body.textContent = "";
     body.appendChild(noteRow("open project: " + data.root + (running ? " - a turn is running" : "")));
+    if (recent.length) {
+      body.appendChild(sectionTitle("recent"));
+      recent.forEach((ref) => body.appendChild(
+        projectRow(ref.path, ref.name, ref.name + (ref.active ? " (open)" : (ref.exists ? "" : " (missing)")), ref.active)));
+    }
+    body.appendChild(sectionTitle("directories in " + data.at));
     if (data.parent) body.appendChild(upRow(data.parent));
-    (data.recent || []).forEach((ref) => body.appendChild(
-      projectRow(ref.path, ref.name, ref.name + (ref.active ? " (open)" : (ref.exists ? "" : " (missing)")), ref.active)));
-    (data.dirs || []).forEach((dir) => body.appendChild(
+    dirs.forEach((dir) => body.appendChild(
       projectRow(dir.path, dir.name, dir.project ? "project" : "", false)));
-    if (!(data.dirs || []).length && !(data.recent || []).length) {
+    if (!dirs.length && !recent.length) {
       body.appendChild(noteRow("no directories to pick here"));
     }
     $("modalTitle").textContent = "projects in " + data.at;
@@ -2661,6 +2689,10 @@ $("abort").appendChild(icon("stop"));
 $("attach").appendChild(icon("clip"));
 $("modalClose").appendChild(icon("close"));
 $("sessionsDeleteAll").appendChild(icon("trash"));
+// The header mark beside the model select stores the pick as the default of the
+// global catalog: the next run without --model opens on it.
+$("modelsDefault").appendChild(icon("check"));
+$("menu").appendChild(icon("gear"));
 $("send").onclick = submit;
 $("input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
@@ -2680,6 +2712,13 @@ $("inspector").onclick = () => command("analyze_request").then((r) => {
 });
 $("menu").onclick = showMenu;
 $("models").onchange = (e) => command("set_model", { model: e.target.value }).then(refreshState);
+$("modelsDefault").onclick = () => command("set_model", { model: $("models").value, save: true }).then((r) => {
+  if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+  // A refused save still leaves the pick running: the page says so, not silence.
+  if (r.data.error) { meta("default model not saved: " + r.data.error, "error"); return; }
+  meta("default model: " + r.data.model + " (" + (r.data.config || "global catalog") + ")");
+  refreshState();
+});
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
 applyTheme();
@@ -2783,6 +2822,7 @@ function apply(event) {
       refreshState();
       break;
     case "model_change":
+      currentModel = data.model;
       $("models").value = data.model;
       refreshState();
       break;

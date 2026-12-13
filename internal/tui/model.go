@@ -269,9 +269,14 @@ type projectListResponse struct {
 	} `json:"recent"`
 }
 
-// setModelResponse is the data of a set_model response.
+// setModelResponse is the data of a set_model response. Saved reports that the
+// pick was stored as the default of the global catalog, and Config names the file
+// it went into. Error carries a refusal to save: the switch itself succeeded.
 type setModelResponse struct {
-	Model string `json:"model"`
+	Model  string `json:"model"`
+	Saved  bool   `json:"saved"`
+	Config string `json:"config"`
+	Error  string `json:"error"`
 }
 
 // newSessionResponse is the data of a new_session response.
@@ -1024,11 +1029,12 @@ func (m *Model) runSlash(text string) tea.Cmd {
 	case "inspector":
 		m.send(protocol.CmdAnalyzeRequest, pendingInspector, protocol.AnalyzeParams{DryRun: true})
 	case "model":
-		if args == "" {
-			m.notice = "usage: /model <id>"
+		id, save := modelArgs(args)
+		if id == "" {
+			m.notice = "usage: /model <id> [--default]"
 			return nil
 		}
-		m.send(protocol.CmdSetModel, pendingSetModel, protocol.SetModelParams{Model: args})
+		m.send(protocol.CmdSetModel, pendingSetModel, protocol.SetModelParams{Model: id, Save: save})
 	case "models":
 		m.send(protocol.CmdListModels, pendingListModels, nil)
 	case "bash":
@@ -1399,7 +1405,7 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		var data setModelResponse
 		if decodeData(response.Data, &data) {
 			m.status.modelID = data.Model
-			m.notice = fmt.Sprintf("model set to %s", data.Model)
+			m.notice = modelNotice(data)
 		}
 	case pendingAbort:
 		m.notice = "abort sent"
@@ -2323,8 +2329,9 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 		l.setPending(id, pendingInspector)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdAnalyzeRequest, Params: paramsOf(protocol.AnalyzeParams{DryRun: true})})
 	case "model":
+		modelID, save := modelArgs(args)
 		l.setPending(id, pendingSetModel)
-		l.send(client, protocol.Command{ID: id, Type: protocol.CmdSetModel, Params: paramsOf(protocol.SetModelParams{Model: args})})
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdSetModel, Params: paramsOf(protocol.SetModelParams{Model: modelID, Save: save})})
 	case "models":
 		l.setPending(id, pendingListModels)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdListModels})
@@ -2586,6 +2593,12 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		var data setModelResponse
 		if decodeData(response.Data, &data) {
 			l.printf("[model] %s\n", data.Model)
+			if data.Saved {
+				l.printf("[model] saved as the default: %s\n", data.Config)
+			}
+			if data.Error != "" {
+				l.printf("[model] not saved: %s\n", data.Error)
+			}
 		}
 	case pendingNewSession:
 		var data newSessionResponse
@@ -2678,6 +2691,40 @@ func paramsOf(v any) json.RawMessage {
 		return nil
 	}
 	return raw
+}
+
+// modelArgs splits the arguments of /model: the model id and the --default flag
+// that stores it as the default of the global catalog. The flag may sit anywhere
+// in the arguments, so a paste with the id last still works.
+func modelArgs(args string) (string, bool) {
+	fields := strings.Fields(args)
+	save := false
+	id := ""
+
+	for _, field := range fields {
+		switch field {
+		case "--default":
+			save = true
+		case "":
+		default:
+			id = field
+		}
+	}
+
+	return id, save
+}
+
+// modelNotice is the line that reports a model switch: what the agent runs on,
+// and whether the pick was stored as the default of the global catalog.
+func modelNotice(data setModelResponse) string {
+	switch {
+	case data.Error != "":
+		return "model set to " + data.Model + ", not saved: " + data.Error
+	case data.Saved:
+		return "model set to " + data.Model + ", saved as the default in " + data.Config
+	default:
+		return "model set to " + data.Model
+	}
 }
 
 // decodeData reports whether a payload decodes into target.

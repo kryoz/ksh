@@ -50,7 +50,7 @@ of what exists today. Read the map before a change that spans packages.
    written before that rule (stand-in results, orphan results dropped). The file is
    opened for append, and a torn last line is cut at open. `Session` is
    mutex-guarded: the transport loop and the run goroutine both use it. A session
-   file is swapped only while no turn runs: `Agent.TrySetSession` answers that
+   file is swapped only while no turn runs: `Agent.TrySetProject` answers that
    check and the swap under one lock, so no client can split a running turn over
    two files. A custom entry (`entry`) carries harness state that is not a
    message: the todo list appends one snapshot per commit, and the newest on the
@@ -71,9 +71,10 @@ of what exists today. Read the map before a change that spans packages.
    trust gate and no sandbox: bash is unbounded.
 9. Prompt files are read from disk once per session and kept in memory: a slot
    file, an `include` and a context file are configuration, so an edit on disk
-   must not move the prefix under a running conversation. A new process picks
-   the change up; `/new` and `/resume` swap the session file, not the compiler,
-   so they do not re-read the prompt.
+   must not move the prefix under a running conversation. A new conversation picks
+   the change up: `/new` and `/resume` rebuild the project of the same root, so
+   the slots, `config.json`, `models.json` and the MCP servers are read again, as
+   a project switch reads them.
 10. A child run that shares the prefix shares it byte for byte: the role head rides
     in the first user message, never in the system prompt, and the tool schema
     stays the parent's - a role gates execution, not the schema. A role with

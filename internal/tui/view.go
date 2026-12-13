@@ -450,20 +450,27 @@ func renderSettings(data settingsResponse) string {
 }
 
 // renderProjects is the list the project picker answered: the recents of this
-// install first, then the directories of the browsed path. The path it prints is
-// what "/project <path>" opens.
+// install first, then the directories of the browsed path, each under its own
+// heading so the two sources read as two blocks. The path it prints is what
+// "/project <path>" opens.
 func renderProjects(list projectListResponse) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n  projects in %s\n", list.At)
-	for _, ref := range list.Recent {
-		note := ""
-		switch {
-		case ref.Active:
-			note = "  (open)"
-		case !ref.Exists:
-			note = "  (missing)"
+	if len(list.Recent) > 0 {
+		b.WriteString("\n  recent\n")
+		for _, ref := range list.Recent {
+			note := ""
+			switch {
+			case ref.Active:
+				note = "  (open)"
+			case !ref.Exists:
+				note = "  (missing)"
+			}
+			fmt.Fprintf(&b, "    %s%s\n", clipped(ref.Path, 62), note)
 		}
-		fmt.Fprintf(&b, "    recent  %s%s\n", clipped(ref.Path, 60), note)
+	}
+	if len(list.Dirs) > 0 || list.Parent != "" {
+		b.WriteString("\n  directories\n")
 	}
 	for _, dir := range list.Dirs {
 		mark := " "

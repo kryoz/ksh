@@ -124,6 +124,7 @@ func TestGuard(t *testing.T) {
 		origin     string
 		originSelf bool
 		host       string
+		anyHost    bool
 		want       int
 	}{
 		{name: "token and loopback host", token: testToken, want: http.StatusOK},
@@ -132,13 +133,14 @@ func TestGuard(t *testing.T) {
 		{name: "cross origin page", token: testToken, origin: "http://evil.example", want: http.StatusForbidden},
 		{name: "same origin page", token: testToken, originSelf: true, want: http.StatusOK},
 		{name: "rebound host", token: testToken, host: "evil.example", want: http.StatusMisdirectedRequest},
+		{name: "any host bind accepts a rebound name", token: testToken, host: "evil.example", anyHost: true, want: http.StatusOK},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			server, _ := newServer(t, httpsrv.Options{Token: testToken})
+			server, _ := newServer(t, httpsrv.Options{Token: testToken, AnyHost: test.anyHost})
 			origin := test.origin
 			if test.originSelf {
 				// A browser sends its own origin, port included.
@@ -398,7 +400,7 @@ func TestPageShipsTheSettingsSheet(t *testing.T) {
 	page := page(t, server.URL)
 
 	wants := []string{
-		`<button id="menu">Menu</button>`,
+		`<button id="menu" class="icon"`,
 		"function showMenu(",
 		"function pickRow(",
 		"function templateRow(",
@@ -465,6 +467,9 @@ func TestPageShipsTheSheet(t *testing.T) {
 		`<button id="modalClose" title="close"`,
 		`icon("close")`,
 		`function showAttachCount(`,
+		`<button id="modelsDefault"`,
+		`command("set_model", { model: $("models").value, save: true })`,
+		`if (currentModel) select.value = currentModel;`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {

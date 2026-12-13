@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -75,6 +76,58 @@ func TestSpeedSummaryColors(t *testing.T) {
 			}
 			if !test.styled && strings.Contains(got, "\x1b[") {
 				t.Fatalf("summary = %q, want no escape sequences", got)
+			}
+		})
+	}
+}
+
+// TestRenderProjectsSeparatesTheBlocks pins the project picker layout: the recents
+// of this install and the directories of the browsed path each sit under their own
+// heading, so one directory in both sources reads as two blocks and not as a
+// repeated row.
+func TestRenderProjectsSeparatesTheBlocks(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		want []string
+	}{
+		{
+			name: "recents and directories under their own headings",
+			data: `{"at":"/work","recent":[{"path":"/work/app","active":true}],"dirs":[{"path":"/work/app","project":true}]}`,
+			want: []string{
+				"projects in /work",
+				"recent",
+				"/work/app  (open)",
+				"directories",
+			},
+		},
+		{
+			name: "no recents means no empty heading",
+			data: `{"at":"/work","dirs":[{"path":"/work/app"}],"parent":"/"}`,
+			want: []string{"directories", "..      /"},
+		},
+		{
+			name: "an empty listing says so",
+			data: `{"at":"/work"}`,
+			want: []string{"no directories to pick"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var list projectListResponse
+			if err := json.Unmarshal([]byte(test.data), &list); err != nil {
+				t.Fatalf("parsing the fixture: %v", err)
+			}
+
+			got := renderProjects(list)
+			if strings.Contains(got, "recent  /") {
+				t.Fatalf("render = %q, want no per-row recent mark", got)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(got, want) {
+					t.Fatalf("render = %q, want it to contain %q", got, want)
+				}
 			}
 		})
 	}

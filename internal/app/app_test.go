@@ -341,6 +341,100 @@ func TestAppNewSessionRotatesInPlace(t *testing.T) {
 	}
 }
 
+// TestAppNewSessionReadsConfigAgain pins what a session rotation re-reads: a
+// config edit made while the client runs must stay out of the running
+// conversation and come into force for the conversation the rotation opens.
+func TestAppNewSessionReadsConfigAgain(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	cases := []struct {
+		name string
+		// edit lays the configuration change on disk while the app is running.
+		edit func(t *testing.T, root string)
+		// inForce reports the change in the running app.
+		inForce func(t *testing.T, application *app.App) bool
+	}{
+		{
+			name: "mcp server",
+			edit: func(t *testing.T, root string) {
+				writeProjectConfig(t, root, `{"mcp":{"servers":{"demo":{"command":"ksh-no-such-mcp"}}}}`)
+			},
+			inForce: func(_ *testing.T, application *app.App) bool {
+				return strings.Contains(strings.Join(application.MCPReport(), "\n"), `"demo"`)
+			},
+		},
+		{
+			name: "feature tool",
+			edit: func(t *testing.T, root string) {
+				writeProjectConfig(t, root, `{"research":{"enabled":true}}`)
+			},
+			inForce: func(_ *testing.T, application *app.App) bool {
+				_, ok := application.Agent.Tools().Get("research")
+
+				return ok
+			},
+		},
+		{
+			name: "prompt slot",
+			edit: func(t *testing.T, root string) {
+				path := filepath.Join(root, ".ksh", "SYSTEM.md")
+				if err := os.WriteFile(path, []byte("Be verbose.\n"), 0o600); err != nil {
+					t.Fatalf("writing %s: %v", path, err)
+				}
+			},
+			inForce: func(t *testing.T, application *app.App) bool {
+				return strings.Contains(compiledSystem(t, application), "Be verbose.")
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			isolateGlobalConfig(t)
+			writeProject(t, root, "demo")
+
+			application, err := app.New(app.Options{Root: root})
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			defer func() { _ = application.Close() }()
+			// The prompt files are read at the first compile: the conversation the
+			// edit lands on is one that has already compiled its prompt.
+			compiledSystem(t, application)
+
+			tc.edit(t, root)
+			if tc.inForce(t, application) {
+				t.Fatal("the edited config is in force before the rotation, want the rotation to bring it in")
+			}
+
+			if _, err := application.NewSession(); err != nil {
+				t.Fatalf("NewSession() error = %v", err)
+			}
+			if !tc.inForce(t, application) {
+				t.Fatal("NewSession() kept the config the app started with, want the edited one")
+			}
+		})
+	}
+}
+
+// compiledSystem compiles the request of the running app and returns the system
+// layers glued, which is where a prompt-slot edit shows up.
+func compiledSystem(t *testing.T, application *app.App) string {
+	t.Helper()
+
+	plan, err := application.Agent.Compiler().Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	var out strings.Builder
+	for _, layer := range plan.Layers {
+		out.WriteString(layer.Text)
+	}
+
+	return out.String()
+}
+
 func TestAppDeleteSessions(t *testing.T) {
 	// t.Setenv forbids t.Parallel: the test isolates the global config.
 	root := t.TempDir()

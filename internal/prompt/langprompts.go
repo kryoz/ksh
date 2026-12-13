@@ -8,8 +8,9 @@ import (
 )
 
 // langPrompts holds the built-in specialized system prompts, one Markdown file
-// per language. They are compiled in, not read from disk: a prompt file is
-// configuration, and a language profile must be the same text in every project.
+// per language or work domain (sysops and frontend are domains, not languages). They are
+// compiled in, not read from disk: a prompt file is configuration, and a
+// profile must be the same text in every project.
 //
 //go:embed langprompts/*.md
 var langPrompts embed.FS
@@ -41,8 +42,8 @@ func LangPrompt(lang string) (string, bool) {
 	return string(text), true
 }
 
-// LangProfiles lists the languages the harness has a built-in prompt for,
-// sorted, so a client can name them.
+// LangProfiles lists the names the harness has a built-in prompt for, sorted,
+// so a client can name them.
 func LangProfiles() []string {
 	names := make([]string, 0, 5)
 	err := fs.WalkDir(langPrompts, "langprompts", func(path string, entry fs.DirEntry, err error) error {

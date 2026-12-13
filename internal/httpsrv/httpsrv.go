@@ -48,6 +48,9 @@ type Options struct {
 	// ExtraHosts are host names the server answers on top of the loopback ones,
 	// which is how an explicit --addr bind is allowed through.
 	ExtraHosts []string
+	// AnyHost answers a request under any host name, which is what a wildcard
+	// bind needs: the name a client types is not known to the server.
+	AnyHost bool
 }
 
 // Server serves commands and events for one agent.
@@ -158,7 +161,7 @@ func (s *Server) allowedHost(r *http.Request) bool {
 		host = bare
 	}
 	host = strings.ToLower(strings.Trim(host, "[]"))
-	if loopbackHosts[host] {
+	if s.opts.AnyHost || loopbackHosts[host] {
 		return true
 	}
 

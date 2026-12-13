@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/lsp"
+	"github.com/kryoz/ksh/internal/mcp"
 	"github.com/kryoz/ksh/internal/prompt"
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/rtk"
@@ -44,6 +46,10 @@ type project struct {
 	servers   *lsp.Manager
 	checks    *languageChecks
 	optimizer *rtk.Optimizer
+
+	// The MCP servers of the project: external tools the model reaches through
+	// the tool registry, started for the whole session.
+	mcpServers *mcp.Manager
 
 	// reader and todoTool are kept because the wiring that needs the agent runs
 	// after the registry is built.
@@ -166,13 +172,23 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		model.ReasoningEffort = effort
 	}
 
+	// The MCP servers are read and started here, before the prompt: their tools
+	// join the tool schema and their guidance rides in the tooling layer, so the
+	// tool set of the session has to be settled before the prefix is built. A
+	// server that does not come up is reported at the boundary and left out.
+	mcpServers, err := newMCP(globalDir, projectDir, absRoot)
+	if err != nil {
+		return nil, err
+	}
+	mcpServers.Start(context.Background())
+
 	compiler := prompt.New(prompt.Options{
 		GlobalDir:   globalDir,
 		ProjectDir:  projectDir,
 		Root:        absRoot,
 		LenientVars: opts.LenientVars,
 		Model:       model,
-		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig)),
+		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig), mcpServers.Note()),
 		PrimaryLang: primaryLang,
 	})
 
@@ -232,6 +248,11 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		}
 	}
 
+	// The server tools join last: a name a harness tool owns stays with the
+	// harness tool, and the refusal to add is reported to the user, not to the
+	// model.
+	mcpServers.Register(registry)
+
 	return &project{
 		root:            absRoot,
 		globalDir:       globalDir,
@@ -244,6 +265,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		tools:           registry,
 		session:         sess,
 		servers:         servers,
+		mcpServers:      mcpServers,
 		checks:          checks,
 		optimizer:       optimizer,
 		reader:          reader,
@@ -320,11 +342,18 @@ func (p *project) close() error {
 	if p.servers != nil {
 		serverErr = p.servers.Close()
 	}
+	mcpErr := error(nil)
+	if p.mcpServers != nil {
+		mcpErr = p.mcpServers.Close()
+	}
 	if sessionErr != nil {
 		return sessionErr
 	}
+	if serverErr != nil {
+		return serverErr
+	}
 
-	return serverErr
+	return mcpErr
 }
 
 // newWeb builds the web layer for the project: the search backend and the page
@@ -353,4 +382,18 @@ func newServers(globalDir, projectDir, root string) (*lsp.Manager, error) {
 	}
 
 	return lsp.NewManager(root, configured), nil
+}
+
+// newMCP loads the MCP section and builds the manager of the project. The
+// servers are declared, never discovered: an empty section costs nothing.
+func newMCP(globalDir, projectDir, root string) (*mcp.Manager, error) {
+	configured, err := config.LoadMCP(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return mcp.NewManager(root, configured), nil
 }

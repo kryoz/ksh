@@ -1007,6 +1007,8 @@ func TestLanguageProfileOpensTheSystemSlot(t *testing.T) {
 		{name: "the go profile joins the slot", lang: "go", wantText: "# Go conventions"},
 		{name: "the golang alias resolves", lang: "Golang", wantText: "# Go conventions"},
 		{name: "kotlin resolves to the android profile", lang: "kotlin", wantText: "# Kotlin / Android conventions"},
+		{name: "sysops is a built-in profile of its own", lang: "sysops", wantText: "Lazy Linux (Debian/Ubuntu) system administration"},
+		{name: "frontend is a built-in profile of its own", lang: "frontend", wantText: "Minimal-diff frontend engineer"},
 		{name: "a language with no profile adds nothing", lang: "python"},
 		{name: "no language adds nothing", lang: ""},
 	}

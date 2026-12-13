@@ -22,6 +22,11 @@ import (
 	"github.com/kryoz/ksh/internal/tui"
 )
 
+// defaultWebAddr is the address a bare `ksh serve` listens on: every interface
+// of the host, so a client on another machine reaches it. The token is the only
+// gate; --http 127.0.0.1:8787 puts it back to this machine alone.
+const defaultWebAddr = "0.0.0.0:8787"
+
 type cli struct {
 	root    string
 	model   string
@@ -149,13 +154,24 @@ func (c *cli) backendFlags() []string {
 }
 
 func (c *cli) newApp() (*app.App, error) {
-	return app.New(app.Options{
+	application, err := app.New(app.Options{
 		Root:        c.root,
 		ModelID:     c.model,
 		SessionPath: c.session,
 		Continue:    c.cont,
 		LenientVars: c.lenient,
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	// An MCP server that did not start is a fact about the machine, not about
+	// the conversation: it goes to stderr, where stdout stays the protocol.
+	for _, line := range application.MCPReport() {
+		_, _ = fmt.Fprintln(os.Stderr, line)
+	}
+
+	return application, nil
 }
 
 func (c *cli) serveCommand() *cobra.Command {
@@ -168,16 +184,11 @@ func (c *cli) serveCommand() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Serve the ksh protocol over stdio and, with --http, over HTTP",
+		Short: "Serve the ksh protocol: the web client by default, stdio with --stdio",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !stdio && httpAddr == "" {
-				return fmt.Errorf("choose a transport: --stdio, or --http with an address")
-			}
-			// A web server has no stdin to read: with --http given and --stdio
-			// not asked for, the stdio loop stays off, or its EOF would end the
-			// process and take the web server down with it.
-			if httpAddr != "" && !cmd.Flags().Changed("stdio") {
-				stdio = false
+			stdio, httpAddr, err := resolveServeTransports(stdio, httpAddr, cmd.Flags().Changed)
+			if err != nil {
+				return err
 			}
 			application, err := c.newApp()
 			if err != nil {
@@ -216,16 +227,22 @@ func (c *cli) serveCommand() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("listening on %s: %w", httpAddr, err)
 				}
-				// A bind that is not loopback is answered on its own name too:
-				// the Host allowlist is what stops a rebinding attack, not a
-				// rule about where the server sits.
+				// A bind outside loopback is answered under any name: a
+				// client on another machine types an address the server
+				// cannot know up front. The token and Origin checks stay.
 				bindHost, _, _ := net.SplitHostPort(httpAddr)
+				loopback := isLoopbackBind(bindHost)
 				web := httpsrv.New(ctx, transport.NewDispatcher(deps), hub, httpsrv.Options{
 					Token:      token,
 					AllowBash:  allowBash,
 					ExtraHosts: []string{bindHost},
+					AnyHost:    !loopback,
 				})
-				_, _ = fmt.Fprintf(out, "ksh web: http://%s/?token=%s\n", listener.Addr().String(), token)
+				if !loopback {
+					_, _ = fmt.Fprintf(out, "ksh web: listening on %s, reachable from every "+
+						"interface; the token is the only gate\n", httpAddr)
+				}
+				_, _ = fmt.Fprintf(out, "ksh web: http://%s/?token=%s\n", displayAddr(bindHost, listener.Addr()), token)
 				go func() {
 					if err := web.Serve(ctx, listener); err != nil {
 						_, _ = fmt.Fprintf(out, "ksh web: %v\n", err)
@@ -242,11 +259,54 @@ func (c *cli) serveCommand() *cobra.Command {
 			return server.Serve(ctx)
 		},
 	}
-	cmd.Flags().BoolVar(&stdio, "stdio", true, "serve JSONL records on stdin/stdout")
-	cmd.Flags().StringVar(&httpAddr, "http", "", "also serve the web client on this address, e.g. 127.0.0.1:8787")
+	cmd.Flags().BoolVar(&stdio, "stdio", true, "serve JSONL records on stdin/stdout (a bare serve runs the web client instead)")
+	cmd.Flags().StringVar(&httpAddr, "http", "", "serve the web client on this address, e.g. 127.0.0.1:8787 (a bare serve listens on 0.0.0.0:8787)")
 	cmd.Flags().StringVar(&token, "token", "", "access token for the web client (generated when empty)")
 	cmd.Flags().BoolVar(&allowBash, "allow-bash", false, "let the web client run shell commands")
 	return cmd
+}
+
+// resolveServeTransports turns the two transport flags into what a run opens.
+// A bare `ksh serve` serves the web client on the default address; naming a
+// flag hands the choice back to the caller.
+func resolveServeTransports(stdio bool, httpAddr string, changed func(string) bool) (bool, string, error) {
+	if !changed("stdio") && !changed("http") {
+		return false, defaultWebAddr, nil
+	}
+	// A web server has no stdin to read: with --http given and --stdio not
+	// asked for, the stdio loop stays off, or its EOF would end the process
+	// and take the web server down with it.
+	if httpAddr != "" && !changed("stdio") {
+		stdio = false
+	}
+	if !stdio && httpAddr == "" {
+		return false, "", fmt.Errorf("choose a transport: --stdio, or --http with an address")
+	}
+
+	return stdio, httpAddr, nil
+}
+
+// isLoopbackBind reports whether the web server is bound to this machine only,
+// which is what keeps the Host allowlist on the rebinding rules.
+func isLoopbackBind(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// displayAddr is the link the run prints: a wildcard bind is not a place a
+// browser can open, so the link names the loopback address of this machine.
+func displayAddr(bindHost string, addr net.Addr) string {
+	_, port, err := net.SplitHostPort(addr.String())
+	if err != nil || !isWildcardBind(bindHost) {
+		return addr.String()
+	}
+	return net.JoinHostPort("127.0.0.1", port)
+}
+
+// isWildcardBind reports a bind that is no single address: every interface.
+func isWildcardBind(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "" || (ip != nil && ip.IsUnspecified())
 }
 
 // projectCatalog reads the model catalog of the project the app is on. A project

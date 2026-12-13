@@ -12,7 +12,7 @@
 
 | Секция / ключ | Где читается | Что задаёт | Дефолт |
 |---|---|---|---|
-| `models.json` (`default`, `models[]`) | `internal/config` -> `internal/provider` | каталог и эндпоинты; `provider: fake` — офлайн-прогон | записи `id`, `provider`, `baseURL`, `apiKey`, `contextWindow`, `maxOutput`, `cacheFormat` |
+| `models.json` (`default`, `models[]`) | `internal/config` -> `internal/provider` | каталог и эндпоинты; `provider: fake` — офлайн-прогон; `default` пишет `/model <id> --default` в глобальный файл | записи `id`, `provider`, `baseURL`, `apiKey`, `contextWindow`, `maxOutput`, `cacheFormat` |
 | `models[].vision` | `internal/provider`, `tools/read` | `true` — единственное, по чему модель видит изображения | `false` |
 | `models[].reasoningEffort` | `internal/provider` | усилие рассуждения модели; словарь `provider.Efforts` | пусто — решает эндпоинт |
 | `reasoningEffort` | `internal/config`, `core.Agent.SetEffort` | то же усилие для всего проекта; `/effort` пишет этот ключ | пусто |
@@ -23,6 +23,7 @@
 | `blackhole` | `internal/blackhole`, `tools/recall` | `enabled`, `recallMaxChars` | включено |
 | `research` | `internal/child`, `tools/research` | `enabled`, `budgetRequests`, `reportMaxChars`, `prefixSupportMs` | выключено |
 | `todoist` | `internal/child`, `tools/todo` (`run`) | те же ключи для роли-исполнителя | включено |
+| `mcp` | `internal/mcp`, `internal/app` | `enabled`, серверы (`command`, `args`, `env`, `gate`, `tools`), `timeouts`, `maxResultBytes` | включено; сервер стартует, только когда объявлен и его `gate` прошёл |
 | `editor.command` | `internal/app` (редактор `ctrl+g`) | внешний редактор, строка читается как команда с флагами | `nano` |
 
 ## Файлы окружения
@@ -53,6 +54,7 @@
 | `KSH_BLACKHOLE_ENABLED`, `KSH_BLACKHOLE_RECALL_MAX_CHARS` | компакция истории и бюджет ответа `recall` |
 | `KSH_RESEARCH_ENABLED`, `KSH_RESEARCH_MODE` | роль research (поставляется выключенной) |
 | `KSH_TODOIST_ENABLED` | роль todoist |
+| `KSH_MCP_ENABLED` | MCP-серверы проекта |
 | `VISUAL`, `EDITOR` | редактор, когда его не задала секция `editor` |
 
 ## Файлы промпта
