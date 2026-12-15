@@ -22,6 +22,7 @@ import (
 	"github.com/kryoz/ksh/internal/files"
 	"github.com/kryoz/ksh/internal/lsp"
 	"github.com/kryoz/ksh/internal/prompt"
+	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/rtk"
 	"github.com/kryoz/ksh/internal/session"
@@ -125,6 +126,10 @@ func New(opts Options) (*App, error) {
 
 	reminders := tools.NewTodoReminders(todos)
 
+	// The memory hook reads the project the app is on, so a switch carries the
+	// memory of the new directory without the agent having to be rebuilt.
+	memoryHook := &memoryHook{}
+
 	agent := core.New(core.Config{
 		Model:     proj.model,
 		Provider:  proj.provider,
@@ -136,6 +141,7 @@ func New(opts Options) (*App, error) {
 		Optimize:  proj.optimizer,
 		Reminders: reminders,
 		Tail:      reminders.MidRun,
+		Memory:    memoryHook,
 		Speed:     provider.ProbeSpeed,
 	})
 
@@ -148,7 +154,68 @@ func New(opts Options) (*App, error) {
 	proj.wire(agent, analyzer)
 	recordProject(proj.globalDir, proj.root)
 
-	return &App{Agent: agent, Todos: todos, proj: proj, analyzer: analyzer}, nil
+	app := &App{Agent: agent, Todos: todos, proj: proj, analyzer: analyzer}
+	memoryHook.app = app
+
+	return app, nil
+}
+
+// memoryHook is the core.Memory of the app. It reads the memory of the project
+// the app is on at the moment of the call, so a project switch carries the
+// memory of the new directory and a project without one carries nothing.
+type memoryHook struct {
+	app *App
+}
+
+// BeforeTurn implements core.Memory.
+func (h *memoryHook) BeforeTurn(ctx context.Context, turnID, userMsg string) (string, error) {
+	if h.app == nil {
+		return "", nil
+	}
+	proj := h.app.current()
+	if proj == nil {
+		return "", nil
+	}
+
+	return proj.memory.BeforeTurn(ctx, turnID, userMsg)
+}
+
+// ContextShare reports the size of the first request a turn built to the
+// memory the app is on at the moment of the call.
+func (h *memoryHook) ContextShare(turnID string, promptTokens int) {
+	if h.app == nil {
+		return
+	}
+	proj := h.app.current()
+	if proj == nil {
+		return
+	}
+
+	proj.memory.ContextShare(turnID, promptTokens)
+}
+
+// Remember is the /remember command of the app: one record of the project
+// memory written straight into the notes. It reads the project the app is on at
+// the moment of the call, like every other command.
+func (a *App) Remember(ctx context.Context, text string) (json.RawMessage, error) {
+	proj := a.current()
+	if proj == nil {
+		return nil, errors.New("app: no project is open")
+	}
+
+	return proj.memory.Remember(ctx, text)
+}
+
+// Review is the review of the project memory from a client: the inbox, the
+// actions over one proposal, what a turn carried and the verdict of a user. It
+// reads the project the app is on at the moment of the call, like every command.
+func (a *App) Review(ctx context.Context, params protocol.MemoryReviewParams) (json.RawMessage, error) {
+	proj := a.current()
+	if proj == nil {
+		return nil, errors.New("app: no project is open")
+	}
+
+	return proj.memory.Review(ctx, params)
 }
 
 // Close releases the session file and stops the language servers of the project

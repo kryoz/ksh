@@ -321,6 +321,16 @@ func buildBody(req Request) ([]byte, error) {
 	if req.Model.ReasoningEffort != "" {
 		body["reasoning_effort"] = req.Model.ReasoningEffort
 	}
+	// The Z.AI dialect carries the level in two fields at once: `thinking` is the
+	// toggle and `reasoning_effort` the depth. A request that names no level says
+	// "off" itself, because the endpoint thinks by default.
+	if req.Model.ThinkingFormat == ThinkingFormatZai {
+		kind := "disabled"
+		if req.Model.ReasoningEffort != "" {
+			kind = "enabled"
+		}
+		body["thinking"] = map[string]any{"type": kind}
+	}
 	if req.Model.PromptCacheID != "" {
 		body["prompt_cache_key"] = req.Model.PromptCacheID
 	}
@@ -333,6 +343,11 @@ func buildBody(req Request) ([]byte, error) {
 	// files at once says so in one turn, and the engine runs the batch in order.
 	if len(req.Tools) > 0 {
 		body["parallel_tool_calls"] = true
+		// GLM streams the arguments of a call incrementally only when the request
+		// asks for it: without the flag a long write arrives as one silent block.
+		if req.Model.ThinkingFormat == ThinkingFormatZai {
+			body["tool_stream"] = true
+		}
 		tools := make([]wireTool, 0, len(req.Tools))
 		for _, spec := range req.Tools {
 			params := spec.Parameters

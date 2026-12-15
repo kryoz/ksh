@@ -5,3 +5,5 @@ dist/
 .DS_Store
 .llm-wiki/meta/qmd/
 .ksh/
+.agent/memory/inbox/
+.agent/memory/.index/

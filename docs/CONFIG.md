@@ -12,9 +12,10 @@
 
 | Секция / ключ | Где читается | Что задаёт | Дефолт |
 |---|---|---|---|
-| `models.json` (`default`, `models[]`) | `internal/config` -> `internal/provider` | каталог и эндпоинты; `provider: fake` — офлайн-прогон; `default` пишет `/model <id> --default` в глобальный файл | записи `id`, `provider`, `baseURL`, `apiKey`, `contextWindow`, `maxOutput`, `cacheFormat` |
+| `models.json` (`default`, `models[]`) | `internal/config` -> `internal/provider` | каталог и эндпоинты; `provider: fake` — офлайн-прогон; `default` пишет `/model <id> --default` в глобальный файл | записи `id`, `provider`, `baseURL`, `apiKey` (окружение `$NAME`, литерал или `!команда`), `apiKeyEnv`, `contextWindow`, `maxOutput`, `cacheFormat` |
 | `models[].vision` | `internal/provider`, `tools/read` | `true` — единственное, по чему модель видит изображения | `false` |
 | `models[].reasoningEffort` | `internal/provider` | усилие рассуждения модели; словарь `provider.Efforts` | пусто — решает эндпоинт |
+| `models[].thinkingFormat` | `internal/provider` | диалект провода уровня рассуждения; пока один — `zai`: объект `thinking` рядом с `reasoning_effort`, без усилия уходит `disabled` | пусто — решает эндпоинт |
 | `reasoningEffort` | `internal/config`, `core.Agent.SetEffort` | то же усилие для всего проекта; `/effort` пишет этот ключ | пусто |
 | `primaryProjectLang` | `internal/config` -> `prompt.Options.PrimaryLang` | язык-шаблон системного промпта; пишут `/detect-lang` и `/lang`, читает компилятор один раз за запуск | ключа нет — авторские слоты без профиля |
 | `lsp` | `internal/lsp`, `internal/app` | `enabled`, серверы, окна диагностик | включено; сервер стартует, только если команда в `PATH` |
@@ -24,6 +25,7 @@
 | `research` | `internal/child`, `tools/research` | `enabled`, `budgetRequests`, `reportMaxChars`, `prefixSupportMs` | выключено |
 | `todoist` | `internal/child`, `tools/todo` (`run`) | те же ключи для роли-исполнителя | включено |
 | `mcp` | `internal/mcp`, `internal/app` | `enabled`, серверы (`command`, `args`, `env`, `gate`, `tools`), `timeouts`, `maxResultBytes` | включено; сервер стартует, только когда объявлен и его `gate` прошёл |
+| `memory` | `internal/memory`, `tools/memory_search`, `tools/memory_get`, `tools/memory_propose` | `enabled`, `root`, `recall.mode`, `recall.budgetTokens`, `recall.maxHits`, `recall.minScore`, `recall.sessionBudgetTokens`, `recall.staticFullMaxTokens`, `recall.timeoutMs`, `gate.claimMaxChars`, `gate.requireExistingSourcePath`, `gate.minCyrillicShare`, `write.mode`, `write.maxProposalsPerSession`, `write.maxCaptureOnCompaction`, `consolidate.model`, `consolidate.triggerInboxSize`, `consolidate.timeoutMs`, `embeddings.enabled`, `embeddings.endpoint`, `embeddings.model`, `embeddings.timeoutMs`, `embeddings.batch`, `metrics.enabled`, `metrics.listen`, `metrics.textfilePath`, `metrics.projectLabel`, `metrics.gaugeRefreshSec` | выключено; каталог не создаётся, пока ключ не включён |
 | `editor.command` | `internal/app` (редактор `ctrl+g`) | внешний редактор, строка читается как команда с флагами | `nano` |
 
 ## Файлы окружения
@@ -77,4 +79,45 @@
 - `bash` ограничивает команду 30 секундами, когда модель не прислала таймаут;
   `timeout_seconds` поднимает предел до часа.
 - Пороги правил аналитики — именованные константы `internal/analysis/rules.go`.
+- Путь чтения памяти: `memory.recall.mode` принимает `delta` (по умолчанию) и
+  `static_full`. В `delta` каждый ход ищет по notes и несёт только дельту —
+  записи, которых в контексте сессии ещё нет; запись, которая уже в контексте,
+  повторно не вставляется, и блок без нового стоит ноль токенов. Ядро памяти
+  (`core.md`) при этом живёт в системном промпте снимком на сессию.
+  `static_full` кладёт в системный промпт снимком всю память целиком и ищет
+  только если снимок не влезает: `memory.recall.staticFullMaxTokens` (6000) —
+  предел, выше которого сессия сама работает как `delta`.
+  `memory.recall.budgetTokens` (1000) — размер блока одного хода,
+  `memory.recall.maxHits` (5) — число записей в нём, `memory.recall.minScore` (0) —
+  порог релевантности bm25, `0` отключает порог; шкалу подбирают на своих
+  данных. `memory.recall.sessionBudgetTokens` (6000) — потолок инъекций за
+  сессию; после него отвечает только `memory_search`. Компакшен сбрасывает
+- Метрики памяти: `memory.metrics.enabled` (по умолчанию выключено) включает
+  экспорт. `memory.metrics.listen` — адрес эндпоинта `/metrics`; пусто выключает
+  HTTP и оставляет только файл. `memory.metrics.textfilePath` — каталог или файл
+  `agentmem.prom` для textfile collector; пусто выключает файл.
+  `memory.metrics.projectLabel` — значение единственной метки `project`, `auto`
+  (по умолчанию) берёт имя репозитория. `memory.metrics.gaugeRefreshSec` — как
+  часто читается срез состояния; скрейп отдаёт закэшированное значение.
+  Экспорт пишется своими руками: харнес не тянет клиент Prometheus.
+- Консолидатор памяти: `memory.consolidate.model` — идентификатор малой модели
+  из `models.json`; пусто (по умолчанию) выключает и консолидацию, и автозахват.
+  Консолидатор читает inbox и оставляет в записях подсказку `suggestion`
+  (действие, цель, причина); решение остаётся за человеком: `ksh mem consolidate`
+  или действие `consolidate` ревью. `memory.consolidate.triggerInboxSize` (15) —
+  размер inbox, при котором смена сессии или проекта запускает консолидацию сама;
+  `memory.consolidate.timeoutMs` (30000) ограничивает один вызов модели.
+- Автозахват при компакшене: `/compact` после свёртки истории один раз вызывает
+  ту же малую модель; прошедшие Gate предложения (не более
+  `memory.write.maxCaptureOnCompaction`, по умолчанию 5) попадают в inbox как
+  обычные предложения агента.
+- Эмбеддинги: `memory.embeddings.enabled` (по умолчанию выключено) включает
+  гибридный поиск — bm25 сливается с векторным каналом через reciprocal rank.
+  `memory.embeddings.endpoint` (по умолчанию `http://127.0.0.1:8001`) — адрес
+  OpenAI-совместимого сервиса `/v1/embeddings`, `memory.embeddings.model`
+  (по умолчанию `bge-m3`) — имя модели на сервисе. Векторы хранятся в индексе и
+  пересобираются `mem reindex`; смена модели сбрасывает набор.
+  `memory.embeddings.timeoutMs` (2000) ограничивает вызов: недоступный сервис
+  оставляет поиск по словам. `memory.embeddings.batch` (32) — сколько текстов
+  уходит в одном запросе.
 - Реальные внешние сервисы в тестах не участвуют: тесты идут на `provider: fake`.

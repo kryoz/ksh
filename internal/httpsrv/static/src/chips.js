@@ -133,12 +133,14 @@ function prettyJSON(text) {
 
 // strip is the row chips stack into: the thinking chip and every tool call of a
 // run share one line and wrap, so a turn costs one row of the transcript instead
-// of one block each. The row lives until the model answers.
-function strip() {
+// of one block each. The row lives until the model answers. A page of the history
+// built above the transcript stacks its chips in a strip of that box, named by
+// into, so the row it joins is the one the page already holds.
+function strip(into) {
   if (stripEl) return stripEl;
   const node = document.createElement("div");
   node.className = "strip";
-  transcript().appendChild(node);
+  (into || transcript()).appendChild(node);
   stripEl = node;
   thinkChip = null;
   return node;

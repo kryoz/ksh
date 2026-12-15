@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,6 +119,105 @@ func TestLoadCatalogRejectsBrokenJSON(t *testing.T) {
 
 	if _, err := config.LoadCatalog(filepath.Join(dir, "models.json")); err == nil {
 		t.Fatal("LoadCatalog() expected error for broken JSON")
+	}
+}
+
+// TestLoadCatalogKeyCommand pins the "!command" key source: the trimmed stdout
+// of the command is the key, and a command that fails stops the catalog instead
+// of leaving a model with an empty key that fails every request with a 401.
+func TestLoadCatalogKeyCommand(t *testing.T) {
+	tests := []struct {
+		name     string
+		apiKey   string
+		want     string
+		errHas   string
+		errHides string
+	}{
+		{name: "the trimmed stdout of the command is the key",
+			apiKey: "!printf 'key-from-command\\n'", want: "key-from-command"},
+		{name: "an empty command is refused",
+			apiKey: "!   ", errHas: "names no command"},
+		{name: "a command that fails stops the catalog and keeps its output out of the error",
+			apiKey: "!printf 'secret-key\\n' >&2; exit 3", errHas: "deepseek-flash", errHides: "secret-key"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			write(t, dir, "models.json",
+				`{"models":[{"id":"deepseek-flash","provider":"deepseek","baseURL":"https://api.example.test","apiKey":`+
+					fmt.Sprintf("%q", test.apiKey)+`} ]}`)
+
+			catalog, err := config.LoadCatalog(filepath.Join(dir, "models.json"))
+			if test.errHas != "" {
+				if err == nil {
+					t.Fatal("LoadCatalog() error = nil, want a refusal")
+				}
+				if !strings.Contains(err.Error(), test.errHas) {
+					t.Fatalf("LoadCatalog() error = %v, want it to name %q", err, test.errHas)
+				}
+				if test.errHides != "" && strings.Contains(err.Error(), test.errHides) {
+					t.Fatalf("LoadCatalog() error = %v, want it to hide %q", err, test.errHides)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("LoadCatalog() error = %v", err)
+			}
+			model, ok := catalog.Get("deepseek-flash")
+			if !ok {
+				t.Fatal("Get(deepseek-flash) not found")
+			}
+			if model.APIKey != test.want {
+				t.Fatalf("APIKey = %q, want %q", model.APIKey, test.want)
+			}
+		})
+	}
+}
+
+// TestLoadCatalogThinkingFormat pins the dialect key: it reaches the model, so
+// the wire carries the shape the endpoint reads.
+func TestLoadCatalogThinkingFormat(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	write(t, dir, "models.json", `{"models":[
+		{"id":"glm-5.4","provider":"zai","baseURL":"https://api.z.ai/api/coding/paas/v4","thinkingFormat":"zai"}
+	]}`)
+
+	catalog, err := config.LoadCatalog(filepath.Join(dir, "models.json"))
+	if err != nil {
+		t.Fatalf("LoadCatalog() error = %v", err)
+	}
+	model, ok := catalog.Get("glm-5.4")
+	if !ok {
+		t.Fatal("Get(glm-5.4) not found")
+	}
+	if model.ThinkingFormat != "zai" {
+		t.Fatalf("ThinkingFormat = %q, want %q", model.ThinkingFormat, "zai")
+	}
+}
+
+// TestLoadCatalogRefusesUnknownThinkingFormat pins the refusal: a dialect the
+// harness does not know sends no dialect field at all, and the model would then
+// think at the endpoint's own default without anyone asking for it.
+func TestLoadCatalogRefusesUnknownThinkingFormat(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	write(t, dir, "models.json", `{"models":[
+		{"id":"glm-5.4","provider":"zai","thinkingFormat":"zai-ish"}
+	]}`)
+
+	_, err := config.LoadCatalog(filepath.Join(dir, "models.json"))
+	if err == nil {
+		t.Fatal("LoadCatalog() error = nil, want the unknown dialect refused")
+	}
+	if !strings.Contains(err.Error(), "thinkingFormat") {
+		t.Fatalf("LoadCatalog() error = %v, want it to name the key", err)
 	}
 }
 

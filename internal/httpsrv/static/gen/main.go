@@ -41,6 +41,7 @@ var script = []string{
 	"replay.js",
 	"subagent.js",
 	"status.js",
+	"memory.js",
 	"header.js",
 	"input.js",
 	"mention.js",

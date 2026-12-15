@@ -62,6 +62,8 @@ $("modelsDefault").onclick = () => command("set_model", { model: $("models").val
   meta("default model: " + r.data.model + " (" + (r.data.config || "global catalog") + ")");
   refreshState();
 });
+$("memoryBtn").onclick = showMemoryReview;
+$("memory").onclick = showMemoryReview;
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
 applyTheme();

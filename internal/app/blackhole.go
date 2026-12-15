@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 
 	"github.com/kryoz/ksh/internal/blackhole"
 )
@@ -28,10 +29,18 @@ func (a *App) Compact(ctx context.Context) (json.RawMessage, error) {
 	if !compactor.Config().Enabled {
 		return nil, fmt.Errorf("compaction is switched off: set blackhole.enabled in config.json")
 	}
-
 	report, err := compactor.Compact(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// The knowledge the compaction folded away gets one chance to land in the
+	// inbox, on the small model and through the Gate. A capture that fails is
+	// a log line and not a failed compaction: the summary is already appended.
+	if memory := a.current().memory; memory != nil && (report.Folded != "" || report.Summary != "") {
+		if err := memory.OnCompaction(ctx, report.Folded, report.Summary); err != nil {
+			log.Printf("memory: compaction capture: %v", err)
+		}
 	}
 
 	raw, err := json.Marshal(report)

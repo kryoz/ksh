@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,6 +141,9 @@ func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*p
 		// status line, the session file into the transcript.
 		a.Agent.AnnounceProject(root, proj.session.Path())
 	}
+	// The session being left may owe the memory a consolidation run. It starts
+	// here and goes on in the background: the memory closes after it.
+	previous.memory.OnSessionEnd(context.Background())
 	// The files and the language servers of the project being left go with it.
 	_ = previous.close()
 	recordProject(proj.globalDir, root)

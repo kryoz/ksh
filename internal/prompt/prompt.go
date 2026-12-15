@@ -139,6 +139,11 @@ type Options struct {
 	// count tokens the same way. 0 means no measurement, which is the raw
 	// bytes/4 estimate.
 	TokenFactor float64
+	// MemoryNote is the project memory snapshot of the session: the core, or
+	// the whole memory in the static_full mode. It is built once per session
+	// by the memory of the project, so a change on disk waits for the next
+	// session the way every prompt file does. Empty adds nothing.
+	MemoryNote string
 }
 
 // Compiler turns prompt files, tools and history into a Plan.
@@ -417,6 +422,13 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 		// template runs on them, so a document that quotes the template
 		// syntax verbatim cannot break the request.
 		layers = append(layers, newLayer(SlotContext, ScopeProject, path, text))
+	}
+
+	// The project memory snapshot is project data like the context files
+	// above, built once per session by the memory of the project: it joins
+	// the same slot, after what a human wrote, and carries no template.
+	if note := strings.TrimSpace(c.opts.MemoryNote); note != "" {
+		layers = append(layers, newPinnedLayer(SlotContext, ScopeProject, "builtin://memory_note", note))
 	}
 
 	// The tool protocol is appended after every prompt a human authors, so the

@@ -65,6 +65,7 @@ const (
 	pendingDoctor         = "doctor"
 	pendingResearch       = "research"
 	pendingDetectLang     = "detect_lang"
+	pendingRemember       = "remember"
 	pendingCompact        = "compact"
 	pendingAbort          = "abort"
 	pendingNewSession     = "new_session"
@@ -224,6 +225,14 @@ type detectLangResponse struct {
 	Config   string `json:"config"`
 	Profile  bool   `json:"profile"`
 	Text     string `json:"text"`
+}
+
+// rememberResponse is the data of a /remember response: the record the memory
+// wrote and the report the server rendered.
+type rememberResponse struct {
+	ID   string `json:"id"`
+	Path string `json:"path"`
+	Text string `json:"text"`
 }
 
 // settingResponse is the data of a settings response: the report is rendered by
@@ -1055,6 +1064,12 @@ func (m *Model) runSlash(text string) tea.Cmd {
 		}
 		m.notice = "research running: the report arrives when the child run settles"
 		m.send(protocol.CmdResearch, pendingResearch, protocol.ResearchParams{Goal: args})
+	case "remember":
+		if args == "" {
+			m.notice = "usage: /remember <type> <key> <title> [--claim ...] [--impact ...]"
+			return nil
+		}
+		m.send(protocol.CmdRemember, pendingRemember, protocol.RememberParams{Text: args})
 	case "detect-lang":
 		m.notice = "scanning the project for its primary language"
 		m.send(protocol.CmdDetectLang, pendingDetectLang, nil)
@@ -1352,6 +1367,11 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		}
 	case pendingResearch:
 		var data researchResponse
+		if decodeData(response.Data, &data) {
+			m.appendRaw(data.Text)
+		}
+	case pendingRemember:
+		var data rememberResponse
 		if decodeData(response.Data, &data) {
 			m.appendRaw(data.Text)
 		}
@@ -2361,6 +2381,15 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 		l.setPending(id, pendingResearch)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdResearch,
 			Params: paramsOf(protocol.ResearchParams{Goal: args})})
+	case "remember":
+		if args == "" {
+			l.printf("usage: /remember <type> <key> <title> [--claim ...] [--impact ...]\n")
+
+			return false
+		}
+		l.setPending(id, pendingRemember)
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdRemember,
+			Params: paramsOf(protocol.RememberParams{Text: args})})
 	case "detect-lang":
 		l.printf("\n[detect-lang] scanning the project\n")
 		l.setPending(id, pendingDetectLang)
@@ -2545,6 +2574,11 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		}
 	case pendingResearch:
 		var data researchResponse
+		if decodeData(response.Data, &data) {
+			l.print(data.Text + "\n")
+		}
+	case pendingRemember:
+		var data rememberResponse
 		if decodeData(response.Data, &data) {
 			l.print(data.Text + "\n")
 		}

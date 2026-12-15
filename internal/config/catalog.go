@@ -3,16 +3,24 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kryoz/ksh/internal/provider"
 )
+
+// keyCommandTimeout bounds one "!command" key source: a catalog load must not
+// hang on a credential helper that stopped answering.
+const keyCommandTimeout = 5 * time.Second
 
 // modelKeyNames are the JSON keys a model entry is allowed to use. A key that
 // is not on the list is a typo, and a typo here is invisible: the field reads
@@ -20,7 +28,7 @@ import (
 var modelKeyNames = []string{
 	"default", "models", "id", "provider", "baseURL", "apiKey", "apiKeyEnv",
 	"contextWindow", "maxOutput", "cacheFormat", "promptCacheId", "temperature",
-	"isDefault", "vision", "reasoningEffort",
+	"isDefault", "vision", "reasoningEffort", "thinkingFormat",
 }
 
 // strictModelFile decodes a catalog file and refuses keys it does not know.
@@ -77,7 +85,8 @@ type ModelFile struct {
 }
 
 // ModelEntry is one catalog record. APIKey may reference an environment
-// variable as "$NAME" or "${NAME}".
+// variable as "$NAME" or "${NAME}", or name a command as "!command" whose
+// trimmed stdout is the key.
 type ModelEntry struct {
 	ID            string  `json:"id"`
 	Provider      string  `json:"provider"`
@@ -95,6 +104,10 @@ type ModelEntry struct {
 	// ReasoningEffort asks the endpoint for a thinking level: minimal, low,
 	// medium or high. Empty sends no field, which is the endpoint's own default.
 	ReasoningEffort string `json:"reasoningEffort"`
+	// ThinkingFormat names the wire dialect of that level: "zai" is the
+	// Z.AI/GLM shape, where the level rides a `thinking` object. Empty sends no
+	// dialect field and leaves the decision to the endpoint.
+	ThinkingFormat string `json:"thinkingFormat"`
 }
 
 // LoadCatalog reads catalog files in order; later files override by model id.
@@ -120,7 +133,15 @@ func LoadCatalog(paths ...string) (*Catalog, error) {
 				return nil, fmt.Errorf("model catalog %s: model %q has reasoningEffort %q; known efforts: %s",
 					path, entry.ID, effort, strings.Join(provider.Efforts(), ", "))
 			}
-			catalog.put(entry)
+			// A dialect the harness does not know sends no dialect field at all,
+			// and the model then thinks at the endpoint's own default.
+			if format := strings.TrimSpace(entry.ThinkingFormat); format != "" && !provider.ValidThinkingFormat(format) {
+				return nil, fmt.Errorf("model catalog %s: model %q has thinkingFormat %q; known formats: %s",
+					path, entry.ID, format, strings.Join(provider.ThinkingFormats(), ", "))
+			}
+			if err := catalog.put(entry); err != nil {
+				return nil, fmt.Errorf("model catalog %s: %w", path, err)
+			}
 		}
 		if file.Default != "" && !catalog.known(file.Default) {
 			return nil, fmt.Errorf("model catalog %s: default %q is not among the models", path, file.Default)
@@ -170,12 +191,21 @@ func (c *Catalog) DefaultID() string {
 	return c.defaultID
 }
 
-func (c *Catalog) put(entry ModelEntry) {
+func (c *Catalog) put(entry ModelEntry) error {
+	if entry.ID == "" {
+		return nil
+	}
+
+	apiKey, err := resolveKey(entry)
+	if err != nil {
+		return fmt.Errorf("model %q: %w", entry.ID, err)
+	}
+
 	model := provider.Model{
 		ID:              entry.ID,
 		Provider:        entry.Provider,
 		BaseURL:         entry.BaseURL,
-		APIKey:          resolveKey(entry),
+		APIKey:          apiKey,
 		ContextWindow:   entry.ContextWindow,
 		MaxOutput:       entry.MaxOutput,
 		CacheFormat:     entry.CacheFormat,
@@ -183,9 +213,7 @@ func (c *Catalog) put(entry ModelEntry) {
 		Temperature:     entry.Temperature,
 		Vision:          entry.Vision,
 		ReasoningEffort: strings.TrimSpace(entry.ReasoningEffort),
-	}
-	if model.ID == "" {
-		return
+		ThinkingFormat:  strings.TrimSpace(entry.ThinkingFormat),
 	}
 	if _, exists := c.byID[model.ID]; !exists {
 		c.order = append(c.order, model.ID)
@@ -194,6 +222,7 @@ func (c *Catalog) put(entry ModelEntry) {
 	if entry.IsDefault {
 		c.defaultID = model.ID
 	}
+	return nil
 }
 
 // WriteDefaultModel stores a model id as the default of one catalog file. Every
@@ -233,14 +262,44 @@ func WriteDefaultModel(path, id string) error {
 
 	return writeConfigAtomic(path, out)
 }
-func resolveKey(entry ModelEntry) string {
+
+// resolveKey returns the API key of one entry. The value is an environment
+// interpolation, a literal, or "!command": the trimmed stdout of a shell
+// command. The command form is how a key that lives in another tool's
+// credential file reaches the catalog without being copied into it.
+func resolveKey(entry ModelEntry) (string, error) {
 	if entry.APIKeyEnv != "" {
-		return os.Getenv(entry.APIKeyEnv)
+		return os.Getenv(entry.APIKeyEnv), nil
+	}
+	if command, ok := strings.CutPrefix(entry.APIKey, "!"); ok {
+		return keyCommand(command)
 	}
 	if entry.APIKey == "" {
-		return ""
+		return "", nil
 	}
-	return os.Expand(entry.APIKey, os.Getenv)
+	return os.Expand(entry.APIKey, os.Getenv), nil
+}
+
+// keyCommand runs one "!command" key source. Its stderr is discarded: a command
+// that fails may have written the key there, and an error carrying it would put
+// the secret in a log line.
+func keyCommand(command string) (string, error) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return "", errors.New("apiKey \"!\" names no command")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), keyCommandTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Stderr = io.Discard
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("running the apiKey command: %w", err)
+	}
+
+	return strings.TrimSpace(string(out)), nil
 }
 
 // DefaultPaths returns the global and project config locations for root.

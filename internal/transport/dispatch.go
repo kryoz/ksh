@@ -120,6 +120,18 @@ type Deps struct {
 	Files      FileLister
 	Project    ProjectSwitcher
 	Settings   Settings
+	// Memory answers the /remember command: the project memory of the open
+	// project. It is nil for a project that never turned the memory on.
+	Memory MemoryWriter
+}
+
+// MemoryWriter answers the /remember command. It is the app's method, injected
+// so the transport does not import the app.
+type MemoryWriter interface {
+	Remember(ctx context.Context, text string) (json.RawMessage, error)
+	// Review is the review of the memory from a client: the inbox, the actions
+	// over one proposal, what a turn carried and the verdict of a user.
+	Review(ctx context.Context, params protocol.MemoryReviewParams) (json.RawMessage, error)
 }
 
 // EventSink receives an event a command produces outside the agent stream, so
@@ -182,6 +194,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.doctor(ctx, cmd)
 	case protocol.CmdResearch:
 		return d.runResearch(ctx, cmd, sink)
+	case protocol.CmdRemember:
+		return d.remember(ctx, cmd)
+	case protocol.CmdMemoryReview:
+		return d.memoryReview(ctx, cmd)
 	case protocol.CmdDetectLang:
 		return d.runDetectLang(ctx, cmd)
 	case protocol.CmdCompact:
@@ -374,7 +390,8 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
 			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdDoctor, protocol.CmdResearch,
 			protocol.CmdDetectLang, protocol.CmdListProjects, protocol.CmdSetProject,
-			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetEffort,
+			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetEffort, protocol.CmdRemember,
+			protocol.CmdMemoryReview,
 			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
 			protocol.CmdResumeSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
 		},
@@ -523,6 +540,52 @@ func (d *Dispatcher) setEffort(cmd protocol.Command) (any, string, string) {
 	report, err := d.deps.Settings.SetEffort(effort)
 	if err != nil {
 		return nil, "set_effort_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// remember writes one record of the project memory into the notes. The whole
+// argument line goes to the app: the shape of a record is the memory's business,
+// and a client sends what the user typed.
+func (d *Dispatcher) remember(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if d.deps.Memory == nil {
+		return nil, "unsupported", "the project has no memory"
+	}
+
+	var params protocol.RememberParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+
+	report, err := d.deps.Memory.Remember(ctx, params.Text)
+	if err != nil {
+		return nil, "remember_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// memoryReview answers the review of the project memory: the inbox, the actions
+// over one proposal, what a turn carried and the verdict of a user. The action
+// is validated by the app, which owns the memory.
+func (d *Dispatcher) memoryReview(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if d.deps.Memory == nil {
+		return nil, "unsupported", "the project has no memory"
+	}
+
+	var params protocol.MemoryReviewParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+
+	report, err := d.deps.Memory.Review(ctx, params)
+	if err != nil {
+		return nil, "memory_review_failed", err.Error()
 	}
 
 	return json.RawMessage(report), "", ""
@@ -679,6 +742,9 @@ func (d *Dispatcher) runCompact(ctx context.Context) (any, string, string) {
 	if err != nil {
 		return nil, "compact_failed", err.Error()
 	}
+	// The next turn would refresh the context metrics anyway; publishing the
+	// report here keeps the status bar honest from the moment the summary lands.
+	d.deps.Agent.PublishReport()
 
 	return json.RawMessage(report), "", ""
 }

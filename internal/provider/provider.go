@@ -37,6 +37,11 @@ const (
 	EffortHigh    = "high"
 )
 
+// ThinkingFormatZai is the wire dialect of the Z.AI/GLM endpoints: the thinking
+// level rides a `thinking` object next to `reasoning_effort`, and a request that
+// names no level has to say "off" because the endpoint thinks by default.
+const ThinkingFormatZai = "zai"
+
 // Stream event types.
 const (
 	EventDelta    = "delta"
@@ -109,6 +114,10 @@ type Model struct {
 	// the Efforts below, empty means the endpoint decides. It rides the model
 	// so a switch to another model returns to that model's own setting.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// ThinkingFormat names the wire dialect the thinking level is sent in: one of
+	// the ThinkingFormats below, empty means the endpoint decides and no dialect
+	// field is sent.
+	ThinkingFormat string `json:"thinking_format,omitempty"`
 }
 
 // Request is a single completion call.
@@ -169,6 +178,28 @@ func ValidEffort(name string) bool {
 	}
 	for _, effort := range Efforts() {
 		if effort == name {
+			return true
+		}
+	}
+
+	return false
+}
+
+// ThinkingFormats lists the wire dialects of the thinking level a model entry
+// may declare. The empty format is the "endpoint decides" choice and is not
+// here, the same way the empty effort is not.
+func ThinkingFormats() []string {
+	return []string{ThinkingFormatZai}
+}
+
+// ValidThinkingFormat reports whether name is a dialect the harness can send.
+// The empty name is valid: it is the dialect switched off.
+func ValidThinkingFormat(name string) bool {
+	if name == "" {
+		return true
+	}
+	for _, format := range ThinkingFormats() {
+		if format == name {
 			return true
 		}
 	}

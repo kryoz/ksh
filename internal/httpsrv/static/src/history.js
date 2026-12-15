@@ -17,6 +17,82 @@ function loadHistory() {
   });
 }
 
+// moreRow is the line over the transcript that names the history above the
+// window and offers to load it: a window that is not the whole conversation is a
+// choice of the reader, and not a limit the page hides.
+let moreRow = null;
+
+// showMore puts the load-more line over the transcript, or takes it away when the
+// whole history is on screen.
+function showMore(above) {
+  if (moreRow) { moreRow.remove(); moreRow = null; }
+  if (above <= 0) return;
+  const row = document.createElement("div");
+  row.className = "block meta";
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "more";
+  more.textContent = "load " + Math.min(HISTORY_WINDOW, above) + " of " + above + " earlier messages";
+  more.onclick = loadMoreHistory;
+  row.appendChild(more);
+  transcript().insertBefore(row, transcript().firstChild);
+  moreRow = row;
+}
+
+// loadMoreHistory asks for the page above the window and puts it over the
+// transcript: the reader keeps their place, so a long conversation is read by
+// walking up it and not by opening the session again.
+function loadMoreHistory() {
+  if (loadingMore || historyTop <= 0) return;
+  loadingMore = true;
+  const mark = moreRow && moreRow.firstChild;
+  if (mark) { mark.disabled = true; mark.textContent = "loading..."; }
+  const offset = Math.max(0, historyTop - HISTORY_WINDOW);
+  const gen = historyGen;
+  // A failed ask leaves the line over the window that is still on screen, so the
+  // button can be pressed again and the walk is not lost with one bad request.
+  const fail = (why) => {
+    loadingMore = false;
+    showMore(historyTop);
+    meta("loading the history failed: " + why, "error");
+  };
+  return command("get_messages", { offset: offset, limit: HISTORY_WINDOW }).then((r) => {
+    loadingMore = false;
+    // A session opened while the page was on the way replaced the transcript:
+    // the page belongs to the conversation that is gone.
+    if (gen !== historyGen) return;
+    if (!r.success) { fail(r.error.code + ": " + r.error.message); return; }
+    const page = r.data;
+    const messages = page.messages || [];
+    if (!messages.length) { historyTop = 0; showMore(0); return; }
+    const box = transcript();
+    const height = box.scrollHeight;
+    const top = box.scrollTop;
+    // The page stacks its chips in a strip of its own: the row the transcript
+    // holds belongs to the run, and the row the page ends with must not become
+    // the row of the next chip either.
+    breakStrip();
+    // ponytail: a page that ends on a tool_call renders its chip without the
+    // result, when the result is the first message of the window below;
+    // tolerable until the seam is replayed on load.
+    const built = document.createElement("div");
+    drawMessages(messages, built);
+    box.insertBefore(built, moreRow ? moreRow.nextSibling : box.firstChild);
+    breakStrip();
+    // The reader stays on the message they were reading: the page went in above
+    // them, so the scroll follows the height the transcript gained.
+    box.scrollTop = top + (box.scrollHeight - height);
+    historyTop = page.offset || 0;
+    showMore(historyTop);
+  }).catch((err) => {
+    // The flag resets before the generation check: a session opened while the
+    // ask was failing must not inherit a stuck loadingMore of a dead page.
+    loadingMore = false;
+    if (gen !== historyGen) return;
+    fail((err && err.message) || err);
+  });
+}
+
 // startSession is what a session switch leaves on screen: the conversation that
 // was replaced is gone from the model's context, so it goes off screen as well,
 // and the history of the file that was opened takes its place.

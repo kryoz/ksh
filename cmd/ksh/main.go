@@ -63,6 +63,7 @@ func newRootCommand() *cobra.Command {
 		c.analyzeCommand(),
 		c.modelsCommand(),
 		c.doctorCommand(),
+		c.memoryCommand(),
 	)
 
 	// Runtime failures are operational, not usage mistakes: printing the
@@ -211,6 +212,7 @@ func (c *cli) serveCommand() *cobra.Command {
 				Files:      application,
 				Project:    application,
 				Settings:   application,
+				Memory:     application,
 			}
 			hub := transport.NewHub(ctx, application.Agent.Events())
 

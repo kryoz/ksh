@@ -114,6 +114,11 @@ function runSlash(line) {
     case "doctor": command("doctor", { action: args }).then(done); break;
     case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
+    case "remember":
+      if (!args) { meta("usage: /remember <type> <key> <title> [--claim ...] [--impact ...]", "error"); break; }
+      command("remember", { text: args }).then(done);
+      break;
+    case "memory": showMemoryReview(); break;
     case "project": (args ? setProject(args) : showProjects()); break;
     case "compact": command("compact").then(done); break;
     case "new": newSession(); break;

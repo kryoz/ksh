@@ -478,6 +478,83 @@ func TestOpenAIReasoningEffort(t *testing.T) {
 	}
 }
 
+// TestOpenAIThinkingFormatDialect pins the Z.AI wire shape: the level rides a
+// `thinking` object next to `reasoning_effort`, a request that names no level
+// says "off" itself, and the tool arguments stream only when the dialect asks.
+func TestOpenAIThinkingFormatDialect(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		format         string
+		effort         string
+		tools          bool
+		wantThinking   string
+		wantEffort     any
+		wantToolStream any
+	}{
+		{name: "a set level rides the toggle and the depth",
+			format: "zai", effort: "high", wantThinking: "enabled", wantEffort: "high"},
+		{name: "no level says off itself",
+			format: "zai", wantThinking: "disabled"},
+		{name: "the tool arguments stream when the dialect asks",
+			format: "zai", tools: true, wantThinking: "disabled", wantToolStream: true},
+		{name: "another endpoint gets no dialect field",
+			effort: "high", wantEffort: "high"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Fatalf("Decode() error = %v", err)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, sseBody(`{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`))
+			}))
+			defer srv.Close()
+
+			req := provider.Request{
+				Model: provider.Model{
+					ID:              "glm-5.4",
+					BaseURL:         srv.URL,
+					ThinkingFormat:  tc.format,
+					ReasoningEffort: tc.effort,
+				},
+				Messages: []provider.Message{{Role: provider.RoleUser, Content: "hi"}},
+			}
+			if tc.tools {
+				req.Tools = []provider.ToolSpec{{
+					Name:       "read",
+					Parameters: json.RawMessage(`{"type":"object","properties":{}}`),
+				}}
+			}
+
+			p := provider.NewOpenAI("zai")
+			if _, err := p.Stream(context.Background(), req); err != nil {
+				t.Fatalf("Stream() error = %v", err)
+			}
+
+			kind := ""
+			if thinking, ok := got["thinking"].(map[string]any); ok {
+				kind, _ = thinking["type"].(string)
+			}
+			if kind != tc.wantThinking {
+				t.Fatalf("thinking.type = %q, want %q", kind, tc.wantThinking)
+			}
+			if got["reasoning_effort"] != tc.wantEffort {
+				t.Fatalf("reasoning_effort = %v, want %v", got["reasoning_effort"], tc.wantEffort)
+			}
+			if got["tool_stream"] != tc.wantToolStream {
+				t.Fatalf("tool_stream = %v, want %v", got["tool_stream"], tc.wantToolStream)
+			}
+		})
+	}
+}
+
 func sseServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 

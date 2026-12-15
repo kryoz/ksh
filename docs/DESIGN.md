@@ -72,6 +72,10 @@ list_files {id, path?}                            -> {files, count}; path пер
 list_projects {id, path}                          set_project {id, path}
 get_settings {id}                                 -> {language, languages, effort, efforts}
 set_lang {id, language}                           set_effort {id, effort}
+remember {id, text}                                   -> {id, path, text}; запись человека в notes через Gate
+memory_review {id, action, recordId?, turnId?, verdict?, reason?, confirmWeb?, query?, type?, status?, staleOnly?}
+                                        -> {action, text, count, oldest?, items?, stats?}; ревью памяти из клиента;
+                                        action: inbox | promote | reject | injection | feedback | stale | search | stats | consolidate
 ```
 
 События MVP:
@@ -171,7 +175,8 @@ internal/provider/                      openai-совместимый SSE (qwen/
                                         ollama/strata/gufo), fake; флаг vision на модель
 internal/tools/                         read, grep, find, replace, replace_match, insert,
                                         undo_last_change, write, bash, lsp_diagnostics, web_search,
-                                        web_fetch, research, todo, recall
+                                        web_fetch, research, todo, recall, memory_search, memory_get,
+                                        memory_propose
 internal/anchor/                        якоря строк: xxh32, выдача, реестр показанного, правки
 internal/lsp/                           LSP по stdio, пул серверов, окно диагностик
 internal/mcp/                           MCP-клиент по stdio: handshake, tools/list, tools/call,
@@ -183,12 +188,20 @@ internal/rtk/                           перекоманда через `rtk r
                                         метрики экономии
 internal/deps/                          внешние программы машины: таблица, проба PATH, установка безопасного подмножества
 internal/blackhole/                     детерминированная компакция сессии + recall по сырой истории
+internal/memory/                        проектная память: записи в markdown, производный FTS5-индекс,
+                                        русская морфология в internal/memory/analyze, метрики в obs,
+                                        Gate и inbox: предложение агента ждёт человека, /remember и
+                                        `ksh mem` пишут в notes через тот же Gate; устаревание по хэшам
+                                        источников живёт в индексе, файл записи не переписывается;
+                                        консолидатор inbox на малой модели оставляет suggestion,
+                                        автозахват при /compact идёт через тот же Gate;
+                                        embeddings включают гибридный поиск (bm25 + cosine, RRF)
 internal/transport/                     диспетчер команд, stdio-сервер, вещатель событий
 internal/httpsrv/                       SSE-поток событий и POST команд, web-страница: parts в
                                         static/src, static/gen склеивает их в static/index.html
 internal/files/                         индекс файлов проекта для @-дополнения, общий у TUI и web
 internal/config/                        ~/.ksh и .ksh, models.json, lsp, web, rtk, blackhole,
-                                        research, todoist, mcp, editor
+                                        research, todoist, mcp, memory, editor
 internal/app/                           сборка всех частей вместе
 internal/tui/                           клиент на bubbletea
 internal/probe/                         черновик для предпросмотра промпта, не поставляется
@@ -288,7 +301,7 @@ head (идентичность агента и правила выбора ин�
 3. SYSTEM_HEAD.md      builtin -> global -> project
 4. SYSTEM.md           builtin (профиль языка) -> global -> project
 5. APPEND_SYSTEM.md    builtin (штатный текст) -> global -> project
-6. context files       AGENTS.md: из корня проекта, по сортировке путей; данные, без шаблонизации
+6. context files       AGENTS.md из корня проекта и снимок памяти проекта (builtin://memory_note, pinned): данные, без шаблонизации
 7. tooling             протокол якорей из бинарника: закрывает кэшируемый префикс
 8. history             активная ветка дерева сессии, append-only
 9. tail                волатильное: счётчики, время, подсказки аналитики, напоминания todo-списка

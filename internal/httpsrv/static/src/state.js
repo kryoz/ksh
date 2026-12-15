@@ -9,6 +9,13 @@ let sessions = [];
 // HISTORY_WINDOW is how many messages of a session go on screen: the tail is
 // what a reader arrived for, and a session with images is a snapshot of megabytes.
 const HISTORY_WINDOW = 80;
+// historyTop is the offset of the first message on screen, so the page above it
+// is one ask away, and loadingMore keeps a walk up the history to one request.
+// historyGen counts the reads: a page still on the way when another session is
+// opened is dropped, and not put over the conversation that replaced it.
+let historyTop = 0;
+let loadingMore = false;
+let historyGen = 0;
 
 // Streaming is batched: the model writes many deltas per frame, and one DOM
 // mutation per delta re-wraps the whole transcript. Deltas pile up and flush on
@@ -61,8 +68,9 @@ function meta(text, cls) {
 // block opens a transcript block of one role. The head of a block the reader
 // names carries the time of the message and the mark that copies its text; a
 // block that only frames work, a child run, passes no info and keeps the plain
-// role line.
-function block(role, label, info) {
+// role line. A page of the history that is built above the transcript is drawn
+// into a box of its own, named by into, and lands there as one piece.
+function block(role, label, info, into) {
   const node = document.createElement("div");
   node.className = "block " + role;
   if (label) node.appendChild(blockHead(label, info));
@@ -70,7 +78,7 @@ function block(role, label, info) {
   body.className = "body";
   node.appendChild(body);
   breakStrip();
-  transcript().appendChild(node);
+  (into || transcript()).appendChild(node);
   scrollDown();
   return { node, body };
 }

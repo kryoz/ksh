@@ -8,7 +8,7 @@ func For(model Model) (Provider, error) {
 	switch model.Provider {
 	case "fake":
 		return NewFake(TextTurn("", Usage{})), nil
-	case "", "openai", "openai-compatible", "openai-responses", "qwen", "llama.cpp", "vllm", "ollama", "strata", "gufo":
+	case "", "openai", "openai-compatible", "openai-responses", "qwen", "deepseek", "zai", "llama.cpp", "vllm", "ollama", "strata", "gufo":
 		return NewOpenAI(model.Provider), nil
 	default:
 		return nil, fmt.Errorf("unknown provider %q for model %q", model.Provider, model.ID)

@@ -47,6 +47,11 @@ type Report struct {
 	Kept     int    `json:"kept"`     // entries that stay raw after the boundary
 	Chars    int    `json:"chars"`    // size of the summary
 	Text     string `json:"text"`     // pre-rendered lines for a client
+
+	// Summary is the text the compaction appended, and Folded is the transcript
+	// it folded. They are not for the client: the memory capture reads them.
+	Summary string `json:"-"`
+	Folded  string `json:"-"`
 }
 
 // DefaultConfig returns the built-in configuration: the feature is on, so a
@@ -125,7 +130,41 @@ func (f *Feature) Compact(ctx context.Context) (Report, error) {
 		Chars:    len(summary),
 		Text: fmt.Sprintf("compacted %d entries into a %d-character summary; %d newest entries stay raw.\n"+
 			"The folded entries stay in the session file: recall reads them.", len(folded), len(summary), len(kept)),
+		Summary: summary,
+		Folded:  renderTranscript(folded),
 	}, nil
+}
+
+// renderTranscript is the folded part of the session as the memory capture
+// reads it: one line per entry, the role and the text. Tool calls and results
+// are dropped: the capture asks for knowledge, and the commands a turn ran are
+// events, not knowledge.
+func renderTranscript(entries []Entry) string {
+	var out strings.Builder
+
+	for _, entry := range entries {
+		text := strings.TrimSpace(entry.Text)
+		if text == "" {
+			continue
+		}
+		fmt.Fprintf(&out, "%s: %s\n", entry.Role, oneLineOf(text))
+	}
+
+	return strings.TrimRight(out.String(), "\n")
+}
+
+// oneLineOf collapses one entry to a single line, so the transcript a capture
+// reads is a transcript and not a wall of code.
+func oneLineOf(text string) string {
+	const entryClip = 600
+
+	line := strings.Join(strings.Fields(text), " ")
+	if len(line) > entryClip {
+		// The cut lands on a byte: the broken rune at its edge is dropped.
+		line = strings.ToValidUTF8(line[:entryClip], "")
+	}
+
+	return line
 }
 
 // session returns the session the feature reads, nil when none is open.

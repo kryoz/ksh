@@ -115,6 +115,7 @@ loadModels();
 loadCommands();
 refreshState();
 refreshCtx();
+refreshMemoryBadge();
 listen();
 setInterval(refreshState, 5000);
 setInterval(tickSlow, 1000);

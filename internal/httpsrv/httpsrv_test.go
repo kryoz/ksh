@@ -357,6 +357,40 @@ func TestPageShipsTheSessionPicker(t *testing.T) {
 	}
 }
 
+// TestPageShipsHistoryPaging guards the walk up the history of the web client: a
+// session longer than the window answers with its tail, and the page must offer
+// the reader the messages above it instead of hiding them. The page above is
+// drawn into a box of its own and put over the transcript, so a run that streams
+// keeps what it has, and the scroll follows the height the page gained.
+func TestPageShipsHistoryPaging(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	pg := page(t, server.URL)
+
+	wants := []string{
+		"function showMore(",
+		"function loadMoreHistory(",
+		"function drawMessages(messages, into)",
+		"if (loadingMore || historyTop <= 0) return;",
+		"if (gen !== historyGen) return;",
+		"command(\"get_messages\", { offset: offset, limit: HISTORY_WINDOW })",
+		"toolChip(call.id, call.name, call.args, strip(into))",
+		"box.insertBefore(built, moreRow ? moreRow.nextSibling : box.firstChild);",
+		"box.scrollTop = top + (box.scrollHeight - height);",
+	}
+	for _, want := range wants {
+		if !strings.Contains(pg, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+	// The todo dock reads the plan of the newest result of the history: a page
+	// loaded above the window must not put an older plan back on the rail.
+	if n := strings.Count(pg, "hydrateTodo(messages);"); n != 1 {
+		t.Fatalf("the todo plan is read %d times, want once", n)
+	}
+}
+
 // TestPageShipsTheProjectPicker guards the project surface of the web client: the
 // picker, the walk into a directory, the way back up and the switch are all in the
 // page the server ships, so a client that lists projects can also open one.

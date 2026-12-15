@@ -59,6 +59,10 @@ type project struct {
 	// The language whose built-in profile opens the system slot, kept so the
 	// template picker reports what the project runs on.
 	lang string
+	// The project memory of this directory: the records, the index derived from
+	// them and the layer the tools and the turn hook go through. Nil when the
+	// project never turned the memory on.
+	memory *memoryService
 
 	// The feature configuration the wiring reads once the agent exists.
 	blackholeConfig blackhole.Config
@@ -182,6 +186,24 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	}
 	mcpServers.Start(context.Background())
 
+	// The project memory is read here for the same reason as the MCP servers:
+	// its tools join the tool schema, so the tool set of the session has to be
+	// settled before the prefix is built.
+	memoryConfig, err := config.LoadMemory(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	mem, err := newMemoryService(absRoot, memoryConfig, catalog)
+	if err != nil {
+		return nil, err
+	}
+	// The snapshot of the memory joins the system prompt once per session:
+	// the core it carries is configuration, and an edit on disk waits for
+	// the next session, the way every prompt file does.
+	memoryNote := mem.Snapshot(context.Background())
 	// The session is opened before the prompt: a resumed conversation stamps
 	// its environment layer with the clock of its own start, read from the
 	// session file name, so the cached prefix stays the one the engine holds.
@@ -196,6 +218,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		Root:        absRoot,
 		LenientVars: opts.LenientVars,
 		Model:       model,
+		MemoryNote:  memoryNote,
 		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig), mcpServers.Note()),
 		PrimaryLang: primaryLang,
 		Stamp:       sessionStamp(sess.Path()),
@@ -251,6 +274,9 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 			registry.Add(tools.NewWebSearch(pages))
 		}
 	}
+	for _, tool := range mem.tools() {
+		registry.Add(tool)
+	}
 
 	// The server tools join last: a name a harness tool owns stays with the
 	// harness tool, and the refusal to add is reported to the user, not to the
@@ -278,6 +304,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		researchConfig:  researchConfig,
 		todoistConfig:   todoistConfig,
 		lang:            primaryLang,
+		memory:          mem,
 	}, nil
 }
 
@@ -350,11 +377,19 @@ func (p *project) close() error {
 	if p.mcpServers != nil {
 		mcpErr = p.mcpServers.Close()
 	}
+	memoryErr := error(nil)
+	if err := p.memory.close(); err != nil {
+		memoryErr = err
+	}
+
 	if sessionErr != nil {
 		return sessionErr
 	}
 	if serverErr != nil {
 		return serverErr
+	}
+	if memoryErr != nil {
+		return memoryErr
 	}
 
 	return mcpErr

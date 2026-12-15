@@ -56,6 +56,15 @@ const (
 	// CmdDoctor reports the external programs the harness calls on this machine
 	// and installs the ones it lacks.
 	CmdDoctor = "doctor"
+	// CmdRemember writes one record of the project memory straight into the
+	// notes, through the same Gate a proposal goes through. It is the human's
+	// own write: the origin is the user, not the agent.
+	CmdRemember = "remember"
+	// CmdMemoryReview is the review of the project memory from a client: the
+	// inbox, the actions over one proposal, what a turn carried and the verdict
+	// of a user over it. One command with an action, like rtk: the actions are
+	// one surface and a client opens one panel.
+	CmdMemoryReview = "memory_review"
 )
 
 // Event types emitted by the core.
@@ -183,6 +192,87 @@ type SetEffortParams struct {
 	Effort string `json:"effort"`
 }
 
+// RememberParams is the payload of CmdRemember: the whole argument line, which
+// the app parses. The client sends what the user typed and nothing more.
+type RememberParams struct {
+	Text string `json:"text"`
+}
+
+// MemoryReviewParams is the payload of CmdMemoryReview. The action names what
+// the client asks for; the rest are the target of that action.
+type MemoryReviewParams struct {
+	Action   string `json:"action"`
+	RecordID string `json:"recordId,omitempty"`
+	TurnID   string `json:"turnId,omitempty"`
+	Verdict  string `json:"verdict,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	// ConfirmWeb answers the question the CLI answers with --confirm-web: a
+	// record the web wrote is promoted only on an explicit yes.
+	ConfirmWeb bool `json:"confirmWeb,omitempty"`
+	// Query, Type and Status filter the notes browser; StaleOnly keeps the
+	// records whose sources no longer match.
+	Query     string `json:"query,omitempty"`
+	Type      string `json:"type,omitempty"`
+	Status    string `json:"status,omitempty"`
+	StaleOnly bool   `json:"staleOnly,omitempty"`
+}
+
+// MemoryReviewItem is one proposal of the inbox as a client shows it.
+type MemoryReviewItem struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Status   string `json:"status"`
+	Origin   string `json:"origin,omitempty"`
+	Title    string `json:"title"`
+	Age      string `json:"age"`
+	UpdateOf string `json:"updateOf,omitempty"`
+	Diff     string `json:"diff,omitempty"`
+	// Reason names why a record is stale, for the stale action of the review.
+	Reason string `json:"reason,omitempty"`
+	// SuggestionAction, SuggestionTarget and SuggestionReason carry the advice
+	// the consolidator left on an inbox record, so a review card shows it
+	// before the human decides.
+	SuggestionAction string `json:"suggestionAction,omitempty"`
+	SuggestionTarget string `json:"suggestionTarget,omitempty"`
+	SuggestionReason string `json:"suggestionReason,omitempty"`
+}
+
+// MemoryReviewReport is the answer of CmdMemoryReview. Text is rendered by the
+// server, so a client prints it without knowing the shape; Items is what a
+// review screen draws.
+type MemoryReviewReport struct {
+	Action string             `json:"action"`
+	Text   string             `json:"text"`
+	Count  int                `json:"count"`
+	Oldest string             `json:"oldest,omitempty"`
+	Items  []MemoryReviewItem `json:"items,omitempty"`
+	// Stats is the snapshot of the memory, for the state screen.
+	Stats *MemoryStats `json:"stats,omitempty"`
+}
+
+// MemoryStats is the state of the memory as a screen shows it. The shares are
+// rendered here: a client prints them and does not compute them, the way it
+// prints Text.
+type MemoryStats struct {
+	Notes        int            `json:"notes"`
+	Inbox        int            `json:"inbox"`
+	Archive      int            `json:"archive"`
+	ByType       map[string]int `json:"byType"`
+	ByStatus     map[string]int `json:"byStatus"`
+	Stale        int            `json:"stale"`
+	StaleShare   string         `json:"staleShare"`
+	CoreBytes    int            `json:"coreBytes"`
+	InboxOldest  string         `json:"inboxOldest,omitempty"`
+	Proposals    int            `json:"proposals"`
+	PromoteShare string         `json:"promoteShare"`
+	Recalls      int            `json:"recalls"`
+	RecallAvg    string         `json:"recallAvg"`
+	InjectedAvg  string         `json:"injectedAvg"`
+	Feedback     map[string]int `json:"feedback"`
+	Reviews      map[string]int `json:"reviews"`
+	Violations   map[string]int `json:"violations"`
+}
+
 // AnalyzeParams is the payload of CmdAnalyzeRequest.
 type AnalyzeParams struct {
 	DryRun bool `json:"dry_run,omitempty"`
@@ -260,6 +350,7 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "bash", Args: "<command>", Help: "run a shell command"},
 		{Name: "rtk", Args: "[show|verify|stats|clear-stats|reset]", Help: "command rewrite and output compaction"},
 		{Name: "doctor", Args: "[show|fix]", Help: "external programs the harness calls: check them, install the missing ones"},
+		{Name: "remember", Args: "<type> <key> <title> [--claim ...] [--impact ...]", Help: "write one record of the project memory into the notes, through the Gate"},
 		{Name: "research", Args: "<goal>", Help: "investigate on a child agent, read-only"},
 		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
 		{Name: "lang", Args: "[go|c|php|android|sysops|frontend|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},

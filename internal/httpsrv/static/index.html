@@ -175,6 +175,11 @@ footer button svg { width: 15px; height: 15px; }
 .block.assistant { border-left: 3px solid var(--ok); --tint: var(--wash-answer); }
 .block.meta { color: var(--dim); font-size: 12px; background: none; border: none; padding: 0 10px; }
 .block.meta.error { color: var(--err); }
+/* The line that loads the history above the window is a mark of the transcript
+   and not a control of the page: it keeps the quiet face of the meta line until
+   the pointer or the focus finds it. */
+.block.meta .more { background: none; border-color: transparent; color: inherit; padding: 0; }
+.block.meta .more:hover, .block.meta .more:focus-visible { border-color: var(--accent); color: var(--accent); }
 /* The head of a block is one line over its text: the role, the time the message
    was made and the mark that copies it. The line stays quiet, so a long
    conversation reads as a column of text and not as a column of buttons. */
@@ -480,6 +485,49 @@ header button.icon:hover svg { color: var(--accent); }
   font: 600 10px/15px var(--sans); text-align: center;
 }
 .dot.on { background: var(--ok); }
+
+/* The review of the project memory: one card per proposal, the change it makes
+   to an existing record, and the two decisions a review owes. */
+.memory-card {
+  border: 1px solid var(--line); border-left: 3px solid var(--violet);
+  border-radius: 6px; padding: 8px 10px; margin: 8px 0; background: var(--wash-report);
+}
+.memory-title { font: 600 13px/1.4 var(--sans); color: var(--text); }
+.memory-meta { font: 400 11px/1.4 var(--sans); color: var(--dim); margin-top: 2px; }
+.memory-suggestion { font: 400 11px/1.4 var(--sans); color: var(--warn); margin-top: 4px; }
+.memory-diff {
+  font: 400 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); white-space: pre-wrap;
+  margin: 6px 0 0; padding: 6px 8px; border-radius: 4px; background: var(--bg);
+}
+.memory-actions { display: flex; gap: 6px; margin-top: 8px; }
+.memory-actions button {
+  font: 500 12px/1 var(--sans); padding: 5px 10px; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer;
+}
+.memory-actions button:hover { border-color: var(--accent); }
+.memory-actions button.danger:hover { border-color: var(--err); color: var(--err); }
+/* The three screens of the memory share one panel: a tab bar, the filters of
+   the browser and the numbers of the state screen. */
+.memory-tabs { display: flex; gap: 6px; margin: 4px 0 10px; }
+.memory-tabs button {
+  font: 500 12px/1 var(--sans); padding: 5px 10px; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--dim); cursor: pointer;
+}
+.memory-tabs button.on { color: var(--text); border-color: var(--accent); background: var(--fill-form); }
+.memory-controls { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+.memory-controls input, .memory-controls select, .memory-controls button {
+  font: 400 12px/1 var(--sans); padding: 5px 8px; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+}
+.memory-search { flex: 1 1 auto; min-width: 0; }
+.memory-stale-filter { font: 400 12px/1 var(--sans); color: var(--dim); display: flex; gap: 4px; align-items: center; }
+.memory-card.stale { border-left-color: var(--warn); }
+.memory-stats { border-collapse: collapse; width: 100%; margin-top: 6px; }
+.memory-stats td {
+  font: 400 12px/1.6 var(--sans); padding: 3px 6px; border-bottom: 1px solid var(--line-soft);
+}
+.memory-stats td:first-child { color: var(--dim); }
+.memory-stats td:last-child { text-align: right; color: var(--text); }
 </style>
 <script>
 /* The theme is read before the sheet paints: a page that paints dark and then
@@ -507,9 +555,11 @@ header button.icon:hover svg { color: var(--accent); }
   <button id="sessions">Sessions</button>
   <button id="theme" class="icon" title="theme" aria-label="theme"></button>
   <span class="grow"></span>
+  <span class="state" id="memory" title="project memory inbox"></span>
   <span class="state" id="speed" title="token rates"></span>
   <span class="state" id="ctx" title="context window"></span>
   <span class="state" id="status">connecting</span>
+  <button id="memoryBtn">Memory</button>
   <button id="inspector">Inspector</button>
 </header>
 <main>
@@ -657,6 +707,13 @@ let sessions = [];
 // HISTORY_WINDOW is how many messages of a session go on screen: the tail is
 // what a reader arrived for, and a session with images is a snapshot of megabytes.
 const HISTORY_WINDOW = 80;
+// historyTop is the offset of the first message on screen, so the page above it
+// is one ask away, and loadingMore keeps a walk up the history to one request.
+// historyGen counts the reads: a page still on the way when another session is
+// opened is dropped, and not put over the conversation that replaced it.
+let historyTop = 0;
+let loadingMore = false;
+let historyGen = 0;
 
 // Streaming is batched: the model writes many deltas per frame, and one DOM
 // mutation per delta re-wraps the whole transcript. Deltas pile up and flush on
@@ -709,8 +766,9 @@ function meta(text, cls) {
 // block opens a transcript block of one role. The head of a block the reader
 // names carries the time of the message and the mark that copies its text; a
 // block that only frames work, a child run, passes no info and keeps the plain
-// role line.
-function block(role, label, info) {
+// role line. A page of the history that is built above the transcript is drawn
+// into a box of its own, named by into, and lands there as one piece.
+function block(role, label, info, into) {
   const node = document.createElement("div");
   node.className = "block " + role;
   if (label) node.appendChild(blockHead(label, info));
@@ -718,7 +776,7 @@ function block(role, label, info) {
   body.className = "body";
   node.appendChild(body);
   breakStrip();
-  transcript().appendChild(node);
+  (into || transcript()).appendChild(node);
   scrollDown();
   return { node, body };
 }
@@ -1347,12 +1405,14 @@ function prettyJSON(text) {
 
 // strip is the row chips stack into: the thinking chip and every tool call of a
 // run share one line and wrap, so a turn costs one row of the transcript instead
-// of one block each. The row lives until the model answers.
-function strip() {
+// of one block each. The row lives until the model answers. A page of the history
+// built above the transcript stacks its chips in a strip of that box, named by
+// into, so the row it joins is the one the page already holds.
+function strip(into) {
   if (stripEl) return stripEl;
   const node = document.createElement("div");
   node.className = "strip";
-  transcript().appendChild(node);
+  (into || transcript()).appendChild(node);
   stripEl = node;
   thinkChip = null;
   return node;
@@ -1813,14 +1873,24 @@ function replay(messages, offset) {
   full.clear();
   cards.clear();
   dropForming();
-  // A window that is not the whole history says what it left above the screen.
-  if (offset > 0) {
-    meta(offset + " earlier messages are not shown");
-  }
+  historyTop = offset || 0;
+  historyGen++;
+  drawMessages(messages);
+  // A window that is not the whole history says what it left above the screen
+  // and offers the reader the page that holds it.
+  showMore(historyTop);
+  hydrateTodo(messages);
+}
+
+// drawMessages lays a page of the history out in the transcript, or in a box the
+// caller names when the page is built above what is already on screen. The chips
+// of the page stack in the strip of that same box, so a page reads as the rows
+// the transcript is made of.
+function drawMessages(messages, into) {
   messages.forEach((m) => {
     if (m.role === "system") return;
     if (m.role === "tool") {
-      const made = cards.get(m.tool_call_id) || toolChip(m.tool_call_id, m.name || "tool", "");
+      const made = cards.get(m.tool_call_id) || toolChip(m.tool_call_id, m.name || "tool", "", strip(into));
       made.done(m.content || "", false);
       cards.delete(m.tool_call_id);
       return;
@@ -1830,17 +1900,16 @@ function replay(messages, offset) {
     // A live run opens an answer block on the first delta, so a message that only
     // carries calls gets chips and no box: the box is for text, the calls are not.
     if (String(m.content || "").trim() || images.length) {
-      const entry = block(m.role, m.role, { ts: m.ts, text: () => m.content });
+      const entry = block(m.role, m.role, { ts: m.ts, text: () => m.content }, into);
       // An answer is markdown, a prompt is text: the same split the TUI keeps.
       if (m.role === "assistant") mdRender(entry.body, m.content);
       else render(entry.body, m.content);
       imageTags(entry.body, images);
     }
     calls.forEach((call) => {
-      cards.set(call.id, toolChip(call.id, call.name, call.args));
+      cards.set(call.id, toolChip(call.id, call.name, call.args, strip(into)));
     });
   });
-  hydrateTodo(messages);
 }
 
 // A subagent stream is the live activity of a child run: one JSON object per
@@ -2077,6 +2146,322 @@ function refreshCtx() {
   });
 }
 
+// The review of the project memory: the inbox, the actions over one proposal and
+// what a turn carried. The page is a thin client over the memory_review command,
+// so a terminal and a browser take the same actions and mean the same thing.
+
+// The three screens of the memory: the proposals that wait, the records that
+// are stored, and the numbers the memory keeps about itself. One panel, one tab
+// bar, so a review and a browser are the same place.
+const memoryTabs = [
+  { id: "inbox", label: "Входящие" },
+  { id: "notes", label: "Записи" },
+  { id: "state", label: "Состояние" },
+];
+
+let memoryTab = "inbox";
+
+function showMemoryReview() {
+  openMemoryPanel("Память проекта", (body) => {
+    body.appendChild(memoryTabBar((id) => {
+      memoryTab = id;
+      showMemoryReview();
+    }));
+    const pane = document.createElement("div");
+    body.appendChild(pane);
+    drawMemoryTab(pane);
+  });
+}
+
+// memoryTabBar is the row of tabs; the active one is marked, not hidden.
+function memoryTabBar(pick) {
+  const bar = document.createElement("div");
+  bar.className = "memory-tabs";
+  for (const tab of memoryTabs) {
+    const button = document.createElement("button");
+    button.textContent = tab.label;
+    if (tab.id === memoryTab) button.className = "on";
+    button.onclick = () => pick(tab.id);
+    bar.appendChild(button);
+  }
+
+  return bar;
+}
+
+function drawMemoryTab(pane) {
+  if (memoryTab === "notes") return drawMemoryNotes(pane);
+  if (memoryTab === "state") return drawMemoryState(pane);
+
+  command("memory_review", { action: "inbox" }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    drawMemoryInbox(pane, r.data);
+    refreshMemoryBadge();
+  });
+}
+
+// drawMemoryInbox fills the panel with the proposals and their actions.
+function drawMemoryInbox(body, data) {
+  body.textContent = "";
+
+  const head = document.createElement("p");
+  head.textContent = data.text;
+  body.appendChild(head);
+
+  if (!data.items || !data.items.length) return;
+
+  for (const item of data.items) {
+    body.appendChild(memoryCard(item));
+  }
+}
+// The browser keeps its filters between opens: a screen that forgets the query
+// the user typed is a screen that starts over.
+const memoryFilter = { query: "", type: "", staleOnly: false };
+
+const memoryTypes = ["", "decision", "convention", "gotcha", "attempt", "pointer"];
+
+// drawMemoryNotes is the browser of the notes: a search, a type filter, a stale
+// filter and one card per record. The stale reason comes from the same check a
+// recall runs, so the browser and the turn never disagree about it.
+function drawMemoryNotes(pane) {
+  pane.textContent = "";
+
+  const controls = document.createElement("div");
+  controls.className = "memory-controls";
+
+  const search = document.createElement("input");
+  search.className = "memory-search";
+  search.placeholder = "поиск по записям";
+  search.value = memoryFilter.query;
+  search.onkeydown = (event) => {
+    if (event.key !== "Enter") return;
+    memoryFilter.query = search.value;
+    drawMemoryTab(pane);
+  };
+
+  const type = document.createElement("select");
+  type.className = "memory-type";
+  for (const value of memoryTypes) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value === "" ? "все типы" : value;
+    if (value === memoryFilter.type) option.selected = true;
+    type.appendChild(option);
+  }
+  type.onchange = () => { memoryFilter.type = type.value; drawMemoryTab(pane); };
+
+  const stale = document.createElement("label");
+  stale.className = "memory-stale-filter";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = memoryFilter.staleOnly;
+  box.onchange = () => { memoryFilter.staleOnly = box.checked; drawMemoryTab(pane); };
+  stale.appendChild(box);
+  stale.appendChild(document.createTextNode("только устаревшие"));
+
+  const go = document.createElement("button");
+  go.textContent = "Найти";
+  go.onclick = () => { memoryFilter.query = search.value; drawMemoryTab(pane); };
+
+  controls.appendChild(search);
+  controls.appendChild(type);
+  controls.appendChild(stale);
+  controls.appendChild(go);
+  pane.appendChild(controls);
+
+  const list = document.createElement("div");
+  pane.appendChild(list);
+
+  command("memory_review", {
+    action: "search",
+    query: memoryFilter.query,
+    type: memoryFilter.type,
+    staleOnly: memoryFilter.staleOnly,
+  }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    list.textContent = "";
+    const head = document.createElement("p");
+    head.textContent = r.data.text;
+    list.appendChild(head);
+    for (const item of r.data.items || []) list.appendChild(memoryNoteCard(item));
+  });
+}
+
+// memoryNoteCard is one stored record: what it is, how old it is and why it may
+// no longer be true.
+function memoryNoteCard(item) {
+  const card = document.createElement("div");
+  card.className = "memory-card" + (item.reason ? " stale" : "");
+
+  const title = document.createElement("div");
+  title.className = "memory-title";
+  title.textContent = item.id + " [" + item.type + "] " + item.title;
+  card.appendChild(title);
+
+  const metaLine = document.createElement("div");
+  metaLine.className = "memory-meta";
+  metaLine.textContent = item.status + ", обновлена " + item.age +
+    (item.reason ? ", " + item.reason : "");
+  card.appendChild(metaLine);
+
+  return card;
+}
+
+// drawMemoryState is the state screen: the numbers the memory keeps about
+// itself. They are the same numbers an exporter would publish, so the screen
+// does not depend on monitoring being up.
+function drawMemoryState(pane) {
+  pane.textContent = "";
+
+  command("memory_review", { action: "stats" }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+
+    const head = document.createElement("p");
+    head.textContent = r.data.text;
+    pane.appendChild(head);
+
+    const table = document.createElement("table");
+    table.className = "memory-stats";
+    for (const [label, value] of memoryStatRows(r.data.stats)) {
+      const row = table.insertRow();
+      const name = row.insertCell();
+      name.textContent = label;
+      const number = row.insertCell();
+      number.textContent = value;
+    }
+    pane.appendChild(table);
+  });
+}
+
+// memoryStatRows is the state as the pairs a screen prints.
+function memoryStatRows(stats) {
+  if (!stats) return [];
+
+  const rows = [
+    ["Записей в notes", String(stats.notes)],
+    ["Ждёт разбора", String(stats.inbox)],
+    ["В архиве", String(stats.archive)],
+    ["Устаревших", stats.stale + " (" + stats.staleShare + ")"],
+    ["Ядро памяти", stats.coreBytes + " байт"],
+  ];
+  if (stats.inboxOldest) rows.push(["Самая старая ждёт", stats.inboxOldest]);
+  rows.push(
+    ["Предложений за сессию", String(stats.proposals)],
+    ["Доля принятых", stats.promoteShare],
+    ["Чтений памяти", String(stats.recalls)],
+    ["Средняя задержка", stats.recallAvg],
+    ["Размер инъекции", stats.injectedAvg],
+    ["Оценка полезно", String((stats.feedback || {}).useful || 0)],
+    ["Оценка мимо", String((stats.feedback || {}).miss || 0)],
+  );
+
+  return rows;
+}
+
+// memoryCard is one proposal: what it says, what it changes and the two buttons.
+function memoryCard(item) {
+  const card = document.createElement("div");
+  card.className = "memory-card";
+
+  const title = document.createElement("div");
+  title.className = "memory-title";
+  title.textContent = item.id + " [" + item.type + "] " + item.title;
+  card.appendChild(title);
+
+  const metaLine = document.createElement("div");
+  metaLine.className = "memory-meta";
+  metaLine.textContent = "ждёт " + item.age + (item.updateOf ? ", обновление " + item.updateOf : "");
+  card.appendChild(metaLine);
+
+  if (item.suggestionAction) {
+    const suggestion = document.createElement("div");
+    suggestion.className = "memory-suggestion";
+    const target = item.suggestionTarget ? " -> " + item.suggestionTarget : "";
+    const reason = item.suggestionReason ? ": " + item.suggestionReason : "";
+    suggestion.textContent = "Консолидатор: " + item.suggestionAction + target + reason;
+    card.appendChild(suggestion);
+  }
+
+  if (item.diff) {
+    const diff = document.createElement("pre");
+    diff.className = "memory-diff";
+    diff.textContent = item.diff;
+    card.appendChild(diff);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "memory-actions";
+
+  const promote = document.createElement("button");
+  promote.textContent = "Принять";
+  promote.onclick = () => memoryAction("promote", item);
+  actions.appendChild(promote);
+
+  const reject = document.createElement("button");
+  reject.className = "danger";
+  reject.textContent = "Отклонить";
+  reject.onclick = () => memoryAction("reject", item);
+  actions.appendChild(reject);
+
+  card.appendChild(actions);
+
+  return card;
+}
+
+// memoryAction runs one decision over one proposal and redraws the panel: a
+// review that does not show its own result is a review the user cannot follow.
+// A record the web wrote is promoted only on an explicit yes, like the CLI's
+// --confirm-web: a page that told the agent to write a memory is not a decision.
+function memoryAction(action, item) {
+  const params = { action: action, recordId: item.id };
+  if (action === "promote" && item.origin === "agent-web" && !confirm(
+      "Запись написана из веба. Принять её в память проекта?")) return;
+  params.confirmWeb = action === "promote";
+  command("memory_review", params).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    meta(r.data.text);
+    showMemoryReview();
+  });
+}
+
+// openMemoryPanel opens the modal with a title and a builder, the way the chip
+// detail opens it: one dialog, one place a panel is drawn.
+function openMemoryPanel(title, build) {
+  $("sessionsDeleteAll").hidden = true;
+  $("modalTitle").textContent = title;
+
+  const body = $("modalBody");
+  body.textContent = "";
+  build(body);
+  $("modal").showModal();
+}
+
+// refreshMemoryBadge puts the number of proposals in the header: an inbox nobody
+// opens is the failure mode the indicator exists to catch. A project with no
+// memory answers unsupported once; the badge stops asking after that instead of
+// turning every page load into a refused request.
+let memoryBadgeOff = false;
+
+function refreshMemoryBadge() {
+  if (memoryBadgeOff) return;
+  command("memory_review", { action: "inbox" }).then((r) => {
+    const el = $("memory");
+    if (!r.success) {
+      memoryBadgeOff = true;
+      if (el) { el.textContent = ""; el.title = ""; }
+      return;
+    }
+    if (!el) return;
+    if (!r.data.count) {
+      el.textContent = "";
+      el.title = "";
+      return;
+    }
+    el.textContent = "memory " + r.data.count;
+    el.title = "самая старая ждёт " + r.data.oldest;
+    el.className = "state warn";
+  });
+}
+
 // projectRoot is the directory behind the project name in the header: the state
 // carries the name, the switch and the project_change event carry the path.
 let projectRoot = "";
@@ -2257,6 +2642,11 @@ function runSlash(line) {
     case "doctor": command("doctor", { action: args }).then(done); break;
     case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
+    case "remember":
+      if (!args) { meta("usage: /remember <type> <key> <title> [--claim ...] [--impact ...]", "error"); break; }
+      command("remember", { text: args }).then(done);
+      break;
+    case "memory": showMemoryReview(); break;
     case "project": (args ? setProject(args) : showProjects()); break;
     case "compact": command("compact").then(done); break;
     case "new": newSession(); break;
@@ -2585,6 +2975,82 @@ function loadHistory() {
       });
     }
     replay(page.messages || [], page.offset);
+  });
+}
+
+// moreRow is the line over the transcript that names the history above the
+// window and offers to load it: a window that is not the whole conversation is a
+// choice of the reader, and not a limit the page hides.
+let moreRow = null;
+
+// showMore puts the load-more line over the transcript, or takes it away when the
+// whole history is on screen.
+function showMore(above) {
+  if (moreRow) { moreRow.remove(); moreRow = null; }
+  if (above <= 0) return;
+  const row = document.createElement("div");
+  row.className = "block meta";
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "more";
+  more.textContent = "load " + Math.min(HISTORY_WINDOW, above) + " of " + above + " earlier messages";
+  more.onclick = loadMoreHistory;
+  row.appendChild(more);
+  transcript().insertBefore(row, transcript().firstChild);
+  moreRow = row;
+}
+
+// loadMoreHistory asks for the page above the window and puts it over the
+// transcript: the reader keeps their place, so a long conversation is read by
+// walking up it and not by opening the session again.
+function loadMoreHistory() {
+  if (loadingMore || historyTop <= 0) return;
+  loadingMore = true;
+  const mark = moreRow && moreRow.firstChild;
+  if (mark) { mark.disabled = true; mark.textContent = "loading..."; }
+  const offset = Math.max(0, historyTop - HISTORY_WINDOW);
+  const gen = historyGen;
+  // A failed ask leaves the line over the window that is still on screen, so the
+  // button can be pressed again and the walk is not lost with one bad request.
+  const fail = (why) => {
+    loadingMore = false;
+    showMore(historyTop);
+    meta("loading the history failed: " + why, "error");
+  };
+  return command("get_messages", { offset: offset, limit: HISTORY_WINDOW }).then((r) => {
+    loadingMore = false;
+    // A session opened while the page was on the way replaced the transcript:
+    // the page belongs to the conversation that is gone.
+    if (gen !== historyGen) return;
+    if (!r.success) { fail(r.error.code + ": " + r.error.message); return; }
+    const page = r.data;
+    const messages = page.messages || [];
+    if (!messages.length) { historyTop = 0; showMore(0); return; }
+    const box = transcript();
+    const height = box.scrollHeight;
+    const top = box.scrollTop;
+    // The page stacks its chips in a strip of its own: the row the transcript
+    // holds belongs to the run, and the row the page ends with must not become
+    // the row of the next chip either.
+    breakStrip();
+    // ponytail: a page that ends on a tool_call renders its chip without the
+    // result, when the result is the first message of the window below;
+    // tolerable until the seam is replayed on load.
+    const built = document.createElement("div");
+    drawMessages(messages, built);
+    box.insertBefore(built, moreRow ? moreRow.nextSibling : box.firstChild);
+    breakStrip();
+    // The reader stays on the message they were reading: the page went in above
+    // them, so the scroll follows the height the transcript gained.
+    box.scrollTop = top + (box.scrollHeight - height);
+    historyTop = page.offset || 0;
+    showMore(historyTop);
+  }).catch((err) => {
+    // The flag resets before the generation check: a session opened while the
+    // ask was failing must not inherit a stuck loadingMore of a dead page.
+    loadingMore = false;
+    if (gen !== historyGen) return;
+    fail((err && err.message) || err);
   });
 }
 
@@ -3146,6 +3612,8 @@ $("modelsDefault").onclick = () => command("set_model", { model: $("models").val
   meta("default model: " + r.data.model + " (" + (r.data.config || "global catalog") + ")");
   refreshState();
 });
+$("memoryBtn").onclick = showMemoryReview;
+$("memory").onclick = showMemoryReview;
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
 applyTheme();
@@ -3269,6 +3737,7 @@ loadModels();
 loadCommands();
 refreshState();
 refreshCtx();
+refreshMemoryBadge();
 listen();
 setInterval(refreshState, 5000);
 setInterval(tickSlow, 1000);

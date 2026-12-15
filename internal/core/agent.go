@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +82,21 @@ type Reminders interface {
 	Completion(final string) string
 }
 
+// Memory is the project memory of a run. BeforeTurn is called once per prompt,
+// before its first request, and returns the block the tail of the turn carries.
+// An empty block keeps the request without it; an error is reported and the run
+// goes on, because a memory that failed to load is not a reason to stop working.
+type Memory interface {
+	BeforeTurn(ctx context.Context, turnID, userMsg string) (string, error)
+}
+
+// ContextReporter is a Memory that measures how much of a request its block
+// took. The agent hands it the size of the first request a turn compiled; a
+// memory without it is measured by nothing.
+type ContextReporter interface {
+	ContextShare(turnID string, promptTokens int)
+}
+
 // Config wires one agent.
 type Config struct {
 	Model    provider.Model
@@ -98,6 +114,11 @@ type Config struct {
 	// note that continues a run which stopped with open work. Nil keeps the run
 	// silent and the tail to whatever Tail returns.
 	Reminders Reminders
+	// Memory is the project memory of the run: the block a turn carries of what
+	// the project taught the agent. It rides every request of the turn, ahead of
+	// whatever note the loop left, because it is reference data and not an answer
+	// to the last tool result. Nil keeps the run without it.
+	Memory Memory
 	// Budget bounds the model calls of this run. It travels in the context the
 	// run was started with; the field is here so the loop can read the counter
 	// it shares with whoever built the run. Nil means no bound.
@@ -178,6 +199,12 @@ type Agent struct {
 	// writes it, the next buildPlan consumes it. The run goroutine owns it, so
 	// it needs no lock.
 	pendingTail string
+	// turnMemory is the project memory block of the prompt in flight, read once
+	// when the prompt arrived. The run goroutine owns it, so it needs no lock.
+	turnMemory string
+	// turnSeq names the prompts of this agent, so a client can tell one turn of
+	// the memory from another.
+	turnSeq int
 }
 
 // New returns an agent bound to the given session.
@@ -438,6 +465,18 @@ func (a *Agent) session() *session.Session {
 	return a.cfg.Session
 }
 
+// PublishReport compiles the request for the current session and broadcasts
+// its pre-flight report: a command that reshapes the history, such as a
+// compaction, refreshes the context metrics clients show without waiting for
+// the next turn.
+func (a *Agent) PublishReport() {
+	report, _, err := a.Preview()
+	if err != nil {
+		return
+	}
+	a.emit(protocol.EventRequestReport, protocol.RequestReportData{Report: report})
+}
+
 // Preview compiles the request for the current session and runs the
 // pre-flight analyzer without calling the model. It backs analyze_request.
 func (a *Agent) Preview() (json.RawMessage, string, error) {
@@ -505,7 +544,21 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 	if a.cfg.Reminders != nil {
 		a.cfg.Reminders.ResetCycle()
 	}
-
+	// The project memory is read once per prompt, before its first request: the
+	// block is reference data for the whole turn, and reading it again after
+	// every tool result would cost a search per call and could answer a later
+	// question with an earlier one.
+	turnID := ""
+	if a.cfg.Memory != nil && initial.Text != "" {
+		a.turnSeq++
+		turnID = strconv.Itoa(a.turnSeq)
+		note, err := a.cfg.Memory.BeforeTurn(ctx, turnID, initial.Text)
+		if err != nil {
+			a.emit(protocol.EventLog, protocol.LogData{Level: "warn", Message: err.Error()})
+		}
+		a.turnMemory = note
+	}
+	shared := false
 	for ctx.Err() == nil {
 		a.drainSteers()
 		// A run carrying a spent budget stops here: the loop keeps what the
@@ -517,6 +570,14 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 		if err != nil {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: fmt.Sprintf("compiling request: %v", err)})
 			break
+		}
+		// The share of the block rides on the first request of the turn: the
+		// request where the memory was read, and the one the metric prices.
+		if !shared && a.turnMemory != "" {
+			shared = true
+			if reporter, ok := a.cfg.Memory.(ContextReporter); ok {
+				reporter.ContextShare(turnID, plan.PromptTokens)
+			}
 		}
 		report, verdict := a.analyze(plan)
 		a.emit(protocol.EventRequestReport, protocol.RequestReportData{Report: report})
@@ -593,6 +654,10 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 			break
 		}
 	}
+
+	// The memory block belongs to the prompt that asked for it: a run that ends
+	// leaves it behind, so the next prompt reads its own.
+	a.turnMemory = ""
 
 	a.emit(protocol.EventAgentEnd, nil)
 	a.emit(protocol.EventAgentSettled, nil)
@@ -898,6 +963,13 @@ func (a *Agent) buildPlan() (prompt.Plan, error) {
 	if tail == "" && a.cfg.Tail != nil {
 		tail = a.cfg.Tail()
 	}
+	// The project memory rides every request of the turn, ahead of whatever note
+	// the loop left: it is reference data for the turn, not an answer to the last
+	// tool result, and a request without it would ask the model to work without
+	// what the project taught it.
+	if a.turnMemory != "" {
+		tail = joinTail(a.turnMemory, tail)
+	}
 	plan, err := a.cfg.Compiler.Compile(a.cfg.Tools.Specs(), a.session().Messages(), tail)
 	if err != nil {
 		return prompt.Plan{}, err
@@ -907,6 +979,18 @@ func (a *Agent) buildPlan() (prompt.Plan, error) {
 	return plan, nil
 }
 
+// joinTail puts two tail notes into one, the standing one first. An empty half
+// is left out, so a request that has only one note carries it alone.
+func joinTail(first, second string) string {
+	switch {
+	case first == "":
+		return second
+	case second == "":
+		return first
+	default:
+		return first + "\n\n" + second
+	}
+}
 func (a *Agent) analyze(plan prompt.Plan) (json.RawMessage, string) {
 	if a.cfg.Analyze == nil {
 		return nil, "ok"
