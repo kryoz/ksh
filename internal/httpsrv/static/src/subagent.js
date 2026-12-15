@@ -1,0 +1,167 @@
+// A subagent stream is the live activity of a child run: one JSON object per
+// line, the shape the harness writes. The head line names the run, and a client
+// that reads it draws the work with the blocks of a normal run.
+const SUB_HEAD = "head";
+
+// subEvent reads one activity line. A line the stream did not write - the output
+// of any other tool - is not an event.
+function subEvent(line) {
+  const text = String(line || "").trim();
+  if (!text.startsWith("{")) return null;
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    return null;
+  }
+
+  return data && data.kind ? data : null;
+}
+
+// subHead is the head line of a stream, the line a client keys the whole output
+// on. A stream that does not open with it is not the work of a child.
+function subHead(text) {
+  const first = String(text || "").split("\n", 1)[0];
+  const event = subEvent(first);
+
+  return event && event.kind === SUB_HEAD ? event : null;
+}
+
+// subInit equips a box with the state of a run: the chips of its calls, the chip
+// row that is open, the tail of a line the stream has not closed.
+function subInit(box) {
+  box.chips = new Map();
+  box.row = null;
+  box.tail = "";
+
+  return box;
+}
+
+// subBox opens the framed box a child run works in: a block of the conversation
+// named by the role, with the work growing inside.
+function subBox(role) {
+  const entry = block("sub", "subagent " + (role || "child"));
+  const box = subInit(mk("div", "sub"));
+  entry.body.appendChild(box);
+
+  return box;
+}
+
+// subFeed draws the events one chunk carries. The stream closes every line, and
+// a chunk can cut one in half, so the tail of an open line waits for the rest.
+function subFeed(box, chunk) {
+  if (!box.chips) subInit(box);
+  box.tail += String(chunk || "");
+  const lines = box.tail.split("\n");
+  box.tail = lines.pop();
+  lines.forEach((line) => subPaint(box, subEvent(line)));
+  box.scrollTop = box.scrollHeight;
+  scrollDown();
+}
+
+// subPaint draws one event of a child run. The vocabulary is the transcript's
+// own: a call is a chip that opens its modal, the answer of the child is a
+// document, and the calls of consecutive turns share one row until the text of
+// the child breaks it.
+function subPaint(box, ev) {
+  if (!ev) return;
+  // The head names the run for the block title; it is not a block of the run.
+  if (ev.kind === "head") return;
+  if (ev.kind === "call") {
+    box.chips.set(subCallKey(ev), toolChip(ev.call_id, ev.name, ev.args, subRow(box)));
+
+    return;
+  }
+  if (ev.kind === "result") {
+    const made = box.chips.get(subCallKey(ev));
+    if (!made) return;
+    const content = (ev.is_error ? "error: " : "") + (ev.content || "");
+    made.done(content, ev.is_error);
+    // The stream clips an answer to its own bound and names the true size: the
+    // chip shows that size, so a clipped result does not read as a small one.
+    if (ev.bytes > content.length) made.state.textContent = sizeText(ev.bytes);
+
+    return;
+  }
+
+  // A turn is the rhythm of the run, not a line to read: it says nothing of its
+  // own and breaks no row, so the calls of the next turn keep stacking into the
+  // open one. Only the text of the child closes the row, the way an answer does
+  // in the transcript, and the chips pack tight across turns.
+  if (ev.kind === "turn") return;
+  subRow(box, null);
+  if (ev.kind === "text") {
+    const body = mk("div", "body");
+    mdRender(body, ev.text || "");
+    box.appendChild(body);
+
+    return;
+  }
+  box.appendChild(subLine(ev.text || "", "note"));
+}
+
+// subLine is one short word of the run: a note of the stream.
+function subLine(text, cls) {
+  const node = mk("div", cls);
+  node.textContent = text;
+
+  return node;
+}
+
+// subRow is the chip row of a box: calls stack into one line and wrap, the way
+// they do in the transcript. The text of the child closes the row, so the next
+// call opens a row under it and the box keeps the order of the run.
+function subRow(box, open) {
+  if (open === null) {
+    box.row = null;
+
+    return null;
+  }
+  if (!box.row) {
+    box.row = mk("div", "strip");
+    box.appendChild(box.row);
+  }
+
+  return box.row;
+}
+
+// subCallKey pairs a result with the chip of its call: by the call id, and by
+// the tool name when a stream carries no id.
+function subCallKey(ev) {
+  return ev.call_id || ev.name || "";
+}
+
+// subagentPanel is the box a stream lives in, drawn from the whole stream: the
+// modal of a running child rebuilds it on every update, so it reads from the
+// head. It opens scrolled to the newest block.
+function subagentPanel(text) {
+  const box = subInit(mk("div", "sub"));
+  const stream = String(text || "");
+  subFeed(box, stream.endsWith("\n") ? stream : stream + "\n");
+
+  return box;
+}
+
+// plainPanel is the box a text stream grows into: a command that is not a child
+// run has no voice to name, so it keeps the bare panel.
+function plainPanel() {
+  const box = mk("div", "sub plain");
+  breakStrip();
+  transcript().appendChild(box);
+
+  return box;
+}
+
+// subagentGrow routes one chunk of a child run into the block of that run, which
+// opens on the head line. The chip of the call stays: the chip is the record of
+// the call, the block is the work.
+function subagentGrow(card, chunk) {
+  const data = full.get(card.key);
+  if (!data) return;
+  if (!card.sub) {
+    const head = subHead(data.live);
+    if (!head) return;
+    card.sub = subBox(head.role);
+  }
+  subFeed(card.sub, chunk);
+}

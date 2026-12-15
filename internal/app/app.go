@@ -337,11 +337,17 @@ func (a *App) NewSession() (string, error) {
 	return path, nil
 }
 
-// ListFiles returns the project files a client completes @ mentions from, as
-// project-relative slash paths. It backs the list_files command, so the terminal
-// and the web client offer the same candidates.
-func (a *App) ListFiles(ctx context.Context) ([]string, error) {
-	return files.New(a.Root(), "").Load(ctx)
+// ListFiles returns the files a client completes @ mentions from: the project
+// files as project-relative slash paths, or the entries of one directory when a
+// path is named, which is how a mention reaches "~", "/" and "..". It backs the
+// list_files command, so the terminal and the web client offer the same
+// candidates.
+func (a *App) ListFiles(ctx context.Context, path string) ([]string, error) {
+	if strings.TrimSpace(path) == "" {
+		return files.New(a.Root(), "").Load(ctx)
+	}
+
+	return files.Dir(ctx, a.Root(), path)
 }
 
 // ListSessions describes every session file of this project, newest first,
@@ -420,13 +426,34 @@ func sessionFamily(globalDir, root string) (dir, prefix string) {
 		fmt.Sprintf("%s-%s", filepath.Base(root), hex.EncodeToString(sum[:4]))
 }
 
+// sessionStampLayout is the clock a session file name carries.
+const sessionStampLayout = "20060102-150405.000"
+
 // newSessionPath returns a fresh, collision-free file name of the family. The
 // timestamp is millisecond-precise: two runs started in the same second are
 // still two files, which is what makes --continue meaningful.
 func newSessionPath(dir, prefix string) string {
-	stamp := time.Now().UTC().Format("20060102-150405.000")
+	stamp := time.Now().UTC().Format(sessionStampLayout)
 
 	return filepath.Join(dir, prefix+"-"+stamp+sessionExt)
+}
+
+// sessionStamp reads the clock out of a session file name, so a resumed
+// conversation stamps the environment layer with the time its own session
+// began and the cached prefix stays the one the engine already holds. A name
+// that carries no readable clock yields the zero time, and the compiler then
+// takes its own now.
+func sessionStamp(path string) time.Time {
+	name := strings.TrimSuffix(filepath.Base(path), sessionExt)
+	if len(name) < len(sessionStampLayout) {
+		return time.Time{}
+	}
+	stamp, err := time.Parse(sessionStampLayout, name[len(name)-len(sessionStampLayout):])
+	if err != nil {
+		return time.Time{}
+	}
+
+	return stamp.UTC()
 }
 
 // existingConfigPaths names the config files that are on disk, so /rtk path

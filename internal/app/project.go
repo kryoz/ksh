@@ -182,6 +182,14 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	}
 	mcpServers.Start(context.Background())
 
+	// The session is opened before the prompt: a resumed conversation stamps
+	// its environment layer with the clock of its own start, read from the
+	// session file name, so the cached prefix stays the one the engine holds.
+	sess, err := openSession(globalDir, absRoot, opts)
+	if err != nil {
+		return nil, err
+	}
+
 	compiler := prompt.New(prompt.Options{
 		GlobalDir:   globalDir,
 		ProjectDir:  projectDir,
@@ -190,12 +198,8 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		Model:       model,
 		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig), mcpServers.Note()),
 		PrimaryLang: primaryLang,
+		Stamp:       sessionStamp(sess.Path()),
 	})
-
-	sess, err := openSession(globalDir, absRoot, opts)
-	if err != nil {
-		return nil, err
-	}
 
 	backend, err := provider.For(model)
 	if err != nil {

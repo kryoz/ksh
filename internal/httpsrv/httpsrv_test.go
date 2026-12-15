@@ -509,7 +509,29 @@ func TestPageShipsAttachmentRendering(t *testing.T) {
 		`if (!/^image\//.test(mime) || !data) {`,
 		"imageTags(entry.body, images)",
 		`imageTags(userBlock(draft), images)`,
-		`const entry = block("user", "user");`,
+		`const entry = block("user", "user", { ts: Date.now(), text: () => text });`,
+	}
+	for _, want := range wants {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+}
+
+// TestPageShipsBlockHead guards the head of a transcript block: the time the
+// message was made and the mark that copies it. A replayed block names its own
+// time, so the head is not a clock the page invented at load.
+func TestPageShipsBlockHead(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	wants := []string{
+		"function blockHead(",
+		"function clock(",
+		"navigator.clipboard.writeText(text)",
+		"{ ts: m.ts, text: () => m.content }",
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {
@@ -549,7 +571,7 @@ func TestPageRendersAnswersAsData(t *testing.T) {
 		want     bool
 	}{
 		{name: "markdown renderer is shipped", fragment: "function mdRender(", want: true},
-		{name: "a closed answer is laid out", fragment: "mdRender(stream.body, stream.raw)", want: true},
+		{name: "a closed answer is laid out", fragment: "mdRender(stream.body, stream.made.raw)", want: true},
 		{name: "no innerHTML sink", fragment: "innerHTML", want: false},
 		{name: "no outerHTML sink", fragment: "outerHTML", want: false},
 		{name: "no injected markup", fragment: "insertAdjacentHTML", want: false},
@@ -625,6 +647,54 @@ func TestPagePacksChildChips(t *testing.T) {
 	}
 	if turn > brk {
 		t.Fatal("a turn of a child run must not close the chip row: only the text closes it")
+	}
+}
+
+// TestPageShipsMentionCompletion guards the @ completion of the web client: the
+// popup reads the project listing, the draft owns the keys while it is shut, and
+// sending a draft closes it, so a submitted message never leaves rows on screen.
+func TestPageShipsMentionCompletion(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	pg := page(t, server.URL)
+
+	wants := []string{
+		`<div id="mentions" role="listbox"`,
+		"function mentionToken(",
+		"function refreshMention(",
+		"function rankMention(",
+		"function applyMention(",
+		"function mentionKey(",
+		`command("list_files")`,
+		// A prefix that reaches out of the project asks for that one directory, and
+		// the way up is a row of its own.
+		`command("list_files", { path: dir })`,
+		"function mentionUp(",
+		"label: \"..\"",
+		`$("input").addEventListener("input", refreshMention);`,
+		`if (mentionKey(e)) return;`,
+		// The @ marks the path as a file: the pick writes it back, it does not eat it.
+		"const value = MENTION_MARK + row.value;",
+	}
+	for _, want := range wants {
+		if !strings.Contains(pg, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+
+	// The popup is a window of the draft: a key the popup does not answer belongs
+	// to the draft, and the arrow keys of the popup must not reach the submit.
+	owner := strings.Index(pg, "if (mentionKey(e)) return;")
+	send := strings.Index(pg, `if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }`)
+	if owner < 0 || send < 0 || owner > send {
+		t.Fatal("the popup must take a key before the draft submits on enter")
+	}
+
+	// A listing that lands after a project switch names the files of the project
+	// that is gone, so the answer is checked against the project it was asked for.
+	if !strings.Contains(pg, "if (asked !== projectRoot)") {
+		t.Fatal("the file listing must be dropped when the project changed under it")
 	}
 }
 

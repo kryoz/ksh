@@ -520,6 +520,45 @@ func TestAgentTrySetSessionRefusesARunningTurn(t *testing.T) {
 	}
 }
 
+// TestAgentSetProjectDefersASwapMadeWhileRunning pins the deferral: a swap asked
+// for during a turn keeps the request in flight on the parts it compiled with and
+// lands when the run ends, so the client does not have to abort to change the
+// prompt of the running session.
+func TestAgentSetProjectDefersASwapMadeWhileRunning(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "SYSTEM.md", "project system prompt")
+	other := t.TempDir()
+	writeFile(t, other, "SYSTEM.md", "another project prompt")
+
+	fake := provider.NewFake(
+		provider.ToolTurn("working", provider.ToolCall{ID: "c1", Name: "gate", Args: json.RawMessage(`{}`)}, provider.Usage{}),
+		provider.TextTurn("done", provider.Usage{}),
+	)
+	gate := gateTool{entered: make(chan struct{}), release: make(chan struct{})}
+	agent, sess := wireAgent(t, dir, fake, nil, nil, gate)
+	if err := agent.Prompt(context.Background(), "start"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	<-gate.entered
+
+	next := prompt.New(prompt.Options{ProjectDir: other, ContextFiles: []string{}})
+	if agent.SetProject(core.ProjectParts{Session: sess, Tools: agent.Tools(), Compiler: next}) {
+		t.Fatal("SetProject() during a turn = in force, want it deferred to the end of the run")
+	}
+
+	close(gate.release)
+	collect(t, agent, protocol.EventAgentSettled)
+
+	if agent.Compiler() != next {
+		t.Fatal("the deferred swap never landed after the run")
+	}
+	if got := fake.Calls()[0].System; !strings.Contains(got, "project system prompt") {
+		t.Fatalf("the request in flight compiled %q, want the prompt it started with", got)
+	}
+}
+
 func TestAgentSetModel(t *testing.T) {
 	t.Parallel()
 

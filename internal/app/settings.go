@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -26,13 +25,10 @@ func (a *App) Lang() (string, []string) {
 // the next request of the running session carries the chosen language template. An
 // empty language asks for no template: the key is removed and the authored slots
 // stand alone. The session clock is handed to the new compiler, so the environment
-// layer of the cached prefix does not move under the conversation. A running turn
-// is refused before the config is written: a command that will be refused must not
-// leave its choice on disk.
+// layer of the cached prefix does not move under the conversation. A turn in flight
+// keeps the prompt it started with: the swap is queued and lands when the run ends,
+// so the choice is never lost to a busy agent.
 func (a *App) SetLang(name string) (json.RawMessage, error) {
-	if a.Agent.State().Running {
-		return nil, errors.New("a turn is running: abort it before switching the system prompt")
-	}
 	language := strings.ToLower(strings.TrimSpace(name))
 	if language == "none" {
 		language = ""
@@ -53,16 +49,14 @@ func (a *App) SetLang(name string) (json.RawMessage, error) {
 	opts := proj.compiler.ChildOptions()
 	opts.PrimaryLang = language
 	compiler := prompt.New(opts)
-	if !a.Agent.TrySetProject(a.applyLang(compiler, language)) {
-		return nil, errors.New("a turn is running: abort it before switching the system prompt")
-	}
+	now := a.Agent.SetProject(a.applyLang(compiler, language))
 
 	raw, err := json.Marshal(map[string]any{
 		"language": language,
 		"config":   path,
 		"text": "language template: " + langLabel(language) +
 			"\nconfig: " + path +
-			"\nThe running session recompiles its prompt; the next request carries it.",
+			"\n" + langSwapNote(now),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encoding the language report: %w", err)
@@ -91,6 +85,17 @@ func langLabel(language string) string {
 	}
 
 	return language
+}
+
+// langSwapNote says what the running session does with the choice: a swap that
+// landed is carried by the next request, and one queued for a turn in flight
+// lands when that turn ends.
+func langSwapNote(now bool) string {
+	if now {
+		return "The running session recompiles its prompt; the next request carries it."
+	}
+
+	return "A turn is running: it keeps its prompt, and the new template lands when it ends."
 }
 
 // SetEffort answers the /effort command: it sets the reasoning effort of the model

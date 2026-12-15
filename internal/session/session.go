@@ -445,6 +445,8 @@ func (s *Session) branch() []*Entry {
 // Messages returns the model-visible conversation of the active branch. A
 // compaction entry truncates history: its summary is returned in place of
 // everything before its boundary.
+// Every message carries the time its entry was written, which is what a client
+// names a message by; a stand-in result of a cut short run carries none.
 func (s *Session) Messages() []provider.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -467,6 +469,7 @@ func (s *Session) Messages() []provider.Message {
 		}
 		start = boundary
 		summary = provider.Message{Role: provider.RoleUser, Content: compaction.Summary}
+		summary.TS = &entry.TS
 	}
 
 	messages := make([]provider.Message, 0, len(branch))
@@ -481,6 +484,7 @@ func (s *Session) Messages() []provider.Message {
 		if err := json.Unmarshal(entry.Payload, &msg); err != nil {
 			continue
 		}
+		msg.TS = &entry.TS
 		messages = append(messages, msg)
 	}
 	return completeToolCalls(messages)

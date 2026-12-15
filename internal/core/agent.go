@@ -169,6 +169,10 @@ type Agent struct {
 	followUps []queued
 	usage     provider.Usage
 	speed     provider.Speed
+	// pending is a project swap queued while a turn runs: the request in
+	// flight keeps the parts it compiled with, and the swap lands when the run
+	// ends. Guarded by mu.
+	pending *ProjectParts
 
 	// pendingTail is the one-shot tail note of the run in flight: the loop
 	// writes it, the next buildPlan consumes it. The run goroutine owns it, so
@@ -393,6 +397,28 @@ func (a *Agent) TrySetProject(parts ProjectParts) bool {
 		return false
 	}
 
+	a.setProjectLocked(parts)
+	return true
+}
+
+// SetProject swaps the project-bound parts, deferring a swap asked for while a
+// turn runs to the end of that turn: the request in flight keeps the parts it
+// compiled with, and the next request carries the new ones. It reports whether
+// the swap is in force now.
+func (a *Agent) SetProject(parts ProjectParts) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.running {
+		pending := parts
+		a.pending = &pending
+		return false
+	}
+	a.setProjectLocked(parts)
+	return true
+}
+
+func (a *Agent) setProjectLocked(parts ProjectParts) {
 	a.cfg.Session = parts.Session
 	a.cfg.Tools = parts.Tools
 	a.cfg.Compiler = parts.Compiler
@@ -401,8 +427,6 @@ func (a *Agent) TrySetProject(parts ProjectParts) bool {
 	// Usage and speed describe the conversation that is being replaced.
 	a.usage = provider.Usage{}
 	a.speed = provider.Speed{}
-
-	return true
 }
 
 // session returns the active session for internal use. Every read of the
@@ -579,6 +603,12 @@ func (a *Agent) finishRun() {
 	a.mu.Lock()
 	a.running = false
 	a.cancel = nil
+	// A swap asked for while the turn ran lands here, so the next request
+	// carries the new prompt without the client having to abort.
+	if a.pending != nil {
+		a.setProjectLocked(*a.pending)
+		a.pending = nil
+	}
 	a.mu.Unlock()
 	a.emitQueue()
 }

@@ -101,7 +101,7 @@ type Settings interface {
 // completes @ mentions from. It is the app's method, injected so the transport
 // does not import the app.
 type FileLister interface {
-	ListFiles(ctx context.Context) ([]string, error)
+	ListFiles(ctx context.Context, path string) ([]string, error)
 }
 
 // Deps is what a dispatcher needs: one agent, its model catalog, and the app
@@ -163,7 +163,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 	case protocol.CmdGetCommands:
 		return d.commands(), "", ""
 	case protocol.CmdListFiles:
-		return d.listFiles(ctx)
+		return d.listFiles(ctx, cmd)
 	case protocol.CmdListProjects:
 		return d.listProjects(cmd)
 	case protocol.CmdSetProject:
@@ -384,13 +384,22 @@ func (d *Dispatcher) commands() any {
 	}
 }
 
-// listFiles answers the list_files command: the project files a client
-// completes @ mentions from, as project-relative slash paths.
-func (d *Dispatcher) listFiles(ctx context.Context) (any, string, string) {
+// listFiles answers the list_files command: the project files a client completes
+// @ mentions from, as project-relative slash paths. A path in the payload lists
+// that one directory instead, which is how a mention reaches "~", "/" and "..".
+func (d *Dispatcher) listFiles(ctx context.Context, cmd protocol.Command) (any, string, string) {
 	if d.deps.Files == nil {
 		return nil, "unsupported", "list_files is not available in this server"
 	}
-	paths, err := d.deps.Files.ListFiles(ctx)
+
+	var params protocol.ListFilesParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+
+	paths, err := d.deps.Files.ListFiles(ctx, params.Path)
 	if err != nil {
 		return nil, "list_files_failed", err.Error()
 	}
@@ -475,8 +484,8 @@ func (d *Dispatcher) settings() (any, string, string) {
 
 // setLang picks the built-in language template of the system prompt and rebuilds
 // the prompt of the running session. An empty language asks for no template. A
-// running turn is refused by the app: its request carries the prompt it started
-// with.
+// turn in flight keeps the prompt it started with: the swap lands when the run
+// ends.
 func (d *Dispatcher) setLang(cmd protocol.Command) (any, string, string) {
 	if d.deps.Settings == nil {
 		return nil, "unsupported", "settings are not available in this server"

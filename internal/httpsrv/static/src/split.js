@@ -1,0 +1,106 @@
+// SPLIT is the pair of draggable rails. Each names the property it writes, the
+// key that keeps its size, and the bounds of the drag: the todo rail leaves the
+// transcript a column to read, the input box leaves the transcript on screen.
+const SPLIT = {
+  dock: {
+    prop: "--dock", key: "ksh.dock", def: 300, min: 240, axis: "x",
+    max: () => Math.max(240, window.innerWidth - 380),
+  },
+  foot: {
+    prop: "--input-h", key: "ksh.input", def: 65, min: 44, axis: "y",
+    max: () => Math.max(44, Math.round(window.innerHeight * 0.7)),
+  },
+};
+
+// sizes is the live size of every rail, kept in step with the property it writes.
+const sizes = {};
+
+// keep and read carry a rail size across reloads: a browser that refuses
+// localStorage gets the default rails and no error on the screen.
+function keep(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (e) { /* nothing to keep the size in */ }
+}
+
+function read(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch (e) {
+    return null;
+  }
+}
+
+function clampSize(name, px) {
+  const cfg = SPLIT[name];
+  return Math.round(Math.min(cfg.max(), Math.max(cfg.min, px)));
+}
+
+function setSize(name, px) {
+  const cfg = SPLIT[name];
+  const size = clampSize(name, px);
+  sizes[name] = size;
+  document.documentElement.style.setProperty(cfg.prop, size + "px");
+  keep(cfg.key, String(size));
+  return size;
+}
+
+function storedSize(name) {
+  const raw = Number(read(SPLIT[name].key));
+  return setSize(name, Number.isFinite(raw) && raw > 0 ? raw : SPLIT[name].def);
+}
+
+// splitter wires one rail: the pointer drags it, the arrows nudge it, a
+// double-click gives the default back. Both rails grow away from the pane they
+// push, so the delta of a drag is inverted.
+function splitter(id, name) {
+  const el = $(id);
+  const cfg = SPLIT[name];
+  const dir = cfg.axis === "x" ? { ArrowLeft: 1, ArrowRight: -1 } : { ArrowUp: 1, ArrowDown: -1 };
+  let grab = 0;
+  let base = 0;
+
+  const at = (e) => (cfg.axis === "x" ? e.clientX : e.clientY);
+  const held = () => el.classList.contains("drag");
+
+  el.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    el.classList.add("drag");
+    document.body.classList.add("resizing", cfg.axis === "x" ? "v" : "h");
+    grab = at(e);
+    base = sizes[name];
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!held()) return;
+    el.setAttribute("aria-valuenow", setSize(name, base + (grab - at(e))));
+  });
+  const release = (e) => {
+    if (!held()) return;
+    el.classList.remove("drag");
+    document.body.classList.remove("resizing", "v", "h");
+    el.releasePointerCapture(e.pointerId);
+  };
+  el.addEventListener("pointerup", release);
+  el.addEventListener("pointercancel", release);
+  el.addEventListener("dblclick", () => setSize(name, cfg.def));
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Home") {
+      e.preventDefault();
+      setSize(name, cfg.def);
+    } else if (e.key in dir) {
+      e.preventDefault();
+      setSize(name, sizes[name] + dir[e.key] * (e.shiftKey ? 64 : 12));
+      el.setAttribute("aria-valuenow", sizes[name]);
+    }
+  });
+
+  el.setAttribute("aria-valuemin", cfg.min);
+  el.setAttribute("aria-valuemax", cfg.max());
+  el.setAttribute("aria-valuenow", storedSize(name));
+}
+
+// A window can shrink under a stored rail, so a resize pulls both back inside.
+window.addEventListener("resize", () => {
+  Object.keys(SPLIT).forEach((name) => setSize(name, sizes[name]));
+});

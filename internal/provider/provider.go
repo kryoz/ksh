@@ -5,6 +5,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
 
 // Message roles.
@@ -75,6 +76,9 @@ type Message struct {
 	// is kept so a thinking-mode endpoint gets it back for the tool loop
 	// of its own turn, which is where one asks for it.
 	Thinking string `json:"thinking,omitempty"`
+	// TS is the time the session recorded the message. It is nil for a message
+	// that has no entry of its own, a stand-in result of a run cut short.
+	TS *time.Time `json:"ts,omitempty"`
 }
 
 // ToolSpec describes one callable tool. Parameters holds a canonical JSON

@@ -1,0 +1,46 @@
+<header>
+  <span class="dot" id="runstate"></span>
+  <select id="models" title="model"></select>
+  <button id="modelsDefault" class="icon" title="make the selected model the default" aria-label="make the selected model the default"></button>
+  <button id="menu" class="icon" title="menu" aria-label="menu"></button>
+  <button id="projects">Project</button>
+  <button id="new">New session</button>
+  <button id="sessions">Sessions</button>
+  <button id="theme" class="icon" title="theme" aria-label="theme"></button>
+  <span class="grow"></span>
+  <span class="state" id="speed" title="token rates"></span>
+  <span class="state" id="ctx" title="context window"></span>
+  <span class="state" id="status">connecting</span>
+  <button id="inspector">Inspector</button>
+</header>
+<main>
+  <div id="transcript"></div>
+  <div id="splitDock" class="split v" role="separator" aria-orientation="vertical"
+       aria-label="todo rail" tabindex="0"
+       title="Drag to size the todo rail, double-click to reset"></div>
+  <aside id="dock">
+    <h3 id="todoTitle">Todo</h3>
+    <div id="todo">no plan</div>
+  </aside>
+</main>
+<div id="splitFoot" class="split h" role="separator" aria-orientation="horizontal"
+     aria-label="input height" tabindex="0"
+     title="Drag to size the input, double-click to reset"></div>
+<footer>
+  <textarea id="input" placeholder="message, @ files, or /help for commands (Enter sends, Shift+Enter newline)"
+            aria-controls="mentions" aria-expanded="false" aria-autocomplete="list"></textarea>
+  <div id="mentions" role="listbox" aria-label="project files" hidden></div>
+  <button id="attach" title="attach an image" aria-label="attach an image"></button>
+  <button id="abort" title="stop the running turn" aria-label="stop"></button>
+  <button id="send" title="send" aria-label="send"></button>
+  <input type="file" id="image" accept="image/*" multiple hidden>
+</footer>
+<dialog id="modal">
+  <div class="head">
+    <span id="modalTitle"></span>
+    <button id="sessionsDeleteAll" class="danger" title="delete every session of this project"
+            aria-label="delete all sessions" hidden></button>
+    <button id="modalClose" title="close" aria-label="close"></button>
+  </div>
+  <div class="body" id="modalBody"></div>
+</dialog>

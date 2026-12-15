@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,10 @@ const (
 	maxPaths = 20000
 
 	completionWalkDepth = 12
+
+	// dirEntries caps one directory listing: a folder of thousands of rows is
+	// not a completion list either.
+	dirEntries = 500
 )
 
 // skipDirs are the trees no prompt ever needs a path from.
@@ -141,6 +146,106 @@ func (l Loader) walk(ctx context.Context) ([]string, error) {
 	}
 
 	return paths, nil
+}
+
+// Dir lists one directory of the file system for a mention that leaves the
+// project. The path is resolved the way a mention reads: "~" is the home, an
+// absolute path stands as it is, and anything else sits under the project root,
+// so ".." walks above it. The entries come back the way a draft carries them -
+// project-relative inside the root, "~/..." under the home, absolute outside it -
+// with a folder carrying its trailing slash.
+func Dir(ctx context.Context, root, path string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	dir, err := resolveDir(root, path)
+	if err != nil {
+		return nil, err
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("reading directory %s: %w", dir, err)
+	}
+
+	prefix := spell(root, dir)
+	out := make([]string, 0, min(len(entries), dirEntries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if skipDirs[name] || len(out) >= dirEntries {
+			continue
+		}
+		if entry.IsDir() {
+			name += "/"
+		}
+		out = append(out, prefix+name)
+	}
+
+	return out, nil
+}
+
+// resolveDir is the directory a mention path names: the home for "~", the path
+// itself when it is absolute, and the project's child otherwise, which is where
+// ".." and "../.." get their meaning from.
+func resolveDir(root, path string) (string, error) {
+	asked := strings.TrimSpace(path)
+	if asked == "" {
+		asked = "."
+	}
+
+	if asked == "~" || strings.HasPrefix(asked, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolving the home directory: %w", err)
+		}
+
+		return filepath.Join(home, strings.TrimPrefix(asked, "~")), nil
+	}
+	if filepath.IsAbs(asked) {
+		return filepath.Clean(asked), nil
+	}
+	if root == "" {
+		return "", errors.New("the project root is not set")
+	}
+
+	return filepath.Join(root, asked), nil
+}
+
+// spell is the prefix a listing of dir is written with: bare names inside the
+// project root, "~/..." under the home, and the absolute path outside both.
+func spell(root, dir string) string {
+	for _, base := range []struct {
+		mark string
+		path string
+	}{{"", root}, {"~/", home()}} {
+		if base.path == "" {
+			continue
+		}
+		if base.path == dir {
+			return base.mark
+		}
+
+		relative, err := filepath.Rel(base.path, dir)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
+			continue
+		}
+
+		return base.mark + filepath.ToSlash(relative) + "/"
+	}
+
+	return filepath.ToSlash(dir) + "/"
+}
+
+// home is the home directory of the user, or the empty string when the platform
+// does not name one: a listing that cannot spell "~" spells the absolute path.
+func home() string {
+	value, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+
+	return value
 }
 
 // relative turns an absolute path into a project-relative slash path, dropping

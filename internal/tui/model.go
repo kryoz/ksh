@@ -921,7 +921,7 @@ func (m *Model) submit() tea.Cmd {
 		return m.submitQueued(queueBody(text))
 	}
 
-	if strings.HasPrefix(text, "/") {
+	if isSlashDraft(text) {
 		return m.runSlash(text)
 	}
 
@@ -2316,7 +2316,7 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 	l.seq++
 	id := fmt.Sprintf("line-%d", l.seq)
 
-	if !strings.HasPrefix(text, "/") {
+	if !isSlashDraft(text) {
 		l.printf("\n%s%s\n", userMarker, text)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdPrompt, Params: paramsOf(protocol.PromptParams{Message: text})})
 		return true
@@ -2747,4 +2747,14 @@ func responseMessage(response protocol.Response) string {
 func isTerminal(w io.Writer) bool {
 	file, ok := w.(*os.File)
 	return ok && term.IsTerminal(file.Fd())
+}
+
+// isSlashDraft reports whether a draft is a command: the protocol table, plus the
+// one alias this client accepts. A path like "/usr/bin/env" is a prompt.
+func isSlashDraft(text string) bool {
+	if protocol.IsSlashCommand(text) {
+		return true
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(text, "/"), " ")
+	return name == "exit"
 }

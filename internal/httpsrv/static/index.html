@@ -111,6 +111,25 @@ footer { display: flex; gap: 8px; padding: 10px 12px; background: var(--panel); 
 #input { flex: 1; height: var(--input-h); min-height: 44px; max-height: 70vh; }
 /* The footer box is the only frame the page owns: its focus ring is noise. */
 #input:focus { outline: none; }
+/* The @ popup floats over the transcript above the draft: it is a window of the
+   box being typed in, so it is anchored to the footer and never pushes it. */
+footer { position: relative; }
+#mentions {
+  position: absolute; left: 12px; right: 12px; bottom: 100%; z-index: 6;
+  max-height: 240px; overflow-y: auto; margin: 0 0 4px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 6px 18px var(--backdrop);
+}
+
+#mentions .row {
+  display: flex; gap: 8px; align-items: center; padding: 4px 8px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#mentions .row svg { flex: 0 0 auto; width: 14px; height: 14px; color: var(--dim); }
+/* The selected row is marked by a wash and a rule, not by the accent alone: the
+   mark survives a theme that repaints the accent. */
+#mentions .row.on { background: var(--wash-active); box-shadow: inset 2px 0 0 var(--accent); }
+#mentions .row.on svg { color: var(--accent); }
 /* A splitter is a pane edge you can grab: a thin line inside a wide band, so the
    pointer finds it without the page showing a bar of chrome. It is a separator
    to the assistive tech and takes the arrow keys of one. */
@@ -156,6 +175,21 @@ footer button svg { width: 15px; height: 15px; }
 .block.assistant { border-left: 3px solid var(--ok); --tint: var(--wash-answer); }
 .block.meta { color: var(--dim); font-size: 12px; background: none; border: none; padding: 0 10px; }
 .block.meta.error { color: var(--err); }
+/* The head of a block is one line over its text: the role, the time the message
+   was made and the mark that copies it. The line stays quiet, so a long
+   conversation reads as a column of text and not as a column of buttons. */
+.block .head { display: flex; align-items: center; gap: 8px; margin: 0 0 2px; }
+.block .head .time { color: var(--dim); font-size: 11px; }
+.block .head .copy {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; margin-left: auto; width: 22px; height: 20px; padding: 0;
+  background: none; border-color: transparent; color: var(--dim);
+}
+.block .head .copy svg { width: 13px; height: 13px; }
+.block .head .copy:hover { border-color: var(--accent); color: var(--accent); }
+/* A copy that landed is the check on the mark: the shape of the glyph says it,
+   so the state is not the color alone. */
+.block .head .copy.ok { border-color: transparent; color: var(--ok); }
 /* An attachment of a message: the picture itself, kept off the reading measure. */
 img.attach {
   display: block; max-width: min(360px, 100%); max-height: 260px; margin: 6px 0;
@@ -492,7 +526,9 @@ header button.icon:hover svg { color: var(--accent); }
      aria-label="input height" tabindex="0"
      title="Drag to size the input, double-click to reset"></div>
 <footer>
-  <textarea id="input" placeholder="message, or /help for commands (Enter sends, Shift+Enter newline)"></textarea>
+  <textarea id="input" placeholder="message, @ files, or /help for commands (Enter sends, Shift+Enter newline)"
+            aria-controls="mentions" aria-expanded="false" aria-autocomplete="list"></textarea>
+  <div id="mentions" role="listbox" aria-label="project files" hidden></div>
   <button id="attach" title="attach an image" aria-label="attach an image"></button>
   <button id="abort" title="stop the running turn" aria-label="stop"></button>
   <button id="send" title="send" aria-label="send"></button>
@@ -534,6 +570,7 @@ const ICONS = {
   circle: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
   close: "M6 6l12 12M18 6L6 18",
   clip: "M20.5 11.5l-8 8a4.6 4.6 0 0 1-6.5-6.5l8-8a3.2 3.2 0 0 1 4.5 4.5l-8 8a1.8 1.8 0 0 1-2.5-2.5l7-7",
+  copy: "M11 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
   trash: "M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6",
   sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4",
   moon: "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z",
@@ -669,16 +706,14 @@ function meta(text, cls) {
   return node;
 }
 
-// block opens a transcript block of one role.
-function block(role, label) {
+// block opens a transcript block of one role. The head of a block the reader
+// names carries the time of the message and the mark that copies its text; a
+// block that only frames work, a child run, passes no info and keeps the plain
+// role line.
+function block(role, label, info) {
   const node = document.createElement("div");
   node.className = "block " + role;
-  if (label) {
-    const head = document.createElement("div");
-    head.className = "role";
-    head.textContent = label;
-    node.appendChild(head);
-  }
+  if (label) node.appendChild(blockHead(label, info));
   const body = document.createElement("div");
   body.className = "body";
   node.appendChild(body);
@@ -688,11 +723,84 @@ function block(role, label) {
   return { node, body };
 }
 
+// blockHead is the line over the text of a block: the role, the time the message
+// was made and the mark that copies it. info is { ts, text }, and text is read
+// at the click, so a block that is still streaming copies what it holds by then.
+function blockHead(label, info) {
+  const head = mk("div", "head");
+
+  const role = mk("span", "role");
+  role.textContent = label;
+  head.appendChild(role);
+
+  const at = info && info.ts ? new Date(info.ts) : null;
+  if (at && !isNaN(at.getTime())) {
+    const time = mk("span", "time");
+    time.textContent = clock(at);
+    time.title = at.toLocaleString();
+    head.appendChild(time);
+  }
+  if (info && info.text) head.appendChild(copyMark(info.text));
+
+  return head;
+}
+
+// copyMark is the button that puts the text of a block on the clipboard. The
+// text is the source the message carries and not the rendered document: a code
+// block keeps its fences when it leaves the page.
+function copyMark(text) {
+  const node = mk("button", "copy");
+  node.type = "button";
+  node.title = "copy the text of this block";
+  node.setAttribute("aria-label", "copy the text of this block");
+  node.appendChild(icon("copy"));
+  node.onclick = () => copyText(text(), node);
+  return node;
+}
+
+// copyText writes one block to the clipboard and answers on the mark itself: a
+// copy that says nothing reads as a copy that did not happen, and a refusal is
+// a line of the transcript, because the clipboard is a permission of the page.
+function copyText(text, mark) {
+  const write = navigator.clipboard && navigator.clipboard.writeText
+    ? navigator.clipboard.writeText(text)
+    : Promise.reject(new Error("this page has no clipboard"));
+  write.then(() => confirmCopy(mark),
+    (err) => meta("copy failed: " + ((err && err.message) || err), "error"));
+}
+
+// confirmCopy is the moment a copy landed: the mark turns into the check for a
+// moment and takes its glyph back, so a second click leaves none of them stuck.
+function confirmCopy(mark) {
+  const path = mark.querySelector("path");
+  path.setAttribute("d", ICONS.check);
+  mark.classList.add("ok");
+  clearTimeout(mark.timer);
+  mark.timer = setTimeout(() => {
+    // The glyph is named, not remembered: a second click inside the window
+    // would otherwise remember the check and leave the mark on it for good.
+    path.setAttribute("d", ICONS.copy);
+    mark.classList.remove("ok");
+  }, 1200);
+}
+
+// clock is the time of a block in the locale of the reader: the hour and the
+// minute of today, and the day as well when the message is older, so a resumed
+// conversation does not read as one afternoon.
+function clock(at) {
+  const opts = { hour: "2-digit", minute: "2-digit" };
+  if (at.toDateString() !== new Date().toDateString()) {
+    opts.month = "short";
+    opts.day = "numeric";
+  }
+  return at.toLocaleTimeString([], opts);
+}
+
 // userBlock echoes the prompt the reader just sent: the block a replayed
 // conversation draws for the same message, so the prompt on the screen is the
 // voice itself and not a note about it.
 function userBlock(text) {
-  const entry = block("user", "user");
+  const entry = block("user", "user", { ts: Date.now(), text: () => text });
   render(entry.body, text);
 
   return entry.body;
@@ -1038,7 +1146,7 @@ function flush() {
   const writeText = () => {
     if (!pending.text) return;
     if (!stream) openAssistant();
-    stream.raw += pending.text;
+    stream.made.raw += pending.text;
     append(stream.body, pending.text);
   };
   // A batch keeps the order its first delta arrived in, so a reasoning segment and
@@ -1062,16 +1170,23 @@ function schedule() {
 
 // openAssistant starts the block the next deltas write into. The answer of the
 // model ends the chip run: calls that come after it stack into a new strip.
+// The block is built here and not by block(): an answer streams in, and a block
+// that opens on its first delta must not pull a reader who scrolled up back to
+// the bottom of the page.
 function openAssistant() {
   if (stream && !stream.closed) return stream;
   breakStrip();
   const node = document.createElement("div");
   node.className = "block assistant";
+  // The text of the block is the answer as it grows: the copy mark reads it at
+  // the click, so it takes the whole answer and not the last frame of it.
+  const made = { raw: "" };
+  node.appendChild(blockHead("assistant", { ts: Date.now(), text: () => made.raw }));
   const body = document.createElement("div");
   body.className = "body";
   node.appendChild(body);
   transcript().appendChild(node);
-  stream = { node: node, body: body, raw: "", closed: false };
+  stream = { node: node, body: body, made: made, closed: false };
 }
 
 // thinkingChip opens the reasoning chip on the first reasoning delta: reasoning
@@ -1091,7 +1206,7 @@ function thinkingChip() {
 // instead of once per frame of a moving transcript.
 function closeStream() {
   if (stream) {
-    mdRender(stream.body, stream.raw);
+    mdRender(stream.body, stream.made.raw);
     stream.closed = true;
   }
   stream = null;
@@ -1715,7 +1830,7 @@ function replay(messages, offset) {
     // A live run opens an answer block on the first delta, so a message that only
     // carries calls gets chips and no box: the box is for text, the calls are not.
     if (String(m.content || "").trim() || images.length) {
-      const entry = block(m.role, m.role);
+      const entry = block(m.role, m.role, { ts: m.ts, text: () => m.content });
       // An answer is markdown, a prompt is text: the same split the TUI keeps.
       if (m.role === "assistant") mdRender(entry.body, m.content);
       else render(entry.body, m.content);
@@ -2033,8 +2148,9 @@ function submit() {
   if (!text.trim() && !$("image").files.length) return;
   const draft = text.trim();
   $("input").value = "";
+  closeMention();
 
-  if (draft.startsWith("/")) {
+  if (draft.startsWith("/") && slash.some((s) => s.name === slashName(draft))) {
     runSlash(draft);
     return;
   }
@@ -2072,9 +2188,15 @@ function attachImages() {
   })));
 }
 
+// slashName is the command word of a "/" line, without its arguments.
+function slashName(line) {
+  const space = line.indexOf(" ");
+  return (space < 0 ? line.slice(1) : line.slice(1, space)).replace(/^\//, "");
+}
+
 function runSlash(line) {
   const space = line.indexOf(" ");
-  const name = (space < 0 ? line.slice(1) : line.slice(1, space)).replace(/^\//, "");
+  const name = slashName(line);
   const args = space < 0 ? "" : line.slice(space + 1).trim();
   const spec = slash.find((s) => s.name === name);
   if (!spec) { meta("unknown command /" + name + " (try /help)"); return; }
@@ -2146,6 +2268,305 @@ function runSlash(line) {
     case "quit": meta("close this tab to quit"); break;
     default: meta("/" + name + " is not wired in this client");
   }
+}
+
+// The mention popup completes an @ token of the draft against the file system,
+// the way the terminal does: the same list_files command feeds both, so the same
+// project offers the same candidates on both. A prefix that stays inside the
+// project matches the project file list, read once per project; a prefix that
+// names a place outside it ("~", "/", "..") asks the server for that one
+// directory. A keystroke must not start a walk of the tree.
+const MENTION_ROWS = 8;
+// MENTION_MARK opens a mention and stays in the draft: the completed path is
+// written after it, so the mark that says "this is a file" survives the pick.
+const MENTION_MARK = "@";
+// MENTION_DIRS bounds the directory listings kept between keystrokes: browsing a
+// tree is a handful of directories, and a page that never forgets is a leak.
+const MENTION_DIRS = 64;
+
+// mentionFiles is the project candidate list: the files of list_files and the
+// folders they go through, a folder ending in a slash. mentionRoot is the project
+// it was read for, so a switch drops it. mentionRead is that read in flight, so a
+// burst of keys asks once, and mentionDirs holds the listings of the directories
+// a prefix named outside the project.
+let mentionFiles = null;
+let mentionRoot = "";
+let mentionRead = null;
+const mentionDirs = new Map();
+// mentionSeq counts the refreshes, so a reply that lands after the caret moved on
+// is dropped instead of painting rows over a token the user has left behind.
+let mentionSeq = 0;
+
+// The open popup: the ranked rows, the selected one, and the range of the draft
+// the token occupies. A row is what the pick writes and what the popup reads: the
+// value carries the trailing slash of a folder, the label is the part of the path
+// the typed directory does not already show.
+let mentionItems = [];
+let mentionIndex = 0;
+let mentionFrom = -1;
+let mentionTo = -1;
+
+// mentionToken is the @ token the caret sits in: the last word of the draft
+// before it, when that word starts with @. A caret past the word is not a token,
+// so a completed path is not rewritten by the next keystroke.
+function mentionToken() {
+  const box = $("input");
+  const before = box.value.slice(0, box.selectionStart);
+  const head = before.slice(0, Math.max(before.lastIndexOf(" "), before.lastIndexOf("\n")) + 1);
+  const word = before.slice(head.length);
+  if (word.charAt(0) !== MENTION_MARK) return null;
+
+  return { from: head.length, to: box.selectionStart, prefix: word.slice(1) };
+}
+
+// refreshMention opens the popup over the token under the caret, or closes it
+// when there is no token: the popup follows the draft, it is not opened once.
+function refreshMention() {
+  const token = mentionToken();
+  if (!token) {
+    closeMention();
+    return;
+  }
+
+  const asked = ++mentionSeq;
+  mentionRows(token.prefix).then((rows) => {
+    if (asked !== mentionSeq) return;
+    if (!rows.length) {
+      closeMention();
+      return;
+    }
+    mentionFrom = token.from;
+    mentionTo = token.to;
+    mentionItems = rows;
+    mentionIndex = 0;
+    paintMention();
+  }, (err) => {
+    if (asked !== mentionSeq) return;
+    closeMention();
+    meta("file completion: " + err.message, "error");
+  });
+}
+
+// mentionRows is what the popup offers for a prefix: the project files it matches
+// against, or the entries of the directory it names with the way up first.
+function mentionRows(prefix) {
+  const scope = mentionScope(prefix);
+  if (!scope) return mentionProject().then((files) => rankMention(files, prefix, ""));
+
+  return mentionDirectory(scope.dir).then((files) => {
+    const rows = rankMention(files, scope.base, scope.dir);
+    const up = mentionUp(scope.dir);
+
+    return up ? [{ value: up, label: "..", dir: true }].concat(rows) : rows;
+  });
+}
+
+// mentionScope is the directory a prefix names and the part of it still being
+// typed. Only a prefix that reaches out of the project names one: "~" is the home,
+// "/" the disk, ".." the directory above, and every other prefix is a fragment of
+// a project path the project list already covers.
+function mentionScope(prefix) {
+  const outside = prefix.startsWith("~") || prefix.startsWith("/") || mentionWalksUp(prefix);
+  if (!outside) return null;
+
+  const cut = prefix.lastIndexOf("/");
+
+  return cut < 0
+    ? { dir: prefix, base: "" }
+    : { dir: prefix.slice(0, cut + 1), base: prefix.slice(cut + 1) };
+}
+
+// mentionWalksUp reports whether a segment of the prefix walks above the project.
+function mentionWalksUp(prefix) {
+  return prefix.split("/").includes("..");
+}
+
+// mentionUp is the directory above the one a prefix names, or "" when nothing is
+// above it to offer: the top of what was typed has no parent to walk into.
+function mentionUp(dir) {
+  const trimmed = dir.replace(/\/+$/, "");
+  const cut = trimmed.lastIndexOf("/");
+
+  return cut < 0 ? "" : dir.slice(0, cut + 1);
+}
+
+// mentionProject reads the project file list, once per project. A reply that
+// lands after a project switch is refused: the paths of the project that is gone
+// would be offered in the one that arrived.
+function mentionProject() {
+  if (mentionFiles && mentionRoot === projectRoot) return Promise.resolve(mentionFiles);
+  if (mentionRead) return mentionRead;
+
+  const asked = projectRoot;
+  mentionRead = command("list_files").then((r) => {
+    mentionRead = null;
+    if (!r.success) throw new Error(r.error.code + ": " + r.error.message);
+    if (asked !== projectRoot) throw new Error("the project changed under the listing");
+
+    mentionFiles = mentionCandidates(r.data.files || []);
+    mentionRoot = asked;
+    return mentionFiles;
+  });
+
+  return mentionRead;
+}
+
+// mentionDirectory lists one directory of the file system, kept between the
+// keystrokes that browse into it and out of it.
+function mentionDirectory(dir) {
+  const key = projectRoot + "\n" + dir;
+  if (mentionDirs.has(key)) return Promise.resolve(mentionDirs.get(key));
+
+  return command("list_files", { path: dir }).then((r) => {
+    if (!r.success) throw new Error(r.error.code + ": " + r.error.message);
+
+    const files = r.data.files || [];
+    if (mentionDirs.size >= MENTION_DIRS) mentionDirs.clear();
+    mentionDirs.set(key, files);
+    return files;
+  });
+}
+
+// mentionCandidates is the project file list with the folders of those paths
+// added: a folder is known only by the files inside it, and the popup offers both.
+function mentionCandidates(files) {
+  const dirs = new Set();
+  files.forEach((path) => {
+    for (let cut = path.indexOf("/"); cut > 0; cut = path.indexOf("/", cut + 1)) {
+      dirs.add(path.slice(0, cut + 1));
+    }
+  });
+
+  return Array.from(dirs).concat(files);
+}
+
+// rankMention orders the candidates against the typed prefix: a path that starts
+// with it beats one that merely contains it, and a subsequence match ranks last.
+// The popup shows a few rows, so the ranking is what a short prefix shows. The
+// label is the path with the directory being typed taken off, so a row reads as
+// the choice it is and not as the path the reader already wrote.
+function rankMention(files, prefix, dir) {
+  const ranked = [];
+  files.forEach((path) => {
+    const score = mentionScore(prefix, path);
+    if (score) ranked.push({ path: path, score: score });
+  });
+
+  ranked.sort((a, b) => (b.score - a.score) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  return ranked.slice(0, MENTION_ROWS).map((row) => ({
+    value: row.path,
+    label: dir ? row.path.slice(dir.length) : row.path,
+    dir: row.path.endsWith("/"),
+  }));
+}
+
+// mentionScore is the match rank of a prefix against a path: 3 for a path that
+// starts with it, 2 for one that contains it, 1 for a subsequence match, 0 for no
+// match at all.
+function mentionScore(prefix, path) {
+  if (!prefix) return 1;
+
+  const target = path.toLowerCase();
+  const needle = prefix.toLowerCase();
+  if (target.startsWith(needle)) return 3;
+  if (target.includes(needle)) return 2;
+
+  let at = 0;
+  for (let i = 0; i < target.length && at < needle.length; i++) {
+    if (target[i] === needle[at]) at++;
+  }
+
+  return at === needle.length ? 1 : 0;
+}
+
+// paintMention draws the rows of the open popup and marks the selected one. The
+// popup is a listbox and the draft keeps the focus: the selected row is named by
+// aria-activedescendant, so the reader walks it with the caret.
+function paintMention() {
+  const box = $("mentions");
+  box.textContent = "";
+  mentionItems.forEach((row, index) => {
+    const node = mk("div", "row" + (index === mentionIndex ? " on" : ""));
+    node.id = "mention-" + index;
+    node.setAttribute("role", "option");
+    node.setAttribute("aria-selected", index === mentionIndex ? "true" : "false");
+    node.appendChild(icon(row.dir ? "folder" : "file"));
+    node.appendChild(document.createTextNode(row.label));
+    // The pointer picks a row without leaving the draft: mousedown is what would
+    // move the focus away, so the pick takes it and writes the token back.
+    node.onmousedown = (e) => {
+      e.preventDefault();
+      applyMention(row);
+    };
+    box.appendChild(node);
+  });
+
+  box.hidden = false;
+  const input = $("input");
+  input.setAttribute("aria-expanded", "true");
+  input.setAttribute("aria-activedescendant", "mention-" + mentionIndex);
+  const on = box.children[mentionIndex];
+  if (on) on.scrollIntoView({ block: "nearest" });
+}
+
+// closeMention hides the popup and gives the draft back its plain state.
+function closeMention() {
+  mentionItems = [];
+  mentionIndex = 0;
+  mentionFrom = mentionTo = -1;
+
+  const box = $("mentions");
+  box.textContent = "";
+  box.hidden = true;
+
+  const input = $("input");
+  input.setAttribute("aria-expanded", "false");
+  input.removeAttribute("aria-activedescendant");
+}
+
+// applyMention writes a candidate over the token being completed and puts the
+// caret behind it, where the user carries on typing. The @ is the mark that names
+// the path as a file, so it is written back with the path and not eaten by it. A
+// folder reopens the popup on itself, which is how browsing into a directory
+// reads: the pick is the place, not the end of the choice.
+function applyMention(row) {
+  const box = $("input");
+  if (mentionFrom < 0) {
+    closeMention();
+    return;
+  }
+
+  const value = MENTION_MARK + row.value;
+  box.value = box.value.slice(0, mentionFrom) + value + box.value.slice(mentionTo);
+  const caret = mentionFrom + value.length;
+  box.setSelectionRange(caret, caret);
+  closeMention();
+  box.focus();
+
+  if (row.dir) refreshMention();
+}
+
+// mentionKey walks the popup: the arrows move the row, enter or tab writes it,
+// escape closes it. The answer says whether the key belonged to the popup, so the
+// draft keeps its own keys while the popup is shut.
+function mentionKey(e) {
+  if (!mentionItems.length) return false;
+
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    mentionIndex = (mentionIndex + step + mentionItems.length) % mentionItems.length;
+    paintMention();
+  } else if (e.key === "Enter" || e.key === "Tab") {
+    applyMention(mentionItems[mentionIndex]);
+  } else if (e.key === "Escape") {
+    closeMention();
+  } else {
+    return false;
+  }
+
+  e.preventDefault();
+  return true;
 }
 
 // loadHistory draws the tail of the conversation. The first page is also a probe
@@ -2694,9 +3115,15 @@ $("sessionsDeleteAll").appendChild(icon("trash"));
 $("modelsDefault").appendChild(icon("check"));
 $("menu").appendChild(icon("gear"));
 $("send").onclick = submit;
+// The @ popup owns the arrows, enter, tab and escape while it is open, and the
+// draft owns every other key: the popup takes a key only when it answers it.
 $("input").addEventListener("keydown", (e) => {
+  if (mentionKey(e)) return;
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
 });
+$("input").addEventListener("input", refreshMention);
+$("input").addEventListener("click", refreshMention);
+$("input").addEventListener("blur", closeMention);
 $("abort").onclick = () => command("abort").then(refreshState);
 // The attachment mark opens the picker the hidden input owns, and its badge
 // counts what the draft carries: the file list itself stays off the sheet.

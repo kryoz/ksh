@@ -54,6 +54,32 @@ func TestSessionAppendAndReopen(t *testing.T) {
 	}
 }
 
+// TestSessionMessageTime guards the time a client names a message by: the stamp
+// of the entry the message was written in, and no stamp at all for a message
+// that has no entry of its own.
+func TestSessionMessageTime(t *testing.T) {
+	t.Parallel()
+
+	sess := openTemp(t)
+	defer func() { _ = sess.Close() }()
+
+	before := time.Now()
+	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "hi"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+
+	messages := sess.Messages()
+	if len(messages) != 1 {
+		t.Fatalf("Messages() = %+v, want 1 entry", messages)
+	}
+	at := messages[0].TS
+	if at == nil {
+		t.Fatal("Messages()[0].TS = nil, want the time of the entry")
+	}
+	if at.Before(before) || at.After(time.Now()) {
+		t.Fatalf("Messages()[0].TS = %v, want a time from %v to now", at, before)
+	}
+}
 func TestSessionBranching(t *testing.T) {
 	t.Parallel()
 

@@ -524,6 +524,35 @@ func TestModelDeleteSessions(t *testing.T) {
 	})
 }
 
+func TestModelSubmitPathIsPrompt(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "absolute path", input: "/usr/local/bin/ksh -n ./x.sh"},
+		{name: "unknown word", input: "/frobnicate now"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m, h := newTestModel(t)
+			m.input.SetValue(tt.input)
+			m.submit()
+
+			if m.notice != "" {
+				t.Fatalf("notice = %q, want the draft to go as a prompt", m.notice)
+			}
+			if line := h.nextCommand(t); !strings.Contains(line, protocol.CmdPrompt) {
+				t.Fatalf("sent %q, want the prompt to go", line)
+			}
+		})
+	}
+}
+
 func TestModelUnknownSlashCommandNotifies(t *testing.T) {
 	t.Parallel()
 

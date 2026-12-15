@@ -159,3 +159,30 @@ func TestCommandDecode(t *testing.T) {
 		})
 	}
 }
+func TestIsSlashCommand(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		draft string
+		want  bool
+	}{
+		{name: "bare command", draft: "/models", want: true},
+		{name: "command with args", draft: "/model gpt-4o --default", want: true},
+		{name: "unknown word", draft: "/frobnicate now", want: false},
+		{name: "absolute path", draft: "/usr/local/bin/ksh -n ./x.sh", want: false},
+		{name: "root only", draft: "/", want: false},
+		{name: "double slash", draft: "//usr/bin", want: false},
+		{name: "not a slash draft", draft: "models", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := protocol.IsSlashCommand(tt.draft); got != tt.want {
+				t.Fatalf("IsSlashCommand(%q) = %v, want %v", tt.draft, got, tt.want)
+			}
+		})
+	}
+}

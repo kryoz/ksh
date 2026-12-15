@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kryoz/ksh/internal/app"
 	"github.com/kryoz/ksh/internal/protocol"
@@ -909,5 +910,30 @@ func TestAppTodoListSurvivesSessionSwitch(t *testing.T) {
 	}
 	if got := second.Todos.Snapshot(); len(got) != 0 {
 		t.Fatalf("Todos.Snapshot() after NewSession() = %+v, want empty", got)
+	}
+}
+
+// TestAppResumedSessionKeepsItsClock pins the reason a resumed conversation
+// re-prefills: a reopened session stamps its environment layer with the clock
+// of its own start, read from the session file name, and not with the clock of
+// the run that reopened it. Same bytes, so the engine keeps the prefix it holds.
+func TestAppResumedSessionKeepsItsClock(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	isolateGlobalConfig(t)
+	root := t.TempDir()
+	writeProject(t, root, "demo")
+
+	// A session file named with a clock long past, the way a resumed one is.
+	path := filepath.Join(t.TempDir(), "demo-20010203-040506.789.jsonl")
+
+	application, err := app.New(app.Options{Root: root, SessionPath: path})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	want := time.Date(2001, 2, 3, 4, 5, 6, 789_000_000, time.UTC)
+	if got := application.Agent.Compiler().ChildOptions().Stamp; !got.Equal(want) {
+		t.Fatalf("Compiler stamp = %v, want the clock of the session file", got)
 	}
 }

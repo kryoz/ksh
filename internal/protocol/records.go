@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/kryoz/ksh/internal/provider"
 )
@@ -219,9 +220,16 @@ type DoctorParams struct {
 	Action string `json:"action,omitempty"`
 }
 
-// ResearchParams is the payload of CmdResearch. Goal is required; scope and
-// report shape what the child run investigates and how it answers.
+// ProjectParams is the payload of the project commands: the directory to open,
+// empty for the recents of this install.
 type ProjectParams struct {
+	Path string `json:"path,omitempty"`
+}
+
+// ListFilesParams is the payload of CmdListFiles. An empty Path lists the files
+// of the open project; a path lists that one directory, which is how a mention
+// reaches above the project (".."), into the home ("~") or anywhere on disk ("/").
+type ListFilesParams struct {
 	Path string `json:"path,omitempty"`
 }
 
@@ -265,6 +273,22 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "help", Help: "show this list"},
 		{Name: "quit", Help: "quit ksh"},
 	}
+}
+
+// IsSlashCommand reports whether a draft is a command and not a path: only a
+// leading word the table knows turns a "/" draft into a command, so a prompt like
+// "/usr/local/bin/ksh -n ." reaches the model as text.
+func IsSlashCommand(draft string) bool {
+	if !strings.HasPrefix(draft, "/") {
+		return false
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(draft, "/"), " ")
+	for _, spec := range SlashCommands() {
+		if spec.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // TextDeltaData is the payload of EventTextDelta.
