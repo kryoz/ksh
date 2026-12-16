@@ -458,6 +458,8 @@ func (m *memoryService) review(ctx context.Context, params protocol.MemoryReview
 	switch params.Action {
 	case "inbox":
 		return m.reviewInbox(ctx)
+	case "detail":
+		return m.reviewDetail(ctx, params)
 	case "promote":
 		return m.reviewPromote(ctx, params)
 	case "reject":
@@ -545,6 +547,41 @@ func (m *memoryService) reviewInbox(ctx context.Context) (protocol.MemoryReviewR
 	}
 
 	return report, nil
+}
+
+// reviewDetail answers one record in full: the fields a list leaves out, so a
+// review screen expands a record without reading its file. The record is read
+// from any tier, so the notes browser and the inbox share the one action.
+func (m *memoryService) reviewDetail(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
+	view, err := m.svc.Record(ctx, params.RecordID)
+	if err != nil {
+		return protocol.MemoryReviewReport{}, err
+	}
+
+	record := view.Record
+	item := protocol.MemoryReviewItem{
+		ID:       record.ID,
+		Type:     string(record.Type),
+		Status:   string(record.Status),
+		Origin:   string(record.Origin),
+		Title:    record.Title,
+		Age:      memory.HumanAge(time.Since(record.Updated)),
+		UpdateOf: record.UpdateOf,
+		Reason:   view.Stale,
+		Detail:   memory.DetailFields(view),
+	}
+	if record.Suggestion != nil {
+		item.SuggestionAction = record.Suggestion.Action
+		item.SuggestionTarget = record.Suggestion.Target
+		item.SuggestionReason = record.Suggestion.Reason
+	}
+
+	return protocol.MemoryReviewReport{
+		Action: "detail",
+		Text:   record.Title,
+		Count:  1,
+		Items:  []protocol.MemoryReviewItem{item},
+	}, nil
 }
 
 // reviewStale lists the records whose sources no longer match the disk. The

@@ -239,3 +239,192 @@ updated: 2026-12-15
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 }
+
+// TestAppMemoryReviewDetailShowsTheWholeRecord pins the detail action: a review
+// screen expands a record of any tier into the fields a list leaves out, and the
+// list itself stays a list of titles.
+func TestAppMemoryReviewDetailShowsTheWholeRecord(t *testing.T) {
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	writeMemory(t, root)
+	writeProposal(t, root)
+	writeArchived(t, root)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	tests := []struct {
+		name string
+		id   string
+		want map[string]string
+	}{
+		{
+			name: "a record of the notes tier",
+			id:   "gotcha-redis-ttl",
+			want: map[string]string{
+				"id":     "gotcha-redis-ttl",
+				"type":   "gotcha",
+				"title":  "Кеш Redis живёт меньше, чем кажется",
+				"суть":   "Записи кеша Redis истекают раньше, чем их пишут.",
+				"эффект": "Проверять срок жизни записи перед тем, как на неё полагаться.",
+				"файл":   "notes/gotcha/gotcha-redis-ttl.md",
+			},
+		},
+		{
+			name: "a record of the archive tier",
+			id:   "convention-naming",
+			want: map[string]string{
+				"id":     "convention-naming",
+				"type":   "convention",
+				"status": "archived",
+				"суть":   "Имя тестового файла начинается с test-.",
+				"файл":   "archive/convention-naming.md",
+			},
+		},
+		{
+			name: "a proposal of the inbox, with the advice of the consolidator",
+			id:   "decision-cache-ttl",
+			want: map[string]string{
+				"id":     "decision-cache-ttl",
+				"type":   "decision",
+				"origin": "agent",
+				"суть":   "TTL кеша читается из config.json, а не зашит в код.",
+				"почему": "Значение меняется на стенде, и код не должен его удваивать.",
+				"эффект": "Агент меняет TTL в конфиге, а не в константе.",
+				"задача": "Как задать TTL кеша на стенде?",
+				"итог":   "worked",
+				"подсказка консолидатора": "merge_into -> decision-config (дубликат)",
+				"источники":               "internal/config/memory.go",
+				"текст":                   "Текст записи: подробности про TTL.",
+				"файл":                    "inbox/decision-cache-ttl.md",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			report := reviewOf(t, application, protocol.MemoryReviewParams{Action: "detail", RecordID: tc.id})
+			if report.Action != "detail" || report.Count != 1 || len(report.Items) != 1 {
+				t.Fatalf("detail report = %+v, want one item", report)
+			}
+
+			got := detailFields(report.Items[0])
+			for field, want := range tc.want {
+				if got[field] != want {
+					t.Errorf("detail of %s: %s = %q, want %q", tc.id, field, got[field], want)
+				}
+			}
+		})
+	}
+
+	// An unknown record is an error and not an empty card.
+	if _, err := application.Review(context.Background(),
+		protocol.MemoryReviewParams{Action: "detail", RecordID: "gotcha-nothing"}); err == nil {
+		t.Fatal("detail of an unknown record returned no error")
+	}
+
+	// The list stays a list of titles: the fields of the detail do not ride it.
+	list := reviewOf(t, application, protocol.MemoryReviewParams{Action: "inbox"})
+	for _, item := range list.Items {
+		if len(item.Detail) != 0 {
+			t.Fatalf("the inbox list carries the detail of %s: %+v", item.ID, item)
+		}
+	}
+
+	// The fields of a record reach a client in the order a review reads them.
+	proposal := reviewOf(t, application, protocol.MemoryReviewParams{
+		Action: "detail", RecordID: "decision-cache-ttl",
+	})
+	labels := make([]string, 0, len(proposal.Items[0].Detail))
+	for _, field := range proposal.Items[0].Detail {
+		labels = append(labels, field.Label)
+	}
+	wantLabels := []string{"суть", "почему", "эффект", "задача", "итог",
+		"подсказка консолидатора", "источники", "текст", "файл"}
+	if !slices.Equal(labels, wantLabels) {
+		t.Errorf("detail labels = %v, want %v", labels, wantLabels)
+	}
+}
+
+// detailFields is one review item as the named fields a test reads: the card
+// fields by their own name, the fields of the record by their label. The age is a
+// clock and not a fact of the record, so it stays out of the comparison.
+func detailFields(item protocol.MemoryReviewItem) map[string]string {
+	got := map[string]string{
+		"id": item.ID, "type": item.Type, "status": item.Status, "origin": item.Origin,
+		"title": item.Title, "updateOf": item.UpdateOf, "reason": item.Reason,
+	}
+	for _, field := range item.Detail {
+		got[field.Label] = field.Value
+	}
+
+	return got
+}
+
+// writeProposal writes one proposal into the inbox, with every field the detail
+// of a record carries.
+func writeProposal(t *testing.T, root string) {
+	t.Helper()
+
+	record := `---
+id: decision-cache-ttl
+type: decision
+status: active
+origin: agent
+title: TTL кеша задаёт конфиг
+claim: TTL кеша читается из config.json, а не зашит в код.
+why: Значение меняется на стенде, и код не должен его удваивать.
+impact: Агент меняет TTL в конфиге, а не в константе.
+problem: Как задать TTL кеша на стенде?
+outcome: worked
+sources:
+  - path: internal/config/memory.go
+created: 2026-12-15
+updated: 2026-12-15
+suggestion:
+  action: merge_into
+  target: decision-config
+  reason: дубликат
+---
+
+Текст записи: подробности про TTL.
+`
+
+	path := filepath.Join(root, ".ksh", "memory", "inbox", "decision-cache-ttl.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}
+
+// writeArchived writes one record into the archive tier: the detail reads a
+// record of any tier, not only the live ones.
+func writeArchived(t *testing.T, root string) {
+	t.Helper()
+
+	record := `---
+id: convention-naming
+type: convention
+status: archived
+origin: user
+title: Имя тестового файла
+claim: Имя тестового файла начинается с test-.
+created: 2026-12-10
+updated: 2026-12-10
+---
+`
+
+	path := filepath.Join(root, ".ksh", "memory", "archive", "convention-naming.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}

@@ -113,6 +113,13 @@ type Record struct {
 	Body string `yaml:"-"`
 }
 
+// DetailField is one field of a record as a review shows it: a label a human
+// reads and the value the record carries.
+type DetailField struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
 // Suggestion is one piece of advice the consolidator left on an inbox record.
 // The consolidator moves nothing on its own: a suggestion waits in the file
 // until a human decides.
@@ -421,4 +428,58 @@ func knownOrigin(value Origin) bool {
 	}
 
 	return false
+}
+
+// DetailFields is what a record says beyond its title, in the order a review
+// reads it. An empty field is left out: a screen shows what a record carries,
+// not the shape of the format. The labels are display text and they live here:
+// a client that named the fields of a record on its own would drift from it.
+func DetailFields(view RecordView) []DetailField {
+	record := view.Record
+	fields := []DetailField{
+		{"суть", record.Claim},
+		{"почему", record.Why},
+		{"эффект", record.Impact},
+		{"задача", record.Problem},
+		{"итог", record.Outcome},
+		{"обновляет", record.UpdateOf},
+		{"устарела", view.Stale},
+		{"подсказка консолидатора", suggestionText(record.Suggestion)},
+	}
+	if len(record.Sources) > 0 {
+		paths := make([]string, 0, len(record.Sources))
+		for _, source := range record.Sources {
+			paths = append(paths, source.Path)
+		}
+		fields = append(fields, DetailField{"источники", strings.Join(paths, ", ")})
+	}
+	fields = append(fields,
+		DetailField{"текст", record.Body},
+		DetailField{"файл", view.Path})
+
+	out := make([]DetailField, 0, len(fields))
+	for _, field := range fields {
+		if trimmed := strings.TrimSpace(field.Value); trimmed != "" {
+			out = append(out, DetailField{Label: field.Label, Value: trimmed})
+		}
+	}
+
+	return out
+}
+
+// suggestionText is the advice of the consolidator as the one line a review shows.
+func suggestionText(suggestion *Suggestion) string {
+	if suggestion == nil {
+		return ""
+	}
+
+	text := suggestion.Action
+	if suggestion.Target != "" {
+		text += " -> " + suggestion.Target
+	}
+	if suggestion.Reason != "" {
+		text += " (" + suggestion.Reason + ")"
+	}
+
+	return text
 }

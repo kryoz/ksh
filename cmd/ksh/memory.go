@@ -33,6 +33,7 @@ func (c *cli) memoryCommand() *cobra.Command {
 		c.memConsolidateCommand(),
 		c.memReindexCommand(),
 		c.memStaleCommand(),
+		c.memShowCommand(),
 		c.memSupersedeCommand(),
 		c.memArchiveCommand(),
 	)
@@ -137,7 +138,45 @@ func (c *cli) memInboxCommand() *cobra.Command {
 					memory.HumanAge(item.Age), update, advice)
 			}
 
-			return out.Flush()
+			if err := out.Flush(); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Подробнее о записи: ksh mem show <id>.")
+
+			return nil
+		},
+	}
+}
+
+// memShowCommand prints one record in full: the fields the inbox table leaves
+// out, so a review reads a proposal before it decides over it.
+func (c *cli) memShowCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "show <id>",
+		Short: "Print one record in full: the claim, the reason, the impact, the body",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			service, err := c.openMemory(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = service.Close() }()
+
+			view, err := service.Record(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+
+			out := cmd.OutOrStdout()
+			record := view.Record
+			_, _ = fmt.Fprintf(out, "%s [%s] %s\n", record.ID, record.Type, record.Title)
+			_, _ = fmt.Fprintf(out, "статус: %s, автор: %s, обновлена: %s\n",
+				record.Status, record.Origin, memory.HumanAge(time.Since(record.Updated)))
+			for _, field := range memory.DetailFields(view) {
+				_, _ = fmt.Fprintf(out, "%s: %s\n", field.Label, field.Value)
+			}
+
+			return nil
 		},
 	}
 }

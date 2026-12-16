@@ -75,7 +75,7 @@ set_lang {id, language}                           set_effort {id, effort}
 remember {id, text}                                   -> {id, path, text}; запись человека в notes через Gate
 memory_review {id, action, recordId?, turnId?, verdict?, reason?, confirmWeb?, query?, type?, status?, staleOnly?}
                                         -> {action, text, count, oldest?, items?, stats?}; ревью памяти из клиента;
-                                        action: inbox | promote | reject | injection | feedback | stale | search | stats | consolidate
+                                        action: inbox | detail | promote | reject | injection | feedback | stale | search | stats | consolidate
 ```
 
 События MVP:

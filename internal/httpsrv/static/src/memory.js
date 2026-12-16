@@ -155,6 +155,7 @@ function memoryNoteCard(item) {
     (item.reason ? ", " + item.reason : "");
   card.appendChild(metaLine);
 
+  memoryDetailToggle(card, item);
   return card;
 }
 
@@ -255,8 +256,84 @@ function memoryCard(item) {
   actions.appendChild(reject);
 
   card.appendChild(actions);
+  memoryDetailToggle(card, item);
 
   return card;
+}
+
+// memoryDetailToggle makes the title of a card the handle of its detail: the
+// fields a list leaves out are read on the first open, so a list of proposals
+// stays cheap and an opened record is complete.
+function memoryDetailToggle(card, item) {
+  const title = card.querySelector(".memory-title");
+  title.classList.add("memory-toggle");
+  title.setAttribute("role", "button");
+  title.tabIndex = 0;
+  title.setAttribute("aria-expanded", "false");
+  title.title = "Показать запись целиком";
+
+  let open = null;
+  let inflight = null;
+
+  const toggle = () => {
+    if (open) {
+      open.remove();
+      open = null;
+      title.classList.remove("open");
+      title.setAttribute("aria-expanded", "false");
+      return;
+    }
+
+    open = document.createElement("div");
+    open.className = "memory-detail";
+    open.textContent = "Читаю запись...";
+    card.appendChild(open);
+    title.classList.add("open");
+    title.setAttribute("aria-expanded", "true");
+
+    // One read per card: a close and a fast reopen reuse the answer in flight.
+    if (!inflight) {
+      inflight = command("memory_review", { action: "detail", recordId: item.id })
+        .then((r) => {
+          inflight = null;
+          // A card closed while the answer was in flight has nothing left to fill.
+          if (!open) return;
+          if (!r.success) {
+            open.textContent = r.error.code + ": " + r.error.message;
+            return;
+          }
+          fillMemoryDetail(open, (r.data.items || [])[0]);
+        });
+    }
+  };
+  title.onclick = toggle;
+  title.onkeydown = (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      toggle();
+    }
+  };
+}
+
+// fillMemoryDetail writes the fields of one record into the open block. The
+// labels come from the server: a client that named the fields of a record on its
+// own would drift from it.
+function fillMemoryDetail(box, item) {
+  box.textContent = "";
+
+  for (const field of (item || {}).detail || []) {
+    const row = document.createElement("div");
+    row.className = "memory-detail-row";
+    const name = document.createElement("span");
+    name.className = "memory-detail-name";
+    name.textContent = field.label;
+    const text = document.createElement("span");
+    text.className = "memory-detail-value";
+    text.textContent = field.value;
+    row.appendChild(name);
+    row.appendChild(text);
+    box.appendChild(row);
+  }
 }
 
 // memoryAction runs one decision over one proposal and redraws the panel: a

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/kryoz/ksh/internal/memory"
 	"github.com/kryoz/ksh/internal/provider"
 )
 
@@ -210,7 +211,8 @@ type MemoryReviewParams struct {
 	// record the web wrote is promoted only on an explicit yes.
 	ConfirmWeb bool `json:"confirmWeb,omitempty"`
 	// Query, Type and Status filter the notes browser; StaleOnly keeps the
-	// records whose sources no longer match.
+	// records whose sources no longer match. The detail action reads one record
+	// by RecordID, in any tier.
 	Query     string `json:"query,omitempty"`
 	Type      string `json:"type,omitempty"`
 	Status    string `json:"status,omitempty"`
@@ -235,6 +237,11 @@ type MemoryReviewItem struct {
 	SuggestionAction string `json:"suggestionAction,omitempty"`
 	SuggestionTarget string `json:"suggestionTarget,omitempty"`
 	SuggestionReason string `json:"suggestionReason,omitempty"`
+	// Detail is what a record says, which a list leaves out: the label and the
+	// value of each field, in the order a review reads them. The detail action
+	// of the review fills it, so a client expands a record without knowing the
+	// shape of a record and without reading its file.
+	Detail []memory.DetailField `json:"detail,omitempty"`
 }
 
 // MemoryReviewReport is the answer of CmdMemoryReview. Text is rendered by the
