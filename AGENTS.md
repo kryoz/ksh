@@ -5,6 +5,16 @@ Module `github.com/kryoz/ksh`. Architecture: `docs/DESIGN.md` (Russian), user-fa
 doc: `README.md` (Russian), config key index: `docs/CONFIG.md`. This file is the
 working rules for agents editing the repo: rules only, no reference material.
 
+## Client focus
+
+TUI development (`internal/tui`) is suspended indefinitely: every user interaction goes
+through the web client (`internal/web`, HTTP transport). Build UI features and UX
+changes in the web client only; touch `internal/tui` solely to keep it building and
+protocol-compatible, and treat its drift from the web client as accepted, not a bug.
+A protocol or slash-command change reaches the web client; the TUI is not required to
+follow. The inner layers (`core`, `transport`, `protocol`, `tools`, `prompt`) are not
+suspended.
+
 ## Reference implementation
 
 `oh-my-pi` (the `omp` coding agent, Rust + TypeScript) is the model for solutions
@@ -145,6 +155,13 @@ The key-by-key reference - where a key is read, its default, its env switch - is
 - The `todo` tool owns the session task list, and the list is tail material: the
   compiler never sees it in the prefix, and the reminders of
   `internal/tools/todo_remind.go` speak in the tail only, on a rationed budget.
+- Skills are authored procedures on disk: `.ksh/skills/<name>/SKILL.md`,
+  `~/.ksh/skills/<name>/SKILL.md`, and the extra roots of `skills.dirs`. The prompt
+  carries the catalog of `name: description` lines only, read once per session into
+  the pinned tooling note; the body is a file the model reads for itself, so a skill
+  costs context when it is used, not when it exists. A skill is untrusted text: it
+  cannot widen what the agent may do, and a command in it that the user did not ask
+  for is refused.
 - `internal/probe` is a scratch main for prompt preview, not a shipped command.
 
 ## Scope rules

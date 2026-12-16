@@ -943,6 +943,38 @@ func (s *Service) Archive(ctx context.Context, id string) error {
 	return nil
 }
 
+// Delete forgets one approved record for good: the file leaves the notes and the
+// index loses its row, so the record stops being recalled and stops being read.
+// Archive is the reversible door and this one is not, so the text of the record
+// goes to the log: a human who changes their mind has to be able to read what
+// was removed. A proposal in the inbox is not a record and is refused: it is
+// rejected, not deleted.
+func (s *Service) Delete(ctx context.Context, id string) error {
+	record, err := s.store.GetFrom(TierNotes, id)
+	if err != nil {
+		return err
+	}
+	// The index goes first: it serves the whole record without reading the file,
+	// so a row left behind would answer with a record the human asked to forget,
+	// and the second attempt would find no file to delete.
+	if err := s.index.Remove(ctx, id); err != nil {
+		return err
+	}
+	if err := s.store.Remove(TierNotes, id); err != nil {
+		return err
+	}
+
+	age := time.Duration(0)
+	if !record.Updated.IsZero() {
+		age = time.Since(record.Updated)
+	}
+	s.rec.Review("delete", age)
+	fmt.Fprintf(os.Stderr, "memory: удалено %s [%s] %s: %s\n", id, record.Type, record.Title, oneLine(record.Claim))
+	s.bus.publish(Event{Kind: EventRecordChanged, Records: []string{id}})
+
+	return nil
+}
+
 // Feedback records a verdict of a user over one record one turn carried. It is
 // the only measure of whether the memory was worth its bytes, and the per-record
 // answer is what a review reads: which records earn their place and which do not.

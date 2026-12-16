@@ -100,7 +100,7 @@ func TestTodoRemindersMidRun(t *testing.T) {
 			store.Restore(tc.phases)
 			reminders := NewTodoReminders(store)
 			for _, step := range tc.steps {
-				reminders.Observe(step.tool, step.mutated)
+				reminders.Observe(step.tool, step.mutated, "")
 			}
 
 			note := reminders.MidRun()
@@ -123,7 +123,7 @@ func TestTodoRemindersNudgeBudget(t *testing.T) {
 
 	for n := range todoRemindMaxNudges {
 		for range todoRemindMutationThreshold {
-			reminders.Observe("bash", true)
+			reminders.Observe("bash", true, "")
 		}
 		if note := reminders.MidRun(); note == "" {
 			t.Fatalf("nudge %d was silent, want the note", n+1)
@@ -131,16 +131,16 @@ func TestTodoRemindersNudgeBudget(t *testing.T) {
 	}
 
 	for range todoRemindMutationThreshold {
-		reminders.Observe("bash", true)
+		reminders.Observe("bash", true, "")
 	}
 	if note := reminders.MidRun(); note != "" {
 		t.Fatalf("MidRun() = %q, want silence after the nudge budget is spent", note)
 	}
 
 	// A touch of the list is the progress the budget rations: it re-arms.
-	reminders.Observe("todo", false)
+	reminders.Observe("todo", false, "")
 	for range todoRemindMutationThreshold {
-		reminders.Observe("bash", true)
+		reminders.Observe("bash", true, "")
 	}
 	if note := reminders.MidRun(); note == "" {
 		t.Fatal("MidRun() was silent after the list was touched, want the note")
@@ -226,7 +226,7 @@ func TestTodoRemindersCompletionProgress(t *testing.T) {
 	if note := reminders.Completion("answer"); note == "" {
 		t.Fatal("Completion() was silent, want the first note")
 	}
-	reminders.Observe("bash", true)
+	reminders.Observe("bash", true, "")
 
 	note := reminders.Completion("answer")
 	if note == "" {
@@ -250,7 +250,7 @@ func TestTodoRemindersCompletionBudget(t *testing.T) {
 			t.Fatalf("reminder %d was silent, want the note", n+1)
 		}
 		// Each note is answered with work: the awaiting guard must clear.
-		reminders.Observe("bash", true)
+		reminders.Observe("bash", true, "")
 	}
 
 	if note := reminders.Completion("answer"); note != "" {

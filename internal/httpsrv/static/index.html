@@ -2316,6 +2316,17 @@ function memoryNoteCard(item) {
     (item.reason ? ", " + item.reason : "");
   card.appendChild(metaLine);
 
+  const actions = document.createElement("div");
+  actions.className = "memory-actions";
+
+  const remove = document.createElement("button");
+  remove.className = "danger";
+  remove.textContent = "Удалить";
+  remove.title = "Стереть запись из памяти проекта; в архив - mem archive";
+  remove.onclick = () => memoryAction("delete", item);
+  actions.appendChild(remove);
+  card.appendChild(actions);
+
   memoryDetailToggle(card, item);
   return card;
 }
@@ -2505,7 +2516,9 @@ function memoryAction(action, item) {
   const params = { action: action, recordId: item.id };
   if (action === "promote" && item.origin === "agent-web" && !confirm(
       "Запись написана из веба. Принять её в память проекта?")) return;
-  params.confirmWeb = action === "promote";
+  if (action === "delete" && !confirm(
+      "Удалить запись " + item.id + " из памяти проекта? Файл записи будет стёрт безвозвратно.")) return;
+  params.confirmWeb = action === "promote" || action === "delete";
   command("memory_review", params).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
     meta(r.data.text);
@@ -2625,7 +2638,7 @@ function submit() {
   $("input").value = "";
   closeMention();
 
-  if (draft.startsWith("/") && slash.some((s) => s.name === slashName(draft))) {
+  if (draft.startsWith("/") && slash.some((s) => s.name === commandName(draft))) {
     runSlash(draft);
     return;
   }
@@ -2663,15 +2676,25 @@ function attachImages() {
   })));
 }
 
+// slashAliases are the accepted short names of table commands: a client answers
+// an alias of a command the table knows, it never invents a command of its own.
+const slashAliases = { exit: "quit" };
+
 // slashName is the command word of a "/" line, without its arguments.
 function slashName(line) {
   const space = line.indexOf(" ");
   return (space < 0 ? line.slice(1) : line.slice(1, space)).replace(/^\//, "");
 }
 
+// commandName is the command of the table a "/" line names, its alias resolved.
+function commandName(line) {
+  const name = slashName(line);
+  return slashAliases[name] || name;
+}
+
 function runSlash(line) {
   const space = line.indexOf(" ");
-  const name = slashName(line);
+  const name = commandName(line);
   const args = space < 0 ? "" : line.slice(space + 1).trim();
   const spec = slash.find((s) => s.name === name);
   if (!spec) { meta("unknown command /" + name + " (try /help)"); return; }
@@ -2730,6 +2753,7 @@ function runSlash(line) {
     case "bash": stream("bash", { command: args }); break;
     case "rtk": command("rtk", { action: args }).then(done); break;
     case "doctor": command("doctor", { action: args }).then(done); break;
+    case "skills": command("skills", { name: args }).then(done); break;
     case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
     case "remember":

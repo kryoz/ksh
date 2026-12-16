@@ -32,11 +32,11 @@ func TestAppRunsWithFakeModel(t *testing.T) {
 	if application.Model().ID != "demo" {
 		t.Fatalf("Model().ID = %q, want demo", application.Model().ID)
 	}
-	// The page reader is always on, and so are the language server checks; the
-	// search tool needs a configured backend, which the isolated test home does
-	// not provide.
-	if got := application.Agent.Tools().Names(); len(got) != 13 {
-		t.Fatalf("Tools().Names() = %v, want thirteen tools", got)
+	// The page reader, the language server checks and the memory tools are on by
+	// default; the search tool needs a configured backend, which the isolated
+	// test home does not provide.
+	if got := application.Agent.Tools().Names(); len(got) != 16 {
+		t.Fatalf("Tools().Names() = %v, want sixteen tools", got)
 	}
 
 	if err := application.Agent.Prompt(context.Background(), "hello"); err != nil {
@@ -645,7 +645,7 @@ func TestAppResearchWiring(t *testing.T) {
 	}
 	defer func() { _ = application.Close() }()
 
-	if got := application.Agent.Tools().Names(); len(got) != 14 {
+	if got := application.Agent.Tools().Names(); len(got) != 17 {
 		t.Fatalf("Tools().Names() = %v, want the research tool added", got)
 	}
 

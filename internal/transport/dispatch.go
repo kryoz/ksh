@@ -55,6 +55,12 @@ type Researcher interface {
 	Research(ctx context.Context, goal, scope, report string, emit func(string)) (json.RawMessage, error)
 }
 
+// SkillReporter answers the /skills command: the skills of the open project.
+// It is the app's method, injected so the transport does not import the app.
+type SkillReporter interface {
+	Skills(ctx context.Context, name string) (json.RawMessage, error)
+}
+
 // Compactor answers the /compact command: fold the live window of the session
 // into a deterministic summary. It is the app's method, injected so the
 // transport does not import the app.
@@ -123,6 +129,8 @@ type Deps struct {
 	// Memory answers the /remember command: the project memory of the open
 	// project. It is nil for a project that never turned the memory on.
 	Memory MemoryWriter
+	// Skills answers the /skills command: the skills of the open project.
+	Skills SkillReporter
 }
 
 // MemoryWriter answers the /remember command. It is the app's method, injected
@@ -194,6 +202,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.doctor(ctx, cmd)
 	case protocol.CmdResearch:
 		return d.runResearch(ctx, cmd, sink)
+	case protocol.CmdSkills:
+		return d.skills(ctx, cmd)
 	case protocol.CmdRemember:
 		return d.remember(ctx, cmd)
 	case protocol.CmdMemoryReview:
@@ -392,6 +402,7 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdDetectLang, protocol.CmdListProjects, protocol.CmdSetProject,
 			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetEffort, protocol.CmdRemember,
 			protocol.CmdMemoryReview,
+			protocol.CmdSkills,
 			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
 			protocol.CmdResumeSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
 		},
@@ -563,6 +574,29 @@ func (d *Dispatcher) remember(ctx context.Context, cmd protocol.Command) (any, s
 	report, err := d.deps.Memory.Remember(ctx, params.Text)
 	if err != nil {
 		return nil, "remember_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// skills answers the skills command: the catalog of the open project, or the
+// text of one skill file. The report is pre-rendered text, so a client shows it
+// without knowing how a skill is stored.
+func (d *Dispatcher) skills(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if d.deps.Skills == nil {
+		return nil, "unsupported", "the skills feature is not active in this server"
+	}
+
+	var params protocol.SkillsParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+
+	report, err := d.deps.Skills.Skills(ctx, params.Name)
+	if err != nil {
+		return nil, "skills_failed", err.Error()
 	}
 
 	return json.RawMessage(report), "", ""

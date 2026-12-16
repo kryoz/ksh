@@ -155,6 +155,17 @@ function memoryNoteCard(item) {
     (item.reason ? ", " + item.reason : "");
   card.appendChild(metaLine);
 
+  const actions = document.createElement("div");
+  actions.className = "memory-actions";
+
+  const remove = document.createElement("button");
+  remove.className = "danger";
+  remove.textContent = "Удалить";
+  remove.title = "Стереть запись из памяти проекта; в архив - mem archive";
+  remove.onclick = () => memoryAction("delete", item);
+  actions.appendChild(remove);
+  card.appendChild(actions);
+
   memoryDetailToggle(card, item);
   return card;
 }
@@ -344,7 +355,9 @@ function memoryAction(action, item) {
   const params = { action: action, recordId: item.id };
   if (action === "promote" && item.origin === "agent-web" && !confirm(
       "Запись написана из веба. Принять её в память проекта?")) return;
-  params.confirmWeb = action === "promote";
+  if (action === "delete" && !confirm(
+      "Удалить запись " + item.id + " из памяти проекта? Файл записи будет стёрт безвозвратно.")) return;
+  params.confirmWeb = action === "promote" || action === "delete";
   command("memory_review", params).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
     meta(r.data.text);

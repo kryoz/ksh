@@ -37,6 +37,7 @@ func (c *cli) memoryCommand() *cobra.Command {
 		c.memShowCommand(),
 		c.memSupersedeCommand(),
 		c.memArchiveCommand(),
+		c.memDeleteCommand(),
 	)
 
 	// A refusal of the Gate is an operational answer, not a usage mistake: the
@@ -465,6 +466,41 @@ func (c *cli) memArchiveCommand() *cobra.Command {
 		},
 	}
 }
+
+// memDeleteCommand forgets one approved record. The action destroys a file, so
+// it asks for an explicit --yes: a command repeated from the shell history must
+// not erase a record by itself.
+func (c *cli) memDeleteCommand() *cobra.Command {
+	var yes bool
+
+	cmd := &cobra.Command{
+		Use:   "delete <id>",
+		Short: "Forget an approved record for good; the reversible door is archive",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !yes {
+				return fmt.Errorf("memory: удаление записи необратимо: добавьте --yes")
+			}
+			service, err := c.openMemory(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = service.Close() }()
+
+			if err := service.Delete(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Удалено: %s\n", args[0])
+
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&yes, "yes", false, "confirm the irreversible removal")
+
+	return cmd
+}
+
 func renderMemoryViolations(violations []memory.Violation) string {
 	var out strings.Builder
 

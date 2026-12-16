@@ -124,7 +124,11 @@ func New(opts Options) (*App, error) {
 		analyzer = DefaultAnalyzer()
 	}
 
-	reminders := tools.NewTodoReminders(todos)
+	// The tail of a run has two voices: the todo list and the fixation watch. The
+	// agent takes one, so the app fans the notes out through a composite.
+	todoReminders := tools.NewTodoReminders(todos)
+	root := &projectRoot{}
+	reminders := &reminderVoices{todo: todoReminders, fixation: tools.NewFixationReminders(root.path)}
 
 	// The memory hook reads the project the app is on, so a switch carries the
 	// memory of the new directory without the agent having to be rebuilt.
@@ -156,6 +160,7 @@ func New(opts Options) (*App, error) {
 
 	app := &App{Agent: agent, Todos: todos, proj: proj, analyzer: analyzer}
 	memoryHook.app = app
+	root.app = app
 
 	return app, nil
 }
@@ -233,6 +238,28 @@ func (a *App) Close() error {
 	}
 
 	return mcpErr
+}
+
+// Skills answers the /skills command: the catalog of the open project, or the
+// text of one skill file. The report is pre-rendered text, the way rtk and the
+// doctor render theirs.
+func (a *App) Skills(ctx context.Context, name string) (json.RawMessage, error) {
+	proj := a.current()
+	if proj == nil {
+		return nil, errors.New("app: no project is open")
+	}
+
+	text, err := proj.skillsSet.Status(strings.TrimSpace(name))
+	if err != nil {
+		return nil, err
+	}
+
+	raw, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return nil, fmt.Errorf("encoding skills report: %w", err)
+	}
+
+	return raw, nil
 }
 
 // MCPReport is what the MCP servers of the project have to say about the start:

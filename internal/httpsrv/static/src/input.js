@@ -7,7 +7,7 @@ function submit() {
   $("input").value = "";
   closeMention();
 
-  if (draft.startsWith("/") && slash.some((s) => s.name === slashName(draft))) {
+  if (draft.startsWith("/") && slash.some((s) => s.name === commandName(draft))) {
     runSlash(draft);
     return;
   }
@@ -45,15 +45,25 @@ function attachImages() {
   })));
 }
 
+// slashAliases are the accepted short names of table commands: a client answers
+// an alias of a command the table knows, it never invents a command of its own.
+const slashAliases = { exit: "quit" };
+
 // slashName is the command word of a "/" line, without its arguments.
 function slashName(line) {
   const space = line.indexOf(" ");
   return (space < 0 ? line.slice(1) : line.slice(1, space)).replace(/^\//, "");
 }
 
+// commandName is the command of the table a "/" line names, its alias resolved.
+function commandName(line) {
+  const name = slashName(line);
+  return slashAliases[name] || name;
+}
+
 function runSlash(line) {
   const space = line.indexOf(" ");
-  const name = slashName(line);
+  const name = commandName(line);
   const args = space < 0 ? "" : line.slice(space + 1).trim();
   const spec = slash.find((s) => s.name === name);
   if (!spec) { meta("unknown command /" + name + " (try /help)"); return; }
@@ -112,6 +122,7 @@ function runSlash(line) {
     case "bash": stream("bash", { command: args }); break;
     case "rtk": command("rtk", { action: args }).then(done); break;
     case "doctor": command("doctor", { action: args }).then(done); break;
+    case "skills": command("skills", { name: args }).then(done); break;
     case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
     case "remember":

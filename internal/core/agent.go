@@ -86,8 +86,9 @@ type Reminders interface {
 	// ResetCycle starts a prompt's reminder budget from zero.
 	ResetCycle()
 	// Observe records one finished tool result: name is the tool that ran,
-	// mutated says the result changed a file.
-	Observe(name string, mutated bool)
+	// mutated says the result changed a file, path is the file it names, "" when
+	// the tool names none.
+	Observe(name string, mutated bool, path string)
 	// Completion returns the note that continues a run which stopped with open
 	// work, "" when the run should end. final is the answer the model just gave.
 	Completion(final string) string
@@ -919,7 +920,7 @@ func (a *Agent) observe(name string, result tools.Result) {
 		return
 	}
 
-	a.cfg.Reminders.Observe(name, isMutation(name, result))
+	a.cfg.Reminders.Observe(name, isMutation(name, result), result.Path)
 }
 
 // completionNote asks the reminders for the note that continues a run which

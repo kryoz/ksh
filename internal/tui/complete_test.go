@@ -23,7 +23,7 @@ func TestSlashCompletions(t *testing.T) {
 		want   []string
 		notice string
 	}{
-		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/effort ", "/bash ", "/rtk ", "/doctor ", "/remember ", "/research ", "/detect-lang", "/lang ", "/project ", "/compact", "/new", "/resume ", "/delete ", "/delete-all", "/abort", "/help", "/quit"}},
+		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/effort ", "/bash ", "/rtk ", "/doctor ", "/remember ", "/memory", "/research ", "/skills ", "/detect-lang", "/lang ", "/project ", "/compact", "/new", "/resume ", "/delete ", "/delete-all", "/abort", "/help", "/quit"}},
 		{name: "prefix narrows the list", text: "/mo", want: []string{"/model ", "/models"}},
 		{name: "exact name keeps the longer one", text: "/model", want: []string{"/model ", "/models"}},
 		{name: "typed arguments are not part of the prefix", text: "/model gpt-4o", want: []string{"/model ", "/models"}},

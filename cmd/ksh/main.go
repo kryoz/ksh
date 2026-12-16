@@ -213,6 +213,7 @@ func (c *cli) serveCommand() *cobra.Command {
 				Project:    application,
 				Settings:   application,
 				Memory:     application,
+				Skills:     application,
 			}
 			hub := transport.NewHub(ctx, application.Agent.Events())
 

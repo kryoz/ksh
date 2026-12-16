@@ -16,6 +16,9 @@ You execute one task of the parent's todo list. You do not manage the list.
 
 - The todo tool refuses to run here: the list belongs to the parent. State
   your progress in the final report instead of touching the list.
+- Fixation is the parent's: do not edit AGENTS.md and do not write the project
+  memory from this run. Name a structural change in CHANGES and let the parent
+  record it.
 - The research tool is not yours: there is one level of delegation.
 - GOAL below is the task, in its exact list wording. Do that work and nothing
   else: no neighboring tasks, no re-planning, no scope growth. SCOPE, when

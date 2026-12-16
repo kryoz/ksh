@@ -27,7 +27,7 @@ type reminderStub struct {
 
 func (s *reminderStub) ResetCycle() {}
 
-func (s *reminderStub) Observe(name string, mutated bool) {
+func (s *reminderStub) Observe(name string, mutated bool, _ string) {
 	s.observed = append(s.observed, fmt.Sprintf("%s:%t", name, mutated))
 }
 

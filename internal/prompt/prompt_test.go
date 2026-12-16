@@ -85,12 +85,59 @@ func TestToolingLayerIsAppended(t *testing.T) {
 	}
 
 	env := plan.Layers[0].Text
-	want := env + "\n\n" + prompt.DefaultHeadSystem + "\n\n" + "project rules" + "\n\n" + prompt.DefaultAppendSystem + "\n\n" + prompt.Base
+	want := env + "\n\n" + prompt.DefaultHeadSystem + "\n\n" + "project rules" + "\n\n" + prompt.DefaultAppendSystem + "\n\n" + prompt.Fixation + "\n\n" + prompt.Base
 	if plan.System != want {
 		t.Fatalf("System = %q, want the environment facts, the built-in head, the authored prompt, then the tool protocol", plan.System)
 	}
 }
 
+// TestFixationLayerRidesThePrefix pins the fixation rule: it is built-in, it is
+// ahead of the tooling protocol, no authored slot file removes it, and it does
+// not move the prefix between the turns of one session.
+func TestFixationLayerRidesThePrefix(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	writePromptFile(t, project, "APPEND_SYSTEM.md", "project append")
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   project,
+		ContextFiles: []string{},
+	})
+
+	first, err := compiler.Compile(nil, []provider.Message{{Role: provider.RoleUser, Content: "ход один"}}, "хвост один")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	second, err := compiler.Compile(nil, []provider.Message{{Role: provider.RoleUser, Content: "ход два"}}, "хвост два")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if first.System != second.System {
+		t.Fatal("the fixation layer moved the system prompt between turns of one session")
+	}
+
+	fixationAt, toolingAt := -1, -1
+	for index, layer := range first.Layers {
+		switch layer.Path {
+		case "builtin://fixation":
+			fixationAt = index
+		case "builtin://tooling":
+			toolingAt = index
+		}
+	}
+	if fixationAt == -1 {
+		t.Fatal("the fixation layer is missing, so no run is told to fix its changes")
+	}
+	if fixationAt > toolingAt {
+		t.Fatalf("fixation layer at %d rides after the protocol at %d", fixationAt, toolingAt)
+	}
+	if !first.Layers[fixationAt].Pinned {
+		t.Fatal("the fixation layer is not pinned, so the analytics read it as prefix churn")
+	}
+	if !strings.Contains(first.System, "memory_propose") {
+		t.Fatal("the fixation rule lost the way into the project memory")
+	}
+}
 func TestCompileLayerOrder(t *testing.T) {
 	t.Parallel()
 
@@ -118,6 +165,7 @@ func TestCompileLayerOrder(t *testing.T) {
 		"system/global",
 		"append_system/project",
 		"tooling/builtin",
+		"tooling/builtin",
 	}
 	got := make([]string, 0, len(plan.Layers))
 	for _, layer := range plan.Layers {
@@ -128,7 +176,7 @@ func TestCompileLayerOrder(t *testing.T) {
 	}
 
 	env := plan.Layers[0].Text
-	wantSystem := env + "\n\n" + "global head\n\nproject head\n\nglobal system\n\nproject append" + "\n\n" + prompt.Base
+	wantSystem := env + "\n\n" + "global head\n\nproject head\n\nglobal system\n\nproject append" + "\n\n" + prompt.Fixation + "\n\n" + prompt.Base
 	if plan.System != wantSystem {
 		t.Fatalf("System = %q, want %q", plan.System, wantSystem)
 	}

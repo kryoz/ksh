@@ -534,3 +534,54 @@ func TestDefaultConfigCarriesTheGate(t *testing.T) {
 		t.Fatalf("DefaultConfig().Gate = %+v, want the Gate rules on", gate)
 	}
 }
+
+func TestDeleteForgetsARecordAndItsIndexRow(t *testing.T) {
+	service, _ := reviewService(t)
+
+	record, _, err := service.Remember(context.Background(), goodProposal())
+	if err != nil {
+		t.Fatalf("Remember() error = %v", err)
+	}
+	if err := service.Delete(context.Background(), record.ID); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+
+	hits, err := service.Search(context.Background(), "миграции", Filter{})
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("Search() = %+v, a deleted record is not recalled", hits)
+	}
+	if _, err := service.store.Tier(record.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Tier() error = %v, want the file gone", err)
+	}
+
+	// The second delete answers that there is nothing to delete: a record that is
+	// already gone is not a failure of the review.
+	if err := service.Delete(context.Background(), record.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second Delete() error = %v, want %v", err, ErrNotFound)
+	}
+}
+
+func TestDeleteRefusesAProposalInTheInbox(t *testing.T) {
+	service, _ := reviewService(t)
+
+	proposal := goodProposal()
+	violations, err := service.Propose(context.Background(), "cli", proposal)
+	if err != nil || len(violations) > 0 {
+		t.Fatalf("Propose() = %+v, %v, want the proposal in the inbox", violations, err)
+	}
+
+	if err := service.Delete(context.Background(), proposal.ID()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Delete() error = %v, want a proposal refused as not a record", err)
+	}
+
+	inbox, err := service.Inbox(context.Background())
+	if err != nil {
+		t.Fatalf("Inbox() error = %v", err)
+	}
+	if len(inbox) != 1 {
+		t.Fatalf("Inbox() = %+v, want the proposal untouched", inbox)
+	}
+}

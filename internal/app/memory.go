@@ -491,6 +491,8 @@ func (m *memoryService) review(ctx context.Context, params protocol.MemoryReview
 		return m.reviewPromote(ctx, params)
 	case "reject":
 		return m.reviewReject(ctx, params)
+	case "delete":
+		return m.reviewDelete(ctx, params)
 	case "injection":
 		return m.reviewInjection(params)
 	case "feedback":
@@ -778,6 +780,23 @@ func (m *memoryService) reviewReject(ctx context.Context, params protocol.Memory
 	return protocol.MemoryReviewReport{
 		Action: "reject",
 		Text:   fmt.Sprintf("Отклонено: %s", params.RecordID),
+	}, nil
+}
+
+// reviewDelete forgets one approved record. The action destroys a record, so it
+// travels only with an explicit confirmation from the client: a page that shows a
+// button is not yet a decision of the human who clicked it.
+func (m *memoryService) reviewDelete(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
+	if !params.ConfirmWeb {
+		return protocol.MemoryReviewReport{}, errors.New("memory: удаление записи требует подтверждения")
+	}
+	if err := m.svc.Delete(ctx, params.RecordID); err != nil {
+		return protocol.MemoryReviewReport{}, err
+	}
+
+	return protocol.MemoryReviewReport{
+		Action: "delete",
+		Text:   fmt.Sprintf("Удалено: %s", params.RecordID),
 	}, nil
 }
 

@@ -436,6 +436,10 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 	// edit files stays the harness's own.
 	// Feature guidance rides with the tool protocol and never after it: the
 	// protocol stays the layer that closes the cached prefix.
+	// The fixation rule is built-in and replaces by nothing: it is a rule of the
+	// harness, not a feature note, and it rides ahead of the protocol it closes.
+	layers = append(layers, newPinnedLayer(SlotTooling, ScopeBuiltin, "builtin://fixation", Fixation))
+
 	if note := strings.TrimSpace(c.opts.ToolingNote); note != "" {
 		layers = append(layers, newPinnedLayer(SlotTooling, ScopeBuiltin, "builtin://tooling_note", note))
 	}

@@ -43,7 +43,7 @@ func (r *TodoReminders) ResetCycle() {
 
 // Observe records one finished tool result. A todo call is the touch the
 // counters ration: it re-arms both the mutation runway and the nudge budget.
-func (r *TodoReminders) Observe(name string, mutated bool) {
+func (r *TodoReminders) Observe(name string, mutated bool, _ string) {
 	if name == "todo" {
 		r.mutations = 0
 		r.nudges = 0

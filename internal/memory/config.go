@@ -143,7 +143,8 @@ type RecallConfig struct {
 // the memory.
 func DefaultConfig() Config {
 	return Config{
-		Root: ".ksh/memory",
+		Enabled: true,
+		Root:    ".ksh/memory",
 		Recall: RecallConfig{
 			Mode:                ModeDelta,
 			BudgetTokens:        1000,

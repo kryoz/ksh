@@ -14,27 +14,54 @@ import (
 	"github.com/kryoz/ksh/internal/protocol"
 )
 
-// TestAppMemoryIsOffUntilAskedFor pins the default: a project that never
-// mentioned the memory carries no memory tools and creates no directory.
-func TestAppMemoryIsOffUntilAskedFor(t *testing.T) {
-	root := t.TempDir()
-	isolateGlobalConfig(t)
-	writeProject(t, root, "demo")
+// TestAppMemoryDefault pins the switch: the memory is on for a project that
+// never mentioned it, and `enabled: false` takes its tools and its directory
+// away.
+func TestAppMemoryDefault(t *testing.T) {
+	// t.Setenv forbids t.Parallel: each case isolates the global config.
+	t.Run("on by default", func(t *testing.T) {
+		root := t.TempDir()
+		isolateGlobalConfig(t)
+		writeProject(t, root, "demo")
 
-	application, err := app.New(app.Options{Root: root})
-	if err != nil {
-		t.Fatalf("New() error = %v", err)
-	}
-	defer func() { _ = application.Close() }()
-
-	for _, name := range application.Agent.Tools().Names() {
-		if strings.HasPrefix(name, "memory_") {
-			t.Fatalf("a project without the memory carries %q", name)
+		application, err := app.New(app.Options{Root: root})
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(root, ".ksh", "memory")); err == nil {
-		t.Fatal("a project without the memory created a memory directory")
-	}
+		defer func() { _ = application.Close() }()
+
+		if !slices.Contains(application.Agent.Tools().Names(), "memory_search") {
+			t.Fatalf("Tools().Names() = %v, want the memory tools", application.Agent.Tools().Names())
+		}
+		if _, err := os.Stat(filepath.Join(root, ".ksh", "memory")); err != nil {
+			t.Fatalf("a project that never mentioned the memory has no memory directory: %v", err)
+		}
+	})
+
+	t.Run("off when disabled", func(t *testing.T) {
+		root := t.TempDir()
+		isolateGlobalConfig(t)
+		writeProject(t, root, "demo")
+		config := filepath.Join(root, ".ksh", "config.json")
+		if err := os.WriteFile(config, []byte(`{"memory":{"enabled":false}}`), 0o600); err != nil {
+			t.Fatalf("writing the memory config: %v", err)
+		}
+
+		application, err := app.New(app.Options{Root: root})
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		defer func() { _ = application.Close() }()
+
+		for _, name := range application.Agent.Tools().Names() {
+			if strings.HasPrefix(name, "memory_") {
+				t.Fatalf("a project with the memory off carries %q", name)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(root, ".ksh", "memory")); err == nil {
+			t.Fatal("a project with the memory off created a memory directory")
+		}
+	})
 }
 
 // TestAppMemoryJoinsTheToolSetWhenEnabled pins the wiring: the two readers join

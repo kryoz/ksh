@@ -66,6 +66,9 @@ const (
 	// of a user over it. One command with an action, like rtk: the actions are
 	// one surface and a client opens one panel.
 	CmdMemoryReview = "memory_review"
+	// CmdSkills reports the skills of the open project: the catalog, or the
+	// text of one skill file when a name is given.
+	CmdSkills = "skills"
 )
 
 // Event types emitted by the core.
@@ -208,7 +211,8 @@ type MemoryReviewParams struct {
 	Verdict  string `json:"verdict,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 	// ConfirmWeb answers the question the CLI answers with --confirm-web: a
-	// record the web wrote is promoted only on an explicit yes.
+	// record the web wrote is promoted only on an explicit yes, and a record is
+	// deleted only on one, the action being irreversible.
 	ConfirmWeb bool `json:"confirmWeb,omitempty"`
 	// Query, Type and Status filter the notes browser; StaleOnly keeps the
 	// records whose sources no longer match. The detail action reads one record
@@ -338,6 +342,12 @@ type ResearchParams struct {
 	Report string `json:"report,omitempty"`
 }
 
+// SkillsParams is the payload of CmdSkills. An empty name asks for the catalog;
+// a name asks for the text of that one skill file.
+type SkillsParams struct {
+	Name string `json:"name,omitempty"`
+}
+
 // SlashCommandSpec is one slash command a client offers: the name it completes,
 // the arguments it takes, the line its help prints. The table is the single
 // source for every client, so a terminal and a web page list the same commands.
@@ -358,7 +368,9 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "rtk", Args: "[show|verify|stats|clear-stats|reset]", Help: "command rewrite and output compaction"},
 		{Name: "doctor", Args: "[show|fix]", Help: "external programs the harness calls: check them, install the missing ones"},
 		{Name: "remember", Args: "<type> <key> <title> [--claim ...] [--impact ...]", Help: "write one record of the project memory into the notes, through the Gate"},
+		{Name: "memory", Help: "review of the project memory: the inbox, the records, what a turn carried"},
 		{Name: "research", Args: "<goal>", Help: "investigate on a child agent, read-only"},
+		{Name: "skills", Args: "[name]", Help: "skills of the project: the catalog, or one skill file"},
 		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
 		{Name: "lang", Args: "[go|c|php|android|sysops|frontend|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},
 		{Name: "project", Args: "[path]", Help: "switch the project: /project picks a directory, /project <path> opens it"},

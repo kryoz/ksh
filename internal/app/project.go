@@ -17,6 +17,7 @@ import (
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/rtk"
 	"github.com/kryoz/ksh/internal/session"
+	"github.com/kryoz/ksh/internal/skills"
 	"github.com/kryoz/ksh/internal/tools"
 	"github.com/kryoz/ksh/internal/web"
 )
@@ -69,6 +70,9 @@ type project struct {
 	researchConfig  child.Config
 	todoistConfig   child.Config
 
+	// The skills of the project: the catalog the prompt lists and the files the
+	// /skills command shows. Read once with the rest of the configuration.
+	skillsSet *skills.Set
 	compactor *blackhole.Feature
 	runner    *child.Runner
 }
@@ -204,6 +208,16 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	// the core it carries is configuration, and an edit on disk waits for
 	// the next session, the way every prompt file does.
 	memoryNote := mem.Snapshot(context.Background())
+	// The skills are configuration too: read once at startup, so the catalog in
+	// the tooling layer is the same bytes every turn of the session.
+	skillsConfig, err := config.LoadSkills(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	skillSet := skills.Load(skillsConfig, globalDir, projectDir, absRoot)
 	// The session is opened before the prompt: a resumed conversation stamps
 	// its environment layer with the clock of its own start, read from the
 	// session file name, so the cached prefix stays the one the engine holds.
@@ -219,7 +233,8 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		LenientVars: opts.LenientVars,
 		Model:       model,
 		MemoryNote:  memoryNote,
-		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig), mcpServers.Note()),
+		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig),
+			mcpServers.Note(), skillSet.Note()),
 		PrimaryLang: primaryLang,
 		Stamp:       sessionStamp(sess.Path()),
 	})
@@ -305,6 +320,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		todoistConfig:   todoistConfig,
 		lang:            primaryLang,
 		memory:          mem,
+		skillsSet:       skillSet,
 	}, nil
 }
 
