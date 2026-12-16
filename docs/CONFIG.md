@@ -25,7 +25,7 @@
 | `research` | `internal/child`, `tools/research` | `enabled`, `budgetRequests`, `reportMaxChars`, `prefixSupportMs` | выключено |
 | `todoist` | `internal/child`, `tools/todo` (`run`) | те же ключи для роли-исполнителя | включено |
 | `mcp` | `internal/mcp`, `internal/app` | `enabled`, серверы (`command`, `args`, `env`, `gate`, `tools`), `timeouts`, `maxResultBytes` | включено; сервер стартует, только когда объявлен и его `gate` прошёл |
-| `memory` | `internal/memory`, `tools/memory_search`, `tools/memory_get`, `tools/memory_propose` | `enabled`, `root`, `recall.mode`, `recall.budgetTokens`, `recall.maxHits`, `recall.minScore`, `recall.sessionBudgetTokens`, `recall.staticFullMaxTokens`, `recall.timeoutMs`, `gate.claimMaxChars`, `gate.requireExistingSourcePath`, `gate.minCyrillicShare`, `write.mode`, `write.maxProposalsPerSession`, `write.maxCaptureOnCompaction`, `consolidate.model`, `consolidate.triggerInboxSize`, `consolidate.timeoutMs`, `embeddings.enabled`, `embeddings.endpoint`, `embeddings.model`, `embeddings.timeoutMs`, `embeddings.batch`, `metrics.enabled`, `metrics.listen`, `metrics.textfilePath`, `metrics.projectLabel`, `metrics.gaugeRefreshSec` | выключено; каталог не создаётся, пока ключ не включён |
+| `memory` | `internal/memory`, `tools/memory_search`, `tools/memory_get`, `tools/memory_propose` | `enabled`, `root`, `recall.mode`, `recall.budgetTokens`, `recall.maxHits`, `recall.minScore`, `recall.sessionBudgetTokens`, `recall.staticFullMaxTokens`, `recall.timeoutMs`, `gate.claimMaxChars`, `gate.requireExistingSourcePath`, `gate.minCyrillicShare`, `write.mode`, `write.maxProposalsPerSession`, `write.maxCaptureOnCompaction`, `write.maxImportPerRun`, `consolidate.model`, `consolidate.triggerInboxSize`, `consolidate.timeoutMs`, `embeddings.enabled`, `embeddings.endpoint`, `embeddings.model`, `embeddings.timeoutMs`, `embeddings.batch`, `metrics.enabled`, `metrics.listen`, `metrics.textfilePath`, `metrics.projectLabel`, `metrics.gaugeRefreshSec` | выключено; каталог не создаётся, пока ключ не включён |
 | `editor.command` | `internal/app` (редактор `ctrl+g`) | внешний редактор, строка читается как команда с флагами | `nano` |
 
 ## Файлы окружения
@@ -111,6 +111,19 @@
   ту же малую модель; прошедшие Gate предложения (не более
   `memory.write.maxCaptureOnCompaction`, по умолчанию 5) попадают в inbox как
   обычные предложения агента.
+- Импорт wiki: `ksh mem import [dir]` читает страницы LLM-wiki проекта (по
+  умолчанию `.llm-wiki`; каталоги `meta`, `raw`, `outputs`, `templates` и
+  скрытые пропускаются, как и навигация `index.md`, `log.md`, `WIKI_SCHEMA.md`
+  и страницы-наблюдения с `status: observation`), той же малой моделью (`memory.consolidate.model`)
+  составляет черновики записей и проводит каждый через Gate в inbox - даже в
+  проекте с `write.mode: direct` импорт идёт на ревью, а не в notes. Запись
+  может ссылаться только на страницу, которую прогон прочитал; страницы батча,
+  ответ модели для которого не разобрался, остаются непрочитанными и видны в
+  сводке.
+  `memory.write.maxImportPerRun` (по умолчанию 40, `0` снимает предел) —
+  потолок записей одного прогона; бюджет сессии он не расходует. Повторный
+  прогон безопасен: неизменённая страница даёт дубль (noop), изменившаяся —
+  обновление с `update_of` на ревью.
 - Эмбеддинги: `memory.embeddings.enabled` (по умолчанию выключено) включает
   гибридный поиск — bm25 сливается с векторным каналом через reciprocal rank.
   `memory.embeddings.endpoint` (по умолчанию `http://127.0.0.1:8001`) — адрес

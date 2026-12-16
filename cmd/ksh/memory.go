@@ -31,6 +31,7 @@ func (c *cli) memoryCommand() *cobra.Command {
 		c.memRejectCommand(),
 		c.memRememberCommand(),
 		c.memConsolidateCommand(),
+		c.memImportCommand(),
 		c.memReindexCommand(),
 		c.memStaleCommand(),
 		c.memShowCommand(),
@@ -309,6 +310,55 @@ func (c *cli) memConsolidateCommand() *cobra.Command {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 				"Просмотрено %d записей, оставлено %d подсказок. Решение за человеком: ksh mem inbox.\n",
 				report.Scanned, report.Suggested)
+
+			return nil
+		},
+	}
+}
+
+func (c *cli) memImportCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "import [dir]",
+		Short: "Draft records from the pages of an LLM wiki into the inbox",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := c.openMemoryClient(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = client.Close() }()
+
+			dir := ".llm-wiki"
+			if len(args) == 1 {
+				dir = args[0]
+			}
+			if !filepath.IsAbs(dir) {
+				root := c.root
+				if root == "" {
+					root = "."
+				}
+				dir = filepath.Join(root, dir)
+			}
+
+			report, err := client.Import(cmd.Context(), dir)
+			out := cmd.OutOrStdout()
+			_, _ = fmt.Fprintf(out,
+				"Прочитано страниц: %d, предложено записей: %d (принято %d, дублей %d, отклонено %d).\n",
+				report.Scanned, report.Proposed, report.Accepted, report.Duplicate, report.Rejected)
+			if report.Failed > 0 {
+				_, _ = fmt.Fprintf(out,
+					"Ответ модели не разобран для %d страниц - они остались не прочитанными.\n",
+					report.Failed)
+			}
+			if err != nil {
+				return err
+			}
+			if report.Capped > 0 || report.Left > 0 {
+				_, _ = fmt.Fprintf(out,
+					"Достигнут предел на прогон (write.maxImportPerRun): не записано %d, страниц не прочитано %d. Запустите команду ещё раз.\n",
+					report.Capped, report.Left)
+			}
+			_, _ = fmt.Fprintln(out, "Решение за человеком: ksh mem inbox.")
 
 			return nil
 		},

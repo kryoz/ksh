@@ -46,6 +46,9 @@ type WriteConfig struct {
 	// MaxCaptureOnCompaction is how many records one compaction may capture
 	// into the inbox. Zero means the model answer alone bounds it.
 	MaxCaptureOnCompaction int
+	// MaxImportPerRun is how many proposals one wiki import may write into
+	// the inbox. Zero removes the ceiling.
+	MaxImportPerRun int
 }
 
 // ConsolidateConfig is the background pass over the inbox. The model is an
@@ -154,6 +157,7 @@ func DefaultConfig() Config {
 			Mode:                   WriteInbox,
 			MaxProposalsPerSession: 10,
 			MaxCaptureOnCompaction: 5,
+			MaxImportPerRun:        40,
 		},
 		Consolidate: ConsolidateConfig{
 			TriggerInboxSize: 15,

@@ -45,6 +45,7 @@ type MemoryWrite struct {
 	Mode                   string `json:"mode"`
 	MaxProposalsPerSession *int   `json:"maxProposalsPerSession"`
 	MaxCaptureOnCompaction *int   `json:"maxCaptureOnCompaction"`
+	MaxImportPerRun        *int   `json:"maxImportPerRun"`
 }
 
 // MemoryConsolidate is the background pass of the small model over the inbox.
@@ -177,6 +178,9 @@ func mergeMemory(into memory.Config, file MemoryFile) memory.Config {
 		}
 		if file.Write.MaxCaptureOnCompaction != nil && *file.Write.MaxCaptureOnCompaction >= 0 {
 			into.Write.MaxCaptureOnCompaction = *file.Write.MaxCaptureOnCompaction
+		}
+		if file.Write.MaxImportPerRun != nil && *file.Write.MaxImportPerRun >= 0 {
+			into.Write.MaxImportPerRun = *file.Write.MaxImportPerRun
 		}
 	}
 	if file.Consl != nil {

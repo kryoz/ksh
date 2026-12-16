@@ -88,6 +88,15 @@ func (c *MemoryClient) Consolidate(ctx context.Context) (memory.ConsolidationRep
 	return c.memory.Consolidate(ctx)
 }
 
+// Import drafts records from the pages of an LLM wiki once.
+func (c *MemoryClient) Import(ctx context.Context, dir string) (memory.ImportReport, error) {
+	if c == nil || c.memory == nil {
+		return memory.ImportReport{}, errors.New("memory: в этом проекте память не включена")
+	}
+
+	return c.memory.Import(ctx, dir)
+}
+
 // Close releases the index of the memory.
 func (c *MemoryClient) Close() error {
 	if c == nil {
@@ -407,6 +416,24 @@ func (m *memoryService) Consolidate(ctx context.Context) (memory.ConsolidationRe
 	}
 
 	return m.svc.Consolidate(ctx, m.llm)
+}
+
+// Import drafts records from the pages of an LLM wiki once, for a client that
+// asked for it: the CLI command.
+func (m *memoryService) Import(ctx context.Context, dir string) (memory.ImportReport, error) {
+	if m == nil {
+		return memory.ImportReport{}, errors.New("memory: в этом проекте память не включена")
+	}
+	if m.llm == nil {
+		if m.llmErr != nil {
+			return memory.ImportReport{}, m.llmErr
+		}
+
+		return memory.ImportReport{},
+			errors.New("memory: импорт не настроен: задайте memory.consolidate.model")
+	}
+
+	return m.svc.Import(ctx, m.llm, dir)
 }
 
 // Remember is the /remember command: one record written straight into the

@@ -52,6 +52,7 @@ const (
 	OriginAgent        Origin = "agent"
 	OriginAgentWeb     Origin = "agent-web"
 	OriginConsolidator Origin = "consolidator"
+	OriginImport       Origin = "import"
 )
 
 // Tier is where a record lives.
@@ -423,7 +424,7 @@ func knownStatus(value Status) bool {
 // knownOrigin reports an origin the harness knows.
 func knownOrigin(value Origin) bool {
 	switch value {
-	case OriginUser, OriginAgent, OriginAgentWeb, OriginConsolidator:
+	case OriginUser, OriginAgent, OriginAgentWeb, OriginConsolidator, OriginImport:
 		return true
 	}
 

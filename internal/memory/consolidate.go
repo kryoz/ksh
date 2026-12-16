@@ -267,20 +267,7 @@ func (s *Service) OnCompaction(ctx context.Context, llm LLM, transcript, summary
 			break
 		}
 
-		proposal := Proposal{
-			Type:    Type(item.Type),
-			Key:     item.Key,
-			Title:   item.Title,
-			Claim:   item.Claim,
-			Why:     item.Why,
-			Impact:  item.Impact,
-			Problem: item.Problem,
-			Outcome: item.Outcome,
-			Origin:  OriginAgent,
-		}
-		for _, path := range item.Sources {
-			proposal.Sources = append(proposal.Sources, Source{Path: path})
-		}
+		proposal := captureProposal(item, OriginAgent)
 
 		violations, err := s.Propose(ctx, "compaction", proposal)
 		if err != nil {
@@ -292,6 +279,27 @@ func (s *Service) OnCompaction(ctx context.Context, llm LLM, transcript, summary
 	}
 
 	return nil
+}
+
+// captureProposal turns one parsed capture into a proposal for the Gate: the
+// shape both the compaction capture and the wiki import write through.
+func captureProposal(item captureItem, origin Origin) Proposal {
+	proposal := Proposal{
+		Type:    Type(item.Type),
+		Key:     item.Key,
+		Title:   item.Title,
+		Claim:   item.Claim,
+		Why:     item.Why,
+		Impact:  item.Impact,
+		Problem: item.Problem,
+		Outcome: item.Outcome,
+		Origin:  origin,
+	}
+	for _, path := range item.Sources {
+		proposal.Sources = append(proposal.Sources, Source{Path: path})
+	}
+
+	return proposal
 }
 
 // consolidationPrompt renders the payload of one batch: every record with the

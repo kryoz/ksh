@@ -27,12 +27,28 @@ const injectionHistory = 32
 // index: the whole notes tier would be a listing, and a listing is not a search.
 const browseLimit = 200
 
+// The outcomes one proposal may end with; they are the metric labels of the
+// write path too.
+const (
+	outcomeAccepted     = "accepted"
+	outcomeDuplicate    = "duplicate"
+	outcomeGateRejected = "gate_rejected"
+	outcomeRateLimited  = "rate_limited"
+)
+
+// channelImport is the write channel of a wiki import: a human-started run
+// outside a session, bounded by its own per-run cap.
+const channelImport = "import"
+
 type Service struct {
 	cfg   Config
 	store Store
 	index Index
 	gate  Gate
 	stale *Checker
+	// root is the project root the memory belongs to: the sources a record
+	// names are relative to it, and the wiki import walks inside it.
+	root string
 	// embedder is the semantic half of the search, nil until a project turns
 	// the embeddings on.
 	embedder Embedder
@@ -93,6 +109,7 @@ func NewService(cfg Config, store Store, index Index, gate Gate, rec obs.Recorde
 		index:    index,
 		gate:     gate,
 		stale:    NewChecker(root, index),
+		root:     root,
 		rec:      rec,
 		bus:      NewBus(),
 		injected: map[string]*turnInjection{},
@@ -596,6 +613,17 @@ func (s *Service) announce(turnID string, injection Injection) {
 // Propose writes one proposal into the inbox. A refusal of the Gate is an
 // answer and not a failure: the violations come back and nothing is written.
 func (s *Service) Propose(ctx context.Context, channel string, p Proposal) ([]Violation, error) {
+	_, violations, err := s.propose(ctx, channel, p)
+	if err != nil {
+		return nil, err
+	}
+
+	return violations, nil
+}
+
+// propose is the write path of Propose with the outcome named: the wiki
+// import reports a duplicate instead of counting it as written.
+func (s *Service) propose(ctx context.Context, channel string, p Proposal) (string, []Violation, error) {
 	if p.Origin == "" {
 		p.Origin = OriginAgent
 	}
@@ -605,9 +633,9 @@ func (s *Service) Propose(ctx context.Context, channel string, p Proposal) ([]Vi
 		s.rec.GateViolation(violation.Rule)
 	}
 	if len(violations) > 0 {
-		s.rec.Proposal(channel, "gate_rejected")
+		s.rec.Proposal(channel, outcomeGateRejected)
 
-		return violations, nil
+		return outcomeGateRejected, violations, nil
 	}
 
 	record := s.gate.Hashes(p).Record()
@@ -621,40 +649,42 @@ func (s *Service) Propose(ctx context.Context, channel string, p Proposal) ([]Vi
 	// buy silence with the proposals a real change would need.
 	if existing, err := s.store.Get(record.ID); err == nil {
 		if sameRecord(existing, record) {
-			s.rec.Proposal(channel, "duplicate")
+			s.rec.Proposal(channel, outcomeDuplicate)
 
-			return nil, nil
+			return outcomeDuplicate, nil, nil
 		}
 		record.UpdateOf = record.ID
 	}
 
-	if !s.allowProposal() {
-		s.rec.Proposal(channel, "rate_limited")
+	if !s.allowProposal(channel) {
+		s.rec.Proposal(channel, outcomeRateLimited)
 
-		return nil, fmt.Errorf("memory: лимит предложений на сессию исчерпан (%d)", s.cfg.Write.MaxProposalsPerSession)
+		return outcomeRateLimited, nil, fmt.Errorf("memory: лимит предложений на сессию исчерпан (%d)", s.cfg.Write.MaxProposalsPerSession)
 	}
 
 	tier := TierInbox
-	if s.cfg.Write.Mode == WriteDirect {
+	if s.cfg.Write.Mode == WriteDirect && channel != channelImport {
+		// An import is a bulk run over model drafts: even a direct project
+		// reviews it in the inbox.
 		tier = TierNotes
 	}
 	if err := s.store.Put(tier, record); err != nil {
-		return nil, err
+		return outcomeAccepted, nil, err
 	}
 	if tier == TierNotes {
 		if err := s.index.Upsert(ctx, record); err != nil {
-			return nil, err
+			return outcomeAccepted, nil, err
 		}
 	}
 
-	s.rec.Proposal(channel, "accepted")
+	s.rec.Proposal(channel, outcomeAccepted)
 	if tier == TierNotes {
 		s.bus.publish(Event{Kind: EventRecordChanged, Records: []string{record.ID}})
 	} else {
 		s.bus.publish(Event{Kind: EventProposalAdded, Records: []string{record.ID}})
 	}
 
-	return nil, nil
+	return outcomeAccepted, nil, nil
 }
 
 // Remember writes one record straight into the notes. It is the human's own
@@ -1055,8 +1085,14 @@ func (s *Service) sessionSnapshot(ctx context.Context) (string, bool, error) {
 	return snapshot, static, nil
 }
 
-// allowProposal spends one unit of the session budget.
-func (s *Service) allowProposal() bool {
+// allowProposal spends one unit of the session budget. The import channel
+// runs outside a session: its ceiling is the per-run cap, and the session
+// budget would only miscount a human-started run.
+func (s *Service) allowProposal(channel string) bool {
+	if channel == channelImport {
+		return true
+	}
+
 	limit := s.cfg.Write.MaxProposalsPerSession
 	if limit <= 0 {
 		return true

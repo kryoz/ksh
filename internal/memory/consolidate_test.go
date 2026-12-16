@@ -14,16 +14,20 @@ import (
 type fakeLLM struct {
 	answers []string
 	err     error
+	// errAfter fails the call that would be number errAfter; zero means a
+	// run that never fails mid-way.
+	errAfter int
 
 	prompts []string
 }
 
 func (f *fakeLLM) Complete(ctx context.Context, system, user string) (Completion, error) {
-	if f.err != nil {
+	// A call fails before it reads an answer: a permanent error fails every
+	// call, errAfter fails only the call of that number.
+	if f.err != nil && (f.errAfter == 0 || len(f.prompts) >= f.errAfter-1) {
 		return Completion{}, f.err
 	}
 	f.prompts = append(f.prompts, system+"\x00"+user)
-
 	answer := f.answers[0]
 	f.answers = f.answers[1:]
 
