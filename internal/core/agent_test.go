@@ -867,6 +867,94 @@ func turnStop(events []protocol.Event) string {
 	}
 	return ""
 }
+
+// TestAgentEmptyAnswerAsksAgain pins the shape of a turn the endpoint left with
+// no answer text: the run asks the model again with the note in the tail, and a
+// run that keeps getting none ends with a word to the user, not with a thinking
+// block as the last thing on screen.
+func TestAgentEmptyAnswerAsksAgain(t *testing.T) {
+	t.Parallel()
+
+	thinking := []provider.Event{
+		{Type: provider.EventDelta, Thinking: "the answer, written where the user cannot read it"},
+		{Type: provider.EventUsage, Usage: provider.Usage{CompletionTokens: 7}},
+	}
+
+	cases := []struct {
+		name      string
+		turns     []([]provider.Event)
+		wantCalls int
+		wantFinal string
+		wantAsk   bool
+		wantLog   string
+	}{
+		{
+			name:      "the ask brings the answer back as text",
+			turns:     [][]provider.Event{thinking, provider.TextTurn("the answer", provider.Usage{})},
+			wantCalls: 2,
+			wantFinal: "the answer",
+			wantAsk:   true,
+		},
+		{
+			name:      "a model that stays in the thinking channel ends with a notice",
+			turns:     [][]provider.Event{thinking, thinking, thinking},
+			wantCalls: 3,
+			wantLog:   "no answer text",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agent, sess, fake := newAgent(t, tc.turns, nil)
+
+			if err := agent.Prompt(context.Background(), "hi"); err != nil {
+				t.Fatalf("Prompt() error = %v", err)
+			}
+			events := collect(t, agent, protocol.EventAgentSettled)
+
+			calls := fake.Calls()
+			if len(calls) != tc.wantCalls {
+				t.Fatalf("provider calls = %d, want %d", len(calls), tc.wantCalls)
+			}
+			messages := sess.Messages()
+			if got := messages[len(messages)-1].Content; got != tc.wantFinal {
+				t.Fatalf("last assistant message = %q, want %q", got, tc.wantFinal)
+			}
+
+			asked := ""
+			if len(calls) > 1 {
+				last := calls[1].Messages[len(calls[1].Messages)-1]
+				if last.Role == provider.RoleUser {
+					asked = last.Content
+				}
+			}
+			if tc.wantAsk {
+				if !strings.Contains(asked, "no answer text") {
+					t.Fatalf("second request tail = %q, want the note asking for answer text", asked)
+				}
+				for _, msg := range messages {
+					if strings.Contains(msg.Content, "no answer text") {
+						t.Fatalf("session recorded the tail note: %+v", messages)
+					}
+				}
+			}
+
+			logged := ""
+			for _, ev := range events {
+				if ev.Type != protocol.EventLog {
+					continue
+				}
+				var data protocol.LogData
+				if err := json.Unmarshal(ev.Data, &data); err == nil {
+					logged += data.Message
+				}
+			}
+			if !strings.Contains(logged, tc.wantLog) {
+				t.Fatalf("log messages = %q, want %q", logged, tc.wantLog)
+			}
+		})
+	}
+}
+
 func newAgent(t *testing.T, turns []([]provider.Event), analyze core.Analyzer) (*core.Agent, *session.Session, *provider.Fake) {
 	t.Helper()
 

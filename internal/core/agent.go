@@ -37,6 +37,17 @@ const abortedResult = "[aborted: the run was cancelled before this call ran.]"
 // keep the run going, in the message the model is about to answer.
 const continueNote = "[If the work is not finished, make the next tool call now; do not narrate this result.]"
 
+// emptyAnswerNote is the tail note for a turn that stopped with no answer text.
+// A model that writes its closing words in the thinking channel and sends no
+// content leaves the client a thinking block where the answer belongs, so the
+// note names the channel the answer has to travel in.
+const emptyAnswerNote = "[Your last turn carried no answer text and no tool call: what you write in the thinking block never reaches the user. Write the answer again now, as answer text, with the result of the work you just did.]"
+
+// emptyAnswerRetries bounds how many times one prompt asks a model that keeps
+// stopping with no answer text: an endpoint that answers in the thinking
+// channel every time must not be asked in a loop.
+const emptyAnswerRetries = 2
+
 // finish reasons an endpoint gives when it stopped the answer itself.
 const (
 	finishLength        = "length"
@@ -559,6 +570,10 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 		a.turnMemory = note
 	}
 	shared := false
+	// Turns that stopped with no answer text, counted for this prompt: the ask
+	// is bounded, so an endpoint that answers in the thinking channel every
+	// time ends the run with a word to the user instead of a silent block.
+	emptyAnswers := 0
 	for ctx.Err() == nil {
 		a.drainSteers()
 		// A run carrying a spent budget stops here: the loop keeps what the
@@ -649,6 +664,23 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 				a.pendingTail = note
 
 				continue
+			}
+			// The answer text is the only part of a turn a client shows as the
+			// reply: a stream that carried thinking and no content ends the run
+			// on a block the user never asked for. The model is asked again, in
+			// bounded steps, for the text it left out.
+			if strings.TrimSpace(assistant.Content) == "" {
+				if emptyAnswers < emptyAnswerRetries {
+					emptyAnswers++
+					a.pendingTail = emptyAnswerNote
+
+					continue
+				}
+
+				a.emit(protocol.EventLog, protocol.LogData{
+					Level:   "warn",
+					Message: fmt.Sprintf("the model stopped with no answer text after %d attempts, so the run ended", emptyAnswers),
+				})
 			}
 
 			break
