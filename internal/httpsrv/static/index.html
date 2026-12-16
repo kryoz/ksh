@@ -29,10 +29,12 @@
   --chip-search: rgba(122, 162, 247, .42); --chip-edit: rgba(187, 154, 247, .42);
   --chip-web: rgba(224, 175, 104, .42); --chip-child: rgba(200, 211, 245, .36);
   --chip-plan: rgba(247, 118, 142, .42);
+  --chip-memory: rgba(115, 190, 175, .42); --chip-mcp: rgba(139, 148, 163, .40);
   --fill-term: rgba(158, 206, 106, .14); --fill-read: rgba(125, 207, 255, .14);
   --fill-search: rgba(122, 162, 247, .14); --fill-edit: rgba(187, 154, 247, .14);
   --fill-web: rgba(224, 175, 104, .14); --fill-child: rgba(200, 211, 245, .11);
   --fill-plan: rgba(247, 118, 142, .14);
+  --fill-memory: rgba(115, 190, 175, .14); --fill-mcp: rgba(139, 148, 163, .12);
   /* The wash of a state: a call that runs, forms, fails or is dropped paints
      over the fill of its family, as it paints over its border. */
   --fill-run: rgba(224, 175, 104, .16); --fill-form: rgba(122, 162, 247, .16);
@@ -64,10 +66,12 @@ html[data-theme="light"] {
   --chip-search: rgba(45, 108, 223, .38); --chip-edit: rgba(107, 63, 212, .38);
   --chip-web: rgba(161, 98, 7, .38); --chip-child: rgba(27, 33, 48, .30);
   --chip-plan: rgba(200, 55, 47, .38);
+  --chip-memory: rgba(24, 122, 106, .38); --chip-mcp: rgba(107, 114, 128, .38);
   --fill-term: rgba(47, 125, 59, .10); --fill-read: rgba(13, 111, 138, .10);
   --fill-search: rgba(45, 108, 223, .10); --fill-edit: rgba(107, 63, 212, .10);
   --fill-web: rgba(161, 98, 7, .10); --fill-child: rgba(27, 33, 48, .07);
   --fill-plan: rgba(200, 55, 47, .10);
+  --fill-memory: rgba(24, 122, 106, .10); --fill-mcp: rgba(107, 114, 128, .10);
   --fill-run: rgba(161, 98, 7, .12); --fill-form: rgba(45, 108, 223, .12);
   --fill-err: rgba(200, 55, 47, .12); --fill-idle: rgba(107, 114, 128, .08);
 }
@@ -225,6 +229,8 @@ img.attach {
 .chip.web { --chip: var(--chip-web); --mark: var(--warn); --fill: var(--fill-web); }
 .chip.child { --chip: var(--chip-child); --mark: var(--head); --fill: var(--fill-child); }
 .chip.plan { --chip: var(--chip-plan); --mark: var(--err); --fill: var(--fill-plan); }
+.chip.memory { --chip: var(--chip-memory); --mark: var(--ok); --fill: var(--fill-memory); }
+.chip.mcp { --chip: var(--chip-mcp); --mark: var(--dim); --fill: var(--fill-mcp); }
 .chip.think { --chip: var(--chip-edit); --mark: var(--violet); --fill: var(--fill-edit); }
 /* A plan call that closes tasks is a green mark, not the red of a plan. */
 .chip.done { --chip: var(--chip-term); --mark: var(--ok); --fill: var(--fill-term); }
@@ -625,6 +631,7 @@ const ICONS = {
   globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18",
   list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
   brain: "M9 3a3 3 0 0 0-3 3 3 3 0 0 0-1 5 3 3 0 0 0 2 5 3 3 0 0 0 3 2zM15 3a3 3 0 0 1 3 3 3 3 0 0 1 1 5 3 3 0 0 1-2 5 3 3 0 0 1-3 2z",
+  plug: "M9 7V3M15 7V3M7 7h10v3a5 5 0 0 1-5 5 5 5 0 0 1-5-5zM12 15v6",
   check: "M4 12l5 5L20 6",
   drop: "M6 6l12 12M18 6L6 18",
   run: "M8 5l11 7-11 7z",
@@ -659,7 +666,11 @@ const TOOL_ICON = {
   lsp_diagnostics: "search",
   web_search: "globe",
   web_fetch: "globe",
-  todo: "list"
+  todo: "list",
+  memory_search: "brain",
+  memory_get: "brain",
+  memory_propose: "brain",
+  recall: "brain"
 };
 
 // FILE_TOOL is the set of calls whose chip carries the file name on its face.
@@ -691,6 +702,10 @@ const TOOL_COLOR = {
   web_search: "web",
   web_fetch: "web",
   todo: "plan",
+  memory_search: "memory",
+  memory_get: "memory",
+  memory_propose: "memory",
+  recall: "memory"
 };
 
 // chipColor is the color group of one call. The todo tool names its own hue by
@@ -1345,8 +1360,14 @@ function brief(name, argsText) {
       return oneLine(field("url") || raw);
     case "research":
       return oneLine(field("goal") || raw);
-    case "todo":
-      return oneLine(field("op") || raw);
+    case "memory_search":
+      return oneLine(field("query") || raw);
+    case "memory_get":
+      return oneLine(field("id") || raw);
+    case "memory_propose":
+      return oneLine(field("title") || field("claim") || raw);
+    case "recall":
+      return oneLine(field("query") || raw);
     default:
       return oneLine(raw);
   }
@@ -1579,8 +1600,11 @@ function chip(kind, title, key, label, type, into) {
 function toolChip(id, name, args, into) {
   const argsText = typeof args === "string" ? args : (args ? JSON.stringify(args) : "");
   const face = faceOf(name, argsText);
-  const made = chip(TOOL_ICON[name || "tool"] || "hammer", face.title, payload(face.title, argsText),
-    face.label, chipColor(name, argsText), into);
+  // A tool the page does not list is an MCP call: its own mark and family,
+  // so it does not read as a plain unknown tool.
+  const known = name && TOOL_ICON[name];
+  const made = chip(known || "plug", face.title, payload(face.title, argsText),
+    face.label, known ? chipColor(name, argsText) : "mcp", into);
   made.mark("running");
 
   return made;
@@ -1593,7 +1617,7 @@ function faceOf(name, argsText) {
   const args = argsOf(argsText);
   return {
     title: tool + " " + brief(name, argsText),
-    label: FILE_TOOL[tool] ? baseName((args && args.path) || "") : "",
+    label: FILE_TOOL[tool] ? baseName((args && args.path) || "") : (TOOL_ICON[tool] ? "" : tool),
   };
 }
 

@@ -60,8 +60,14 @@ function brief(name, argsText) {
       return oneLine(field("url") || raw);
     case "research":
       return oneLine(field("goal") || raw);
-    case "todo":
-      return oneLine(field("op") || raw);
+    case "memory_search":
+      return oneLine(field("query") || raw);
+    case "memory_get":
+      return oneLine(field("id") || raw);
+    case "memory_propose":
+      return oneLine(field("title") || field("claim") || raw);
+    case "recall":
+      return oneLine(field("query") || raw);
     default:
       return oneLine(raw);
   }
@@ -294,8 +300,11 @@ function chip(kind, title, key, label, type, into) {
 function toolChip(id, name, args, into) {
   const argsText = typeof args === "string" ? args : (args ? JSON.stringify(args) : "");
   const face = faceOf(name, argsText);
-  const made = chip(TOOL_ICON[name || "tool"] || "hammer", face.title, payload(face.title, argsText),
-    face.label, chipColor(name, argsText), into);
+  // A tool the page does not list is an MCP call: its own mark and family,
+  // so it does not read as a plain unknown tool.
+  const known = name && TOOL_ICON[name];
+  const made = chip(known || "plug", face.title, payload(face.title, argsText),
+    face.label, known ? chipColor(name, argsText) : "mcp", into);
   made.mark("running");
 
   return made;
@@ -308,6 +317,6 @@ function faceOf(name, argsText) {
   const args = argsOf(argsText);
   return {
     title: tool + " " + brief(name, argsText),
-    label: FILE_TOOL[tool] ? baseName((args && args.path) || "") : "",
+    label: FILE_TOOL[tool] ? baseName((args && args.path) || "") : (TOOL_ICON[tool] ? "" : tool),
   };
 }

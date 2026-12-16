@@ -16,6 +16,7 @@ const ICONS = {
   globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18",
   list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
   brain: "M9 3a3 3 0 0 0-3 3 3 3 0 0 0-1 5 3 3 0 0 0 2 5 3 3 0 0 0 3 2zM15 3a3 3 0 0 1 3 3 3 3 0 0 1 1 5 3 3 0 0 1-2 5 3 3 0 0 1-3 2z",
+  plug: "M9 7V3M15 7V3M7 7h10v3a5 5 0 0 1-5 5 5 5 0 0 1-5-5zM12 15v6",
   check: "M4 12l5 5L20 6",
   drop: "M6 6l12 12M18 6L6 18",
   run: "M8 5l11 7-11 7z",
@@ -50,7 +51,11 @@ const TOOL_ICON = {
   lsp_diagnostics: "search",
   web_search: "globe",
   web_fetch: "globe",
-  todo: "list"
+  todo: "list",
+  memory_search: "brain",
+  memory_get: "brain",
+  memory_propose: "brain",
+  recall: "brain"
 };
 
 // FILE_TOOL is the set of calls whose chip carries the file name on its face.
@@ -82,6 +87,10 @@ const TOOL_COLOR = {
   web_search: "web",
   web_fetch: "web",
   todo: "plan",
+  memory_search: "memory",
+  memory_get: "memory",
+  memory_propose: "memory",
+  recall: "memory"
 };
 
 // chipColor is the color group of one call. The todo tool names its own hue by

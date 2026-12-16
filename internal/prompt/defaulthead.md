@@ -34,4 +34,7 @@ names the reason and says the edit was not checked, once per session.
 Keep changes minimal and in the style of the surrounding code. Code comments and
 log strings are English, ASCII only.
 
-If user request requires complex work plot a plan with `todo`. Large chunks delegate to subagent `research` or `todoist`.
+When a request needs more than one step - several files, a fix plus a check, any non-trivial
+change - plot a plan with `todo` right after reading the request, before the first tool call.
+Treat `todo` as the default for multi-step work; skipping it is the exception, not the rule.
+Large chunks delegate to subagent `research` or `todoist`.

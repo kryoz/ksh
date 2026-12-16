@@ -22,10 +22,12 @@
   --chip-search: rgba(122, 162, 247, .42); --chip-edit: rgba(187, 154, 247, .42);
   --chip-web: rgba(224, 175, 104, .42); --chip-child: rgba(200, 211, 245, .36);
   --chip-plan: rgba(247, 118, 142, .42);
+  --chip-memory: rgba(115, 190, 175, .42); --chip-mcp: rgba(139, 148, 163, .40);
   --fill-term: rgba(158, 206, 106, .14); --fill-read: rgba(125, 207, 255, .14);
   --fill-search: rgba(122, 162, 247, .14); --fill-edit: rgba(187, 154, 247, .14);
   --fill-web: rgba(224, 175, 104, .14); --fill-child: rgba(200, 211, 245, .11);
   --fill-plan: rgba(247, 118, 142, .14);
+  --fill-memory: rgba(115, 190, 175, .14); --fill-mcp: rgba(139, 148, 163, .12);
   /* The wash of a state: a call that runs, forms, fails or is dropped paints
      over the fill of its family, as it paints over its border. */
   --fill-run: rgba(224, 175, 104, .16); --fill-form: rgba(122, 162, 247, .16);
@@ -57,10 +59,12 @@ html[data-theme="light"] {
   --chip-search: rgba(45, 108, 223, .38); --chip-edit: rgba(107, 63, 212, .38);
   --chip-web: rgba(161, 98, 7, .38); --chip-child: rgba(27, 33, 48, .30);
   --chip-plan: rgba(200, 55, 47, .38);
+  --chip-memory: rgba(24, 122, 106, .38); --chip-mcp: rgba(107, 114, 128, .38);
   --fill-term: rgba(47, 125, 59, .10); --fill-read: rgba(13, 111, 138, .10);
   --fill-search: rgba(45, 108, 223, .10); --fill-edit: rgba(107, 63, 212, .10);
   --fill-web: rgba(161, 98, 7, .10); --fill-child: rgba(27, 33, 48, .07);
   --fill-plan: rgba(200, 55, 47, .10);
+  --fill-memory: rgba(24, 122, 106, .10); --fill-mcp: rgba(107, 114, 128, .10);
   --fill-run: rgba(161, 98, 7, .12); --fill-form: rgba(45, 108, 223, .12);
   --fill-err: rgba(200, 55, 47, .12); --fill-idle: rgba(107, 114, 128, .08);
 }
@@ -218,6 +222,8 @@ img.attach {
 .chip.web { --chip: var(--chip-web); --mark: var(--warn); --fill: var(--fill-web); }
 .chip.child { --chip: var(--chip-child); --mark: var(--head); --fill: var(--fill-child); }
 .chip.plan { --chip: var(--chip-plan); --mark: var(--err); --fill: var(--fill-plan); }
+.chip.memory { --chip: var(--chip-memory); --mark: var(--ok); --fill: var(--fill-memory); }
+.chip.mcp { --chip: var(--chip-mcp); --mark: var(--dim); --fill: var(--fill-mcp); }
 .chip.think { --chip: var(--chip-edit); --mark: var(--violet); --fill: var(--fill-edit); }
 /* A plan call that closes tasks is a green mark, not the red of a plan. */
 .chip.done { --chip: var(--chip-term); --mark: var(--ok); --fill: var(--fill-term); }

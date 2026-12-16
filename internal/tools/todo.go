@@ -131,8 +131,10 @@ func (t *Todo) Description() string {
 		"Ops: " + ops + " " +
 		"Tasks are addressed by their exact text, never by an index or an id. " +
 		"At most one task is in progress: after a change that leaves no active task, the earliest pending one starts. " +
-		"Call todo in the same response as the next real tool call, never as the only call of a response. " +
-		"Init before multi-step work and list every requested item separately; mark tasks done as they finish instead of batching."
+		"Default to a plan: when the request needs several steps, call todo init with your first response, " +
+		"paired with the next real tool call. " +
+		"Init before multi-step work and list every requested item separately; " +
+		"mark tasks done as they finish instead of batching."
 }
 
 // Schema implements Tool.
