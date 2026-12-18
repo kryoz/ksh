@@ -29,7 +29,8 @@ type Speed struct {
 	// DecodeTokS is how fast it writes tokens.
 	DecodeTokS float64 `json:"decode_tok_s"`
 	// Source names what the numbers came from: "live" for the running request,
-	// "gauges" for the last finished one, "totals" for the server lifetime.
+	// "gauges" for the last finished one, "totals" for the server lifetime,
+	// "measured" for the timing of the stream ksh itself took.
 	Source string `json:"source,omitempty"`
 	// Reason explains a reading that produced no numbers.
 	Reason string `json:"reason,omitempty"`

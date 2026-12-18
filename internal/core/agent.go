@@ -738,6 +738,9 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 		calls    []provider.ToolCall
 		usage    provider.Usage
 		done     provider.Event
+		// measured is the rate the stream itself reported: the reading of an
+		// endpoint ksh cannot probe, preferred over the last probe answer.
+		measured *provider.Speed
 	)
 	// progress counts the arguments of each call the model is writing, keyed
 	// by call id, so a client can watch a long call grow.
@@ -763,6 +766,9 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 			calls = append(calls, ev.ToolCall)
 		case provider.EventUsage:
 			usage = ev.Usage
+			if ev.Speed.PrefillTokS > 0 || ev.Speed.DecodeTokS > 0 {
+				measured = &ev.Speed
+			}
 		case provider.EventDone:
 			done = ev
 		}
@@ -775,8 +781,19 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 		ToolCalls: calls,
 	}
 	a.emit(protocol.EventMessageEnd, nil)
-	a.reportSpeed(ctx, plan.Model)
-
+	if measured != nil {
+		a.mu.Lock()
+		a.speed = *measured
+		a.mu.Unlock()
+		a.emit(protocol.EventSpeedReport, protocol.SpeedReportData{
+			Model:       plan.Model.ID,
+			PrefillTokS: measured.PrefillTokS,
+			DecodeTokS:  measured.DecodeTokS,
+			Source:      measured.Source,
+		})
+	} else {
+		a.reportSpeed(ctx, plan.Model)
+	}
 	return assistant, calls, usage, done, nil
 }
 

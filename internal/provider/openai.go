@@ -102,8 +102,11 @@ func (o *OpenAI) doWithRetry(ctx context.Context, endpoint, apiKey string, paylo
 }
 
 // consume parses the SSE stream and translates chunks into provider events.
+// It also measures the throughput of the stream: external endpoints report
+// token counts only, so prefill and decode rates come from the time to the
+// first token and the time the rest took.
 func (o *OpenAI) consume(ctx context.Context, body io.Reader, out chan<- Event) {
-	st := &sseStream{calls: map[int]*toolCallAccum{}}
+	st := &sseStream{calls: map[int]*toolCallAccum{}, start: time.Now()}
 	scanner := newSSEScanner(body)
 	send := func(ev Event) bool { return emit(ctx, out, ev) }
 
@@ -145,9 +148,7 @@ func (o *OpenAI) consume(ctx context.Context, body io.Reader, out chan<- Event) 
 		}
 	}
 	if st.usage.PromptTokens > 0 || st.usage.CompletionTokens > 0 {
-		if !emit(ctx, out, Event{Type: EventUsage, Usage: st.usage}) {
-			return
-		}
+		emit(ctx, out, Event{Type: EventUsage, Usage: st.usage, Speed: st.speed()})
 	}
 	done := Event{Type: EventDone, FinishReason: st.finish}
 	if reason != "" {
@@ -203,6 +204,14 @@ func (st *sseStream) handle(line string, send func(Event) bool) handleResult {
 		st.usage.CompletionTokens = chunk.Usage.CompletionTokens
 		st.usage.CacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
 		st.usage.CacheWriteTokens = chunk.Usage.PromptTokensDetails.CacheCreationTokens
+		// DeepSeek reports its prompt-cache hits in flat fields instead of
+		// the details object; the hit count is the tokens served from cache.
+		if st.usage.CacheReadTokens == 0 && chunk.Usage.PromptCacheHitTokens > 0 {
+			st.usage.CacheReadTokens = chunk.Usage.PromptCacheHitTokens
+		}
+	}
+	if st.first.IsZero() && st.hasToken(chunk) {
+		st.first = time.Now()
 	}
 	for _, choice := range chunk.Choices {
 		if choice.FinishReason != "" {
@@ -566,9 +575,10 @@ type sseChunk struct {
 	// 200: the framing is sound, the payload says the call did not run.
 	Error *sseError `json:"error"`
 	Usage *struct {
-		PromptTokens        int `json:"prompt_tokens"`
-		CompletionTokens    int `json:"completion_tokens"`
-		PromptTokensDetails struct {
+		PromptTokens         int `json:"prompt_tokens"`
+		CompletionTokens     int `json:"completion_tokens"`
+		PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+		PromptTokensDetails  struct {
 			CachedTokens        int `json:"cached_tokens"`
 			CacheCreationTokens int `json:"cache_creation_input_tokens"`
 		} `json:"prompt_tokens_details"`
@@ -592,6 +602,42 @@ type sseStream struct {
 	finish  string
 	settled bool   // the endpoint sent its [DONE] sentinel
 	err     string // the failure the endpoint reported inside the stream
+	// start is when the body opened and first is when the first token
+	// landed: together they give the prefill and decode windows.
+	start time.Time
+	first time.Time
+}
+
+// hasToken reports whether a chunk carried the first piece of the answer: any
+// content, reasoning or tool-call fragment marks the end of the prompt read.
+func (st *sseStream) hasToken(chunk sseChunk) bool {
+	if len(chunk.Choices) == 0 {
+		return false
+	}
+	delta := chunk.Choices[0].Delta
+	return delta.Content != "" || delta.ReasoningContent != "" || len(delta.ToolCalls) > 0
+}
+
+// speed turns the measured windows into rates. The prompt the cache served
+// cost no read, so the prefill rate counts the tokens the endpoint actually
+// read over the time to the first token.
+func (st *sseStream) speed() Speed {
+	if st.first.IsZero() {
+		// No token ever landed: there is no window to turn into a rate.
+		return Speed{}
+	}
+	speed := Speed{Source: "measured"}
+	speed.PrefillTokS = rate(st.usage.PromptTokens-st.usage.CacheReadTokens, ms(st.first.Sub(st.start)))
+	speed.DecodeTokS = rate(st.usage.CompletionTokens, ms(time.Since(st.first)))
+	return speed
+}
+
+// ms is a duration in milliseconds, zero when the clock never saw it.
+func ms(d time.Duration) float64 {
+	if d <= 0 {
+		return 0
+	}
+	return float64(d) / float64(time.Millisecond)
 }
 
 // sseError is the error payload of a chunk: an endpoint that fails after it

@@ -555,6 +555,86 @@ func TestOpenAIThinkingFormatDialect(t *testing.T) {
 	}
 }
 
+// TestOpenAIMeasuredSpeed pins the rates the stream measures itself: an
+// external endpoint reports token counts only, so prefill and decode come
+// from the time to the first token and the time the rest of the answer took.
+func TestOpenAIMeasuredSpeed(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		body          string
+		wantCacheRead int
+		wantSource    string
+		wantDecode    bool
+		wantNoPrefill bool
+	}{
+		{
+			name: "a plain answer measures both rates",
+			body: sseBody(
+				`{"choices":[{"delta":{"content":"He"}}]}`,
+				`{"choices":[{"delta":{"content":"llo"}}]}`,
+				`{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":5}}`,
+			),
+			wantSource: "measured",
+			wantDecode: true,
+		},
+		{
+			name: "a prompt served from cache is not prefill time",
+			body: sseBody(
+				`{"choices":[{"delta":{"content":"ok"}}]}`,
+				`{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":100}}}`,
+			),
+			wantSource:    "measured",
+			wantDecode:    true,
+			wantNoPrefill: true,
+		},
+		{
+			name: "DeepSeek cache hit fields are read as cache tokens",
+			body: sseBody(
+				`{"choices":[{"delta":{"content":"ok"}}]}`,
+				`{"choices":[],"usage":{"prompt_tokens":50,"completion_tokens":1,"prompt_cache_hit_tokens":40,"prompt_cache_miss_tokens":10}}`,
+			),
+			wantCacheRead: 40,
+			wantSource:    "measured",
+			wantDecode:    true,
+		},
+		{
+			name:       "a stream with no tokens measures nothing",
+			body:       sseBody(`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":0}}`),
+			wantSource: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := sseServer(t, tt.body)
+			defer srv.Close()
+
+			var usage provider.Event
+			for _, ev := range stream(t, srv.URL) {
+				if ev.Type == provider.EventUsage {
+					usage = ev
+				}
+			}
+			if tt.wantCacheRead != 0 && usage.Usage.CacheReadTokens != tt.wantCacheRead {
+				t.Fatalf("cache read = %d, want %d", usage.Usage.CacheReadTokens, tt.wantCacheRead)
+			}
+			if usage.Speed.Source != tt.wantSource {
+				t.Fatalf("speed source = %q, want %q", usage.Speed.Source, tt.wantSource)
+			}
+			if tt.wantDecode && usage.Speed.DecodeTokS <= 0 {
+				t.Fatalf("decode = %v, want a positive rate", usage.Speed.DecodeTokS)
+			}
+			if tt.wantNoPrefill && usage.Speed.PrefillTokS != 0 {
+				t.Fatalf("prefill = %v, want none for a fully cached prompt", usage.Speed.PrefillTokS)
+			}
+		})
+	}
+}
+
 func sseServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 

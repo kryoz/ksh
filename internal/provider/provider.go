@@ -153,7 +153,10 @@ type Event struct {
 	ToolCall     ToolCall `json:"tool_call,omitempty"`
 	FinishReason string   `json:"finish_reason,omitempty"`
 	Usage        Usage    `json:"usage,omitempty"`
-	Error        string   `json:"error,omitempty"`
+	// Speed is the throughput measured over this stream, set on the usage
+	// event of providers ksh cannot probe for rates.
+	Speed Speed  `json:"speed,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // Provider streams one completion. The returned channel is closed when the
