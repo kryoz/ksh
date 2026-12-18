@@ -2,7 +2,7 @@
 
 Agent harness in Go: agent core, one JSONL protocol, TUI and CLI on top of it.
 Module `github.com/kryoz/ksh`. Architecture: `docs/DESIGN.md` (Russian), user-facing
-doc: `README.md` (Russian), config key index: `docs/CONFIG.md`. This file is the
+doc: `README.md` (Russian, summary only; the full detail lives in `docs/USAGE.md`), config key index: `docs/CONFIG.md`. This file is the
 working rules for agents editing the repo: rules only, no reference material.
 
 ## Client focus
