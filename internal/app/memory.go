@@ -29,7 +29,9 @@ type memoryService struct {
 	// did not resolve.
 	llm    memory.LLM
 	llmErr error
-
+	// catalog resolves the fallback of the explicit runs: with no small
+	// model configured, consolidate and import go to the default model.
+	catalog *config.Catalog
 	// mu guards the lifecycle of a background consolidation: close waits for
 	// none, so a run in flight closes the memory itself when it is done.
 	mu         sync.Mutex
@@ -173,7 +175,7 @@ func newMemoryService(root string, cfg memory.Config, catalog *config.Catalog) (
 		}
 	}
 
-	built := &memoryService{svc: service, exporter: export.exporter, llm: llm, llmErr: llmErr}
+	built := &memoryService{svc: service, exporter: export.exporter, llm: llm, llmErr: llmErr, catalog: catalog}
 
 	// The collector reads the state of the memory, so it is wired once the
 	// memory exists: a scrape reads the cached snapshot and never the disk.
@@ -406,39 +408,56 @@ func (m *memoryService) OnSessionEnd(ctx context.Context) {
 }
 
 // Consolidate runs the consolidator once, for a client that asked for it: the
-// CLI command and the review action.
+// CLI command and the review action. It is a human's explicit run, so like the
+// import it goes to the default model of the project when no small model is
+// configured.
 func (m *memoryService) Consolidate(ctx context.Context) (memory.ConsolidationReport, error) {
 	if m == nil {
 		return memory.ConsolidationReport{}, errors.New("memory: в этом проекте память не включена")
 	}
-	if m.llm == nil {
-		if m.llmErr != nil {
-			return memory.ConsolidationReport{}, m.llmErr
-		}
 
-		return memory.ConsolidationReport{},
-			errors.New("memory: консолидатор не настроен: задайте memory.consolidate.model")
+	llm, err := m.runLLM()
+	if err != nil {
+		return memory.ConsolidationReport{}, err
 	}
 
-	return m.svc.Consolidate(ctx, m.llm)
+	return m.svc.Consolidate(ctx, llm)
 }
 
 // Import drafts records from the pages of an LLM wiki once, for a client that
-// asked for it: the CLI command.
+// asked for it: the CLI command. It is a human's explicit run, so like the
+// consolidator it goes to the default model of the project when no small
+// model is configured.
 func (m *memoryService) Import(ctx context.Context, dir string) (memory.ImportReport, error) {
 	if m == nil {
 		return memory.ImportReport{}, errors.New("memory: в этом проекте память не включена")
 	}
-	if m.llm == nil {
-		if m.llmErr != nil {
-			return memory.ImportReport{}, m.llmErr
-		}
 
-		return memory.ImportReport{},
-			errors.New("memory: импорт не настроен: задайте memory.consolidate.model")
+	llm, err := m.runLLM()
+	if err != nil {
+		return memory.ImportReport{}, err
 	}
 
-	return m.svc.Import(ctx, m.llm, dir)
+	return m.svc.Import(ctx, llm, dir)
+}
+
+// runLLM resolves the small model of one explicit run: the model the project
+// configured, and the default model of the catalog when none was. The
+// automatic runs keep the key as their switch.
+func (m *memoryService) runLLM() (memory.LLM, error) {
+	if m.llm != nil {
+		return m.llm, nil
+	}
+	if m.llmErr != nil {
+		return nil, m.llmErr
+	}
+	if m.catalog != nil {
+		if model, ok := m.catalog.Default(); ok {
+			return llmForModel(model)
+		}
+	}
+
+	return nil, errors.New("memory: модель не настроена: задайте memory.consolidate.model или default в models.json")
 }
 
 // Remember is the /remember command: one record written straight into the

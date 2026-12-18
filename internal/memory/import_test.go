@@ -1,9 +1,11 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,6 +244,97 @@ func TestImportRunsTheWikiThroughTheGate(t *testing.T) {
 			for _, item := range inbox {
 				if item.Record.Origin != OriginImport && item.Record.Origin != OriginAgent {
 					t.Fatalf("record %s has origin %q", item.Record.ID, item.Record.Origin)
+				}
+			}
+		})
+	}
+}
+
+// TestImportLogsProgress pins the log of a run: one line opens it and one
+// line per read batch moves it, so the console watches the work before the
+// summary prints.
+func TestImportLogsProgress(t *testing.T) {
+	const page = "---\ntype: concept\ntitle: Кеш Redis\nslug: redis-cache\n---\n\nЗаписи кеша истекают быстрее, чем обещает настройка.\n"
+
+	tests := []struct {
+		name    string
+		pages   int
+		answers []string
+		maxRun  int
+		want    []string
+		notWant []string
+	}{
+		{
+			name:  "a line opens the run and every read batch closes with one",
+			pages: 6,
+			answers: []string{
+				importAnswer("", "redis-cache-0", "redis-cache-1"),
+				`{"proposals":[{"type":"gotcha","key":"redis-cache-5","title":"Кеш Redis истекает раньше настройки",` +
+					`"claim":"Записи кеша истекают быстрее, чем обещает настройка окружения.",` +
+					`"impact":"Агент проверяет TTL кеша перед тем, как искать причину.",` +
+					`"sources":[".llm-wiki/wiki/cache-5.md"]}]}`,
+			},
+			want: []string{
+				"memory: import reads 6 pages in 2 batches",
+				"memory: import read 5 of 6 pages, accepted 2, duplicates 0, rejected 0",
+				"memory: import read 6 of 6 pages, accepted 3, duplicates 0, rejected 0",
+			},
+		},
+		{
+			name:    "a batch no answer of which parses logs its own line instead of progress",
+			pages:   6,
+			answers: []string{importAnswer("", "redis-cache-0"), "Не разобрался."},
+			want: []string{
+				"memory: import reads 6 pages in 2 batches",
+				"memory: import read 5 of 6 pages, accepted 1, duplicates 0, rejected 0",
+				"memory: import answer is not valid JSON, batch of 1 pages left unwritten",
+			},
+			notWant: []string{"read 6 of 6"},
+		},
+		{
+			name:    "the cap stops the run after the batch that filled it",
+			pages:   6,
+			answers: []string{importAnswer("", "redis-cache-0")},
+			maxRun:  1,
+			want: []string{
+				"memory: import reads 6 pages in 2 batches",
+				"memory: import read 5 of 6 pages, accepted 1, duplicates 0, rejected 0",
+			},
+			notWant: []string{"read 6 of 6"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			service, root := reviewService(t)
+			if tc.maxRun > 0 {
+				service.cfg.Write.MaxImportPerRun = tc.maxRun
+			}
+			for i := 0; i < tc.pages; i++ {
+				writeWikiPage(t, root,
+					fmt.Sprintf(".llm-wiki/wiki/cache-%d.md", i), page)
+			}
+
+			logs := &bytes.Buffer{}
+			log.SetOutput(logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			report, err := service.Import(context.Background(), &fakeLLM{answers: tc.answers}, filepath.Join(root, ".llm-wiki"))
+			if err != nil {
+				t.Fatalf("Import() error = %v", err)
+			}
+			if report.Scanned+report.Failed+report.Left != tc.pages {
+				t.Fatalf("Import() miscounted its pages: report %+v, pages %d", report, tc.pages)
+			}
+
+			for _, line := range tc.want {
+				if !strings.Contains(logs.String(), line) {
+					t.Fatalf("Import() log misses %q:\n%s", line, logs.String())
+				}
+			}
+			for _, line := range tc.notWant {
+				if strings.Contains(logs.String(), line) {
+					t.Fatalf("Import() log carries %q:\n%s", line, logs.String())
 				}
 			}
 		})

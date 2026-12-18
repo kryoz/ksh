@@ -105,7 +105,7 @@ func (t *ReplaceMatch) Name() string {
 
 // Description implements Tool.
 func (t *ReplaceMatch) Description() string {
-	return "Replace one fragment on every line of the anchored range, without retyping the rest."
+	return "Replace one-line fragment on every line of the anchored range, without retyping the rest."
 }
 
 // Schema implements Tool.
@@ -125,7 +125,7 @@ func (t *ReplaceMatch) Schema() json.RawMessage {
 		},
 		"match": map[string]any{
 			"type":        "string",
-			"description": "Exact text to find inside the selected lines, within one line.",
+			"description": "Exact text without line breaks to find inside the selected lines.",
 		},
 		"replacement": map[string]any{
 			"type":        "string",

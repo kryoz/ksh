@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/memory"
 	"github.com/kryoz/ksh/internal/protocol"
 )
@@ -146,6 +147,133 @@ func TestMemoryConsolidateResolvesAModelFromTheCatalog(t *testing.T) {
 	_, err = built.Consolidate(context.Background())
 	if !errors.Is(err, built.llmErr) && err == nil {
 		t.Fatalf("Consolidate() error = %v, want the resolution error", err)
+	}
+}
+
+// writeCatalog writes one models.json into a fresh directory and loads it.
+func writeCatalog(t *testing.T, content string) *config.Catalog {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "models.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	catalog, err := config.LoadCatalog(path)
+	if err != nil {
+		t.Fatalf("LoadCatalog() error = %v", err)
+	}
+
+	return catalog
+}
+
+// TestMemoryRunResolvesTheModelOfTheRun pins the model an explicit run of the
+// memory goes on: the small model the project configured, and the default
+// model of the catalog when none was, because consolidate and import are
+// runs a human asked for.
+func TestMemoryRunResolvesTheModelOfTheRun(t *testing.T) {
+	tests := []struct {
+		name       string
+		catalog    string
+		configured string
+		wantModel  string
+		wantErr    string
+	}{
+		{
+			name:       "the configured small model wins over the default",
+			catalog:    `{"default":"main","models":[{"id":"small","provider":"fake"},{"id":"main","provider":"fake"}]}`,
+			configured: "small",
+			wantModel:  "small",
+		},
+		{
+			name:      "no small model falls back to the default model",
+			catalog:   `{"default":"main","models":[{"id":"small","provider":"fake"},{"id":"main","provider":"fake"}]}`,
+			wantModel: "main",
+		},
+		{
+			name:      "no default key takes the first entry",
+			catalog:   `{"models":[{"id":"first","provider":"fake"},{"id":"second","provider":"fake"}]}`,
+			wantModel: "first",
+		},
+		{
+			name:    "no catalog names the config key",
+			wantErr: "memory.consolidate.model",
+		},
+		{
+			name:       "a configured model the catalog does not know is the error of the run",
+			catalog:    `{"models":[{"id":"main","provider":"fake"}]}`,
+			configured: "no-such-model",
+			wantErr:    "no-such-model",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := memory.DefaultConfig()
+			cfg.Enabled = true
+			cfg.Consolidate.Model = test.configured
+
+			var catalog *config.Catalog
+			if test.catalog != "" {
+				catalog = writeCatalog(t, test.catalog)
+			}
+
+			built, err := newMemoryService(t.TempDir(), cfg, catalog)
+			if err != nil {
+				t.Fatalf("newMemoryService() error = %v", err)
+			}
+			defer func() { _ = built.close() }()
+
+			llm, err := built.runLLM()
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("runLLM() error = %v, want it to name %q", err, test.wantErr)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("runLLM() error = %v", err)
+			}
+			small, ok := llm.(smallLLM)
+			if !ok {
+				t.Fatalf("runLLM() = %T, want a smallLLM", llm)
+			}
+			if small.model.ID != test.wantModel {
+				t.Fatalf("runLLM() resolved %q, want %q", small.model.ID, test.wantModel)
+			}
+		})
+	}
+}
+
+// TestMemoryConsolidateRunsOnTheFallbackModel pins the run, not only the
+// resolution: with no small model configured the consolidator goes to the
+// default model of the catalog instead of refusing to start.
+func TestMemoryConsolidateRunsOnTheFallbackModel(t *testing.T) {
+	built, err := newMemoryService(t.TempDir(), memory.DefaultConfig(), writeCatalog(t,
+		`{"models":[{"id":"main","provider":"fake"}]}`))
+	if err != nil {
+		t.Fatalf("newMemoryService() error = %v", err)
+	}
+	defer func() { _ = built.close() }()
+
+	// An empty inbox asks the model for nothing: the run ends clean.
+	if report, err := built.Consolidate(context.Background()); err != nil || report.Scanned != 0 {
+		t.Fatalf("Consolidate() on an empty inbox = %+v, %v, want a clean run", report, err)
+	}
+
+	// A proposal in the inbox sends the run to the model: the fake provider
+	// answers with no text, and the failure names the model call, not the
+	// missing configuration.
+	proposal := memory.Proposal{
+		Type: memory.TypeDecision, Key: "fallback", Title: "Прогон на запасной модели",
+		Claim: "Консолидатор идёт на модели по умолчанию.", Why: "Ключ не задан.", Impact: "Агент ждёт подсказку.",
+		Origin: memory.OriginAgent,
+	}
+	if _, err := built.svc.Propose(context.Background(), "test", proposal); err != nil {
+		t.Fatalf("Propose() error = %v", err)
+	}
+	if _, err := built.Consolidate(context.Background()); err == nil || strings.Contains(err.Error(), "не настроен") {
+		t.Fatalf("Consolidate() error = %v, want a model call and no configuration refusal", err)
 	}
 }
 

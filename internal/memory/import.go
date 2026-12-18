@@ -106,6 +106,9 @@ func (s *Service) Import(ctx context.Context, llm LLM, dir string) (ImportReport
 	if len(pages) == 0 {
 		return ImportReport{}, fmt.Errorf("memory: в %s нет страниц wiki", dir)
 	}
+	// One model call per batch makes a slow run: the log is the console's
+	// view of it, the command answer stays on stdout.
+	log.Printf("memory: import reads %d pages in %d batches", len(pages), (len(pages)+importBatch-1)/importBatch)
 
 	report := ImportReport{}
 	limit := s.cfg.Write.MaxImportPerRun
@@ -173,6 +176,8 @@ func (s *Service) Import(ctx context.Context, llm LLM, dir string) (ImportReport
 				report.Rejected++
 			}
 		}
+		log.Printf("memory: import read %d of %d pages, accepted %d, duplicates %d, rejected %d",
+			end, len(pages), report.Accepted, report.Duplicate, report.Rejected)
 		if limit > 0 && report.Accepted >= limit {
 			report.Left = len(pages) - end
 
