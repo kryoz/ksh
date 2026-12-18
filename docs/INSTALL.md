@@ -13,6 +13,7 @@
 | `git` | клон репозитория | `sudo apt-get install -y git` |
 | `/bin/sh` | тулза `bash`, `!`, роль todoist | есть в системе, отдельной установки не требует |
 | `rg` | `grep`, `find`, список файлов для `@` | обязателен: без него эти тулзы падают |
+| `docker` (или `podman`) | сервер эмбеддингов TEI для памяти проекта | опция: без него память ищет по словам, раздел 5 |
 
 Дистрибутивный Go отстаёт от актуального на релизы, поэтому удобнее официальный
 tarball (архив по архитектуре: `linux-amd64`, `linux-arm64`):
@@ -53,6 +54,10 @@ tar xzf ksh-<ver>-linux-amd64-darwin-arm64.tar.gz
 sh ksh-*/install.sh --package ksh-<ver>-linux-amd64-darwin-arm64.tar.gz
 KSH_PLATFORM=darwin-arm64 sh ksh-*/install.sh --package ...   # выбрать вручную
 ```
+
+Архив собирает `make dist`: он кросс-компилирует обе платформы, раскладывает
+`install.sh`, `config/`, `docs/`, пишет `VERSION` и `sha256sums.txt` и кладёт готовый
+`dist/ksh-<ver>-linux-amd64-darwin-arm64.tar.gz`.
 
 Полный набор опций:
 
@@ -154,9 +159,10 @@ chmod 600 ~/.ksh/.env
 ```
 
 Остальное по желанию и лежит в тех же местах: `~/.ksh/config.json` (секции `rtk`,
-`lsp`, `web`, `editor`, ...), слоты промпта `SYSTEM_HEAD.md`, `SYSTEM.md`,
-`APPEND_SYSTEM.md`, проектный `.ksh/` — он дополняет глобальный, а не затирает его, —
-и `AGENTS.md` в корне проекта. Ключ-по-ключу: `docs/CONFIG.md`.
+`lsp`, `web`, `editor`, `memory` — эмбеддинги памяти, раздел 5), слоты промпта
+`SYSTEM_HEAD.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, проектный `.ksh/` — он
+дополняет глобальный, а не затирает его, — и `AGENTS.md` в корне проекта.
+Ключ-по-ключу: `docs/CONFIG.md`.
 
 Проверка каталога:
 
@@ -164,7 +170,110 @@ chmod 600 ~/.ksh/.env
 ksh models
 ```
 
-## 5. Запуск
+## 5. Память проекта: инференс эмбеддингов
+
+Память проекта включена по умолчанию: каталог `.ksh/memory` в корне проекта,
+инструменты `memory_search`, `memory_get`, `memory_propose`, блок recall в
+промпте. Ей нужен инференс эмбеддингов — это семантическая ветка поиска, которая
+сливается с bm25. Без сервера эмбеддингов память работает: поиск остаётся
+словарным, вызов эндпоинта ограничен `timeoutMs`, и недоступный сервер стоит
+поиску только семантической ветки. Это штатный отказ, а не поломка.
+
+Движок по умолчанию — TEI (Text Embeddings Inference), OpenAI-совместимый
+`POST /v1/embeddings`; ksh по умолчанию стучится на `http://127.0.0.1:8001`.
+
+### TEI под свою систему
+
+Docker или podman — общий путь. Порт контейнера 80, наружу 8001, чтобы адрес
+совпал с дефолтом ksh; вес модели (`BAAI/bge-m3` — ~2.2 ГБ) крепят за томом,
+иначе он качается при каждом старте:
+
+```sh
+mkdir -p ~/.cache/tei
+docker run -p 8001:80 -v $HOME/.cache/tei:/data --pull always \
+  ghcr.io/huggingface/text-embeddings-inference:cpu-1.10 --model-id BAAI/bge-m3
+```
+
+Образ берётся под железо (`1.10` — версия TEI, те же теги живут и в `-latest`):
+
+| Железо | Образ |
+|---|---|
+| x86_64, CPU | `cpu-1.10` |
+| aarch64, CPU (Apple Silicon в Docker, Graviton) | `cpu-arm64-1.10` |
+| NVIDIA Ampere (A100, A30) | `1.10` |
+| NVIDIA Turing (T4, RTX 2000) | `turing-1.10` |
+| NVIDIA Ada (RTX 4000) | `89-1.10` |
+| NVIDIA Hopper (H100) | `hopper-1.10` |
+| AMD Instinct (MI200, MI300) | `rocm-latest` |
+
+С NVIDIA-картой к строке запуска добавляют `--gpus all` (docker, нужен NVIDIA
+Container Toolkit; podman пробрасывает карту `--device nvidia.com/gpu=all`), с
+ROCm — устройства `--device /dev/kfd --device /dev/dri --group-add video
+--ipc=host` и `--dtype bfloat16`.
+
+Без контейнеров TEI — один бинарник:
+
+```sh
+# macOS Apple Silicon: готовая формула, Metal
+brew install text-embeddings-inference
+text-embeddings-router --model-id BAAI/bge-m3 --port 8001
+
+# CPU x86 (ONNX), Apple (metal), NVIDIA (candle-cuda): сборка из исходников, нужен Rust
+git clone https://github.com/huggingface/text-embeddings-inference.git
+cd text-embeddings-inference
+cargo install --path router -F ort
+text-embeddings-router --model-id BAAI/bge-m3 --port 8001
+```
+
+Модель — любая с тегом `text-embeddings-inference` на Hugging Face; для закрытых
+моделей нужен `HF_TOKEN`. Без доступа к Hugging Face веса клонируют заранее и
+отдают серверу путём в томе: `--model-id /data/bge-m3`.
+
+Проверка одним запросом:
+
+```sh
+curl -s http://127.0.0.1:8001/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"BAAI/bge-m3","input":["ksh"]}' | head -c 200
+```
+
+### Что прописать в конфиг ksh
+
+Секция `memory` в `~/.ksh/config.json` — она дополняется проектным
+`.ksh/config.json`:
+
+```json
+{
+  "memory": {
+    "embeddings": {
+      "enabled": true,
+      "endpoint": "http://127.0.0.1:8001",
+      "model": "BAAI/bge-m3",
+      "timeoutMs": 2000,
+      "batch": 32
+    }
+  }
+}
+```
+
+- `endpoint` — адрес сервера, без `/v1/embeddings`. Его читает `install.sh` и им
+  же проверяет доступность; в дистрибутивном архиве этот блок лежит в `config/`.
+- `model` — имя, которое сервер отдаёт (`--model-id`, он же
+  `--served-model-name`). ksh ключует им набор векторов, поэтому смена имени
+  сбрасывает векторы; TEI на несовпадение имени только пишет warning в лог.
+- `batch` — сколько текстов уходит в одном запросе; он не больше
+  `--max-client-batch-size` сервера (по умолчанию 32). Длинные записи упираются
+  в `--payload-limit` сервера (2 МБ) — на длинных записях лимит поднимают там.
+- Векторы пересобирают `ksh mem reindex`: после включения эмбеддингов и после
+  смены модели.
+- Семантику выключают `embeddings.enabled: false` — поиск остаётся bm25; всю
+  память выключают `memory.enabled: false`.
+
+`install.sh` в конце установки шлёт запрос на адрес из конфига: отвечает —
+печатает «the memory search is hybrid»; молчит — печатает команду запуска сервера
+под эту машину и блок конфига выше.
+
+## 6. Запуск
 
 ```sh
 ksh                                  # TUI в текущем каталоге проекта
@@ -184,7 +293,7 @@ ksh serve                            # то же ядро плюс веб-кли
 Сессии лежат в `~/.ksh/sessions/`, по файлу JSONL на разговор, с префиксом имени
 проекта.
 
-## 6. Обновление и удаление
+## 7. Обновление и удаление
 
 ```sh
 cd ~/src/ksh && git pull && GOTOOLCHAIN=auto go build -o bin/ksh ./cmd/ksh
@@ -199,7 +308,7 @@ rm ~/.local/bin/ksh
 rm -rf ~/.ksh        # настройки и сессии; проектные .ksh/ остаются в проектах
 ```
 
-## 7. Частые отказы
+## 8. Частые отказы
 
 | Симптом | Причина и решение |
 |---|---|
@@ -210,3 +319,6 @@ rm -rf ~/.ksh        # настройки и сессии; проектные .k
 | `ctrl+g` не открывает редактор | нет `nano`: задать `editor.command` в `config.json` |
 | `ksh serve --http` не даёт веб-клиенту shell | так задумано: нужен `--allow-bash` |
 | правка не проверена после `replace` | языкового сервера нет в PATH; проверка, которой не было, называется словами, а не «чисто» |
+| память ищет только по словам, в логе TEI warning ``The provided `model=...` has not been found`` | `memory.embeddings.model` не совпадает с именем, которое отдаёт сервер: выровнять с `--model-id` (раздел 5) |
+| `the embeddings endpoint answered 400: batch size ... > maximum allowed` | `embeddings.batch` больше `--max-client-batch-size` сервера: уменьшить батч в конфиге или поднять лимит на сервере |
+| `the embeddings endpoint: dial tcp ...: connect: connection refused` | TEI не запущен или слушает не тот порт: проверить `curl` из раздела 5 и `memory.embeddings.endpoint` |

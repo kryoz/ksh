@@ -47,6 +47,10 @@ exists is kept, never overwritten. On a terminal it asks for the model endpoint
 The external programs ksh shells out to are installed at the end by 'ksh doctor
 --fix', which runs only the commands needing no administrator shell and prints the
 rest; --no-deps skips that step.
+The project memory is on by default, and its semantic search calls an embeddings
+server (TEI by default). The script probes that endpoint and, when it stays
+silent, prints the command that runs one on this machine and the config block
+that points ksh at it; the memory searches by words alone until then.
 USAGE
 }
 
@@ -470,6 +474,79 @@ JSON
 	fi
 }
 
+# mem_field reads one string field of the memory section the way cfg_field reads
+# the catalog, with one tightening: the key must open the line. A config the user
+# compacted to one line answers cfg_field with the value of a neighbour, and a
+# garbage endpoint is worse than the default of the binary this falls back to.
+mem_field() {
+	awk -v k="$2" '$0 ~ "^[ \t]*\"" k "\"" { split($0, a, "\""); print a[4]; exit }' "$1"
+}
+
+# tei_run prints the command that starts an embeddings server on this machine:
+# the CPU image of the machine's CPU, and the container engine the machine has.
+# The GPU images are named in a line of their own, because the flag that selects
+# a GPU differs between docker and podman and the script cannot probe the driver.
+tei_run() {
+	case $(uname -m) in
+	arm64 | aarch64) tag=cpu-arm64-1.10 ;;
+	*) tag=cpu-1.10 ;;
+	esac
+
+	cli=""
+	command -v docker >/dev/null 2>&1 && cli=docker
+	[ -n "$cli" ] || { command -v podman >/dev/null 2>&1 && cli=podman; }
+	if [ -z "$cli" ]; then
+		say "  no container engine here: TEI is one binary too (docs/INSTALL.md, section 5)"
+		return 0
+	fi
+
+	say "  $cli run -p 8001:80 -v \$HOME/.cache/tei:/data --pull always \\"
+	say "    ghcr.io/huggingface/text-embeddings-inference:$tag --model-id BAAI/bge-m3"
+	say "  with an NVIDIA GPU: the cuda-1.10 image, and the flag that passes the GPU in"
+}
+
+# memory_note speaks about the embeddings server the semantic half of the memory
+# search calls. The memory is on by default and works on words alone without it,
+# so a silent endpoint is a note here, not a failed install. The endpoint and the
+# model are read from the config this run wrote; the values named as defaults are
+# the defaults of the binary, and a server that answers is the whole setup.
+memory_note() {
+	if [ "$WRITE_CONFIG" = 0 ]; then
+		return 0
+	fi
+
+	config=$CONFIG_DIR/config.json
+	endpoint=""
+	model=""
+	if [ -f "$config" ]; then
+		endpoint=$(mem_field "$config" endpoint)
+		model=$(mem_field "$config" model)
+	fi
+	[ -n "$endpoint" ] || endpoint=http://127.0.0.1:8001
+	[ -n "$model" ] || model=bge-m3
+
+	if command -v curl >/dev/null 2>&1 &&
+		curl -fsS -m 3 -o /dev/null -X POST -H 'Content-Type: application/json' \
+			-d "{\"model\": \"$model\", \"input\": [\"ksh\"]}" \
+			"$endpoint/v1/embeddings" 2>/dev/null; then
+		say ""
+		say "embeddings endpoint $endpoint answers: the memory search is hybrid"
+		return 0
+	fi
+
+	say ""
+	say "project memory: its semantic search calls an embeddings server, TEI by"
+	say "default. ksh posts to $endpoint/v1/embeddings with model $model; while the"
+	say "server is silent the memory searches by words alone, which is a working"
+	say "fallback, not an error. To run a server on this machine:"
+	tei_run
+	say "to point ksh at another address, add to $config (docs/INSTALL.md, section 5):"
+	say '  "memory": { "embeddings": {'
+	say "    \"enabled\": true, \"endpoint\": \"$endpoint\", \"model\": \"BAAI/bge-m3\" } }"
+	say "the model name must be the one the server serves; after the server is up,"
+	say "rebuild the vectors: ksh mem reindex"
+}
+
 TMP=$(mktemp -d)
 
 if [ -n "$PACKAGE" ]; then
@@ -514,6 +591,7 @@ fi
 
 write_config
 ask_connection
+memory_note
 [ -f "$CONFIG_DIR/models.json" ] ||
 	say "next: write $CONFIG_DIR/models.json, a prompt needs it (docs/INSTALL.md, section 4)"
 

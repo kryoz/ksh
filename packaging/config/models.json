@@ -1,15 +1,12 @@
 {
-  "default": "qwen-flash-next",
+  "default": "local",
   "models": [
     {
-      "id": "qwen-flash-next",
-      "provider": "strata",
-      "baseURL": "http://ai:8000/v1",
-      "apiKeyEnv": "KSH_STRATA_API_KEY",
-      "contextWindow": 524288,
-      "maxOutput": 32768,
-      "cacheFormat": "qwen",
-      "vision": true
+      "id": "local",
+      "provider": "llama.cpp",
+      "baseURL": "http://127.0.0.1:8080/v1",
+      "contextWindow": 32768,
+      "maxOutput": 4096
     }
   ]
 }

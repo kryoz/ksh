@@ -54,10 +54,18 @@
   "web": {
     "enabled": true,
     "provider": "searxng",
-    "baseURL": "http://home.vpn:8080",
     "maxResults": 5,
     "timeoutMs": 20000,
     "maxFetchLines": 2000,
     "maxFetchBytes": 51200
+  },
+  "memory": {
+    "embeddings": {
+      "enabled": true,
+      "endpoint": "http://127.0.0.1:8001",
+      "model": "BAAI/bge-m3",
+      "timeoutMs": 2000,
+      "batch": 32
+    }
   }
 }
