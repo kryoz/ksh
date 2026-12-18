@@ -25,11 +25,24 @@ $("send").appendChild(icon("send"));
 $("abort").appendChild(icon("stop"));
 $("attach").appendChild(icon("clip"));
 $("modalClose").appendChild(icon("close"));
-$("sessionsDeleteAll").appendChild(icon("trash"));
+// The mark of a new window: the control opens a second tab on this same agent,
+// so it carries the glyph of a window beside a window.
+$("tab").appendChild(icon("tab"));
 // The header mark beside the model select stores the pick as the default of the
 // global catalog: the next run without --model opens on it.
 $("modelsDefault").appendChild(icon("check"));
 $("menu").appendChild(icon("gear"));
+// The two session controls are marks, not words: a plus opens a session, the
+// arrow circling a clock opens the list of the ones that were.
+$("new").appendChild(icon("plus"));
+$("sessions").appendChild(icon("history"));
+// The request inspector is a mark, not a word: the bug says what it digs out.
+$("inspector").appendChild(icon("bug"));
+// The memory review is a mark too: the brain is the mark the memory tools carry.
+$("memoryBtn").appendChild(icon("brain"));
+// The skills of the project are a mark too: the book is the mark a skill carries
+// on its chip and on its card.
+$("skillsBtn").appendChild(icon("book"));
 $("send").onclick = submit;
 // The @ popup owns the arrows, enter, tab and escape while it is open, and the
 // draft owns every other key: the popup takes a key only when it answers it.
@@ -46,6 +59,10 @@ $("abort").onclick = () => command("abort").then(refreshState);
 $("attach").onclick = () => $("image").click();
 $("image").onchange = showAttachCount;
 $("new").onclick = newSession;
+// A new window is this page with the same token: one process runs many windows, so
+// the new one is opened to pick a project of its own and becomes an agent of its
+// own, not a second pair of eyes on the session this window works on.
+$("tab").onclick = () => window.open(newWindowURL(), "_blank");
 $("sessions").onclick = showSessions;
 $("projects").onclick = () => showProjects();
 $("sessionsDeleteAll").onclick = deleteAllSessions;
@@ -64,8 +81,12 @@ $("modelsDefault").onclick = () => command("set_model", { model: $("models").val
 });
 $("memoryBtn").onclick = showMemoryReview;
 $("memory").onclick = showMemoryReview;
+$("skillsBtn").onclick = showSkills;
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
+// A click on the backdrop lands on the dialog itself; a click on the panel
+// bubbles from a child, so only the dialog target closes it.
+$("modal").onclick = (e) => { if (e.target === $("modal")) $("modal").close(); };
 applyTheme();
 splitter("splitDock", "dock");
 splitter("splitFoot", "foot");

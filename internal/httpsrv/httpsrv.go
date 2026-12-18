@@ -53,11 +53,12 @@ type Options struct {
 	AnyHost bool
 }
 
-// Server serves commands and events for one agent.
+// Server serves commands and events for the projects one process runs.
 type Server struct {
-	dispatcher *transport.Dispatcher
-	events     *transport.Hub
-	sinks      *transport.Hub
+	router *transport.Router
+	sinks  *transport.Hub
+	// sinkSource is the queue of command-produced events: the moving tail of a
+	// bash run, keyed by the command id and carried to every open stream.
 	sinkSource chan protocol.Event
 	opts       Options
 }
@@ -66,16 +67,16 @@ type Server struct {
 // is dropped: the command answer is the record that matters.
 const sinkBuffer = 64
 
-// New returns an HTTP server over the command dispatcher and the agent event
-// fan-out. The sinks hub carries the events a single command produces (the
-// moving tail of a bash run) to every open event stream of every client, keyed
-// by the command id, and ends with ctx.
-func New(ctx context.Context, dispatcher *transport.Dispatcher, events *transport.Hub, opts Options) *Server {
+// New returns an HTTP server over the project router: a command is answered by
+// the project its `project` field names, and an event stream carries the events
+// of the project its `project` query names. The sinks hub carries the events a
+// single command produces (the moving tail of a bash run) to every open event
+// stream of every client, keyed by the command id, and ends with ctx.
+func New(ctx context.Context, router *transport.Router, opts Options) *Server {
 	sinkSource := make(chan protocol.Event, sinkBuffer)
 
 	return &Server{
-		dispatcher: dispatcher,
-		events:     events,
+		router:     router,
 		sinks:      transport.NewHub(ctx, sinkSource),
 		sinkSource: sinkSource,
 		opts:       opts,
@@ -222,11 +223,11 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The tail of a running command goes to every open stream, keyed by the
-	// command id, so a page shows a moving output while the command writes.
+	// command id, so a page shows a moving output while the command writes. It
+	// carries the project the command was addressed to, the way every event of
+	// that project does.
 	sink := s.sinkWriter()
-	data, code, message := s.dispatcher.Dispatch(ctx, cmd, func(event protocol.Event) {
-		sink(event)
-	})
+	data, code, message := s.router.Dispatch(ctx, cmd, sink)
 	if code != "" {
 		writeRecord(w, protocol.NewErrorResponse(cmd, code, message))
 		return
@@ -240,9 +241,11 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	writeRecord(w, response)
 }
 
-// handleEvents streams agent events as Server-Sent Events until the client
-// disconnects. A stream that falls behind loses its oldest events and is told
-// so: a silent gap reads as a stream that ended.
+// handleEvents streams the agent events of one project as Server-Sent Events
+// until the client disconnects. The project is the `project` query of the
+// request, which is what lets two windows read two projects from one server; a
+// stream that falls behind loses its oldest events and is told so: a silent gap
+// reads as a stream that ended.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.guard(w, r) {
 		return
@@ -251,14 +254,22 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
+
 		return
 	}
 
-	agent := s.events.Subscribe()
+	// The stream speaks for one project, and the root the router answers on is
+	// the name of it: the spelling a client sent is not a name the server keeps.
+	project := s.router.Resolve(r.URL.Query().Get("project"))
+	agent, err := s.router.Subscribe(project)
+	if err != nil {
+		http.Error(w, "the project is not open", http.StatusBadRequest)
+
+		return
+	}
 	defer agent.Close()
 	sinks := s.sinks.Subscribe()
 	defer sinks.Close()
-
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -280,9 +291,19 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, ": ping\n\n")
 			flusher.Flush()
 		case event := <-agent.Events():
+			// The stream speaks for one project, so every event it carries is
+			// stamped with it: a client that reads several streams sorts them.
+			event.Project = project
 			writeEvent(w, event)
 			flusher.Flush()
 		case event := <-sinks.Events():
+			// The tail of a running command is broadcast to every open stream of
+			// the process: a window reads the project it works on, not the run a
+			// neighbour's window is watching.
+			if event.Project != project {
+				continue
+			}
+
 			writeEvent(w, event)
 			flusher.Flush()
 		}

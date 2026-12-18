@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -166,13 +167,89 @@ func (c *cli) newApp() (*app.App, error) {
 		return nil, err
 	}
 
-	// An MCP server that did not start is a fact about the machine, not about
-	// the conversation: it goes to stderr, where stdout stays the protocol.
+	printMCPReport(application)
+
+	return application, nil
+}
+
+// printMCPReport sends the report of the project's MCP servers to stderr: an MCP
+// server that did not start is a fact about the machine, not about the
+// conversation, and stdout stays the protocol.
+func printMCPReport(application *app.App) {
 	for _, line := range application.MCPReport() {
 		_, _ = fmt.Fprintln(os.Stderr, line)
 	}
+}
 
-	return application, nil
+// serveDeps wires the dispatcher of one project. The app answers the commands
+// that reach its parts; the project switcher is the app for a client that owns
+// the process and switches in place, and the registry for a server that runs
+// many projects side by side.
+func serveDeps(application *app.App, switcher transport.ProjectSwitcher) transport.Deps {
+	return transport.Deps{
+		Agent:      application.Agent,
+		Catalog:    projectCatalog{app: application},
+		Sessions:   application,
+		RTK:        application,
+		Doctor:     application,
+		Research:   application,
+		DetectLang: application,
+		Compact:    application,
+		Files:      application,
+		Project:    switcher,
+		Settings:   application,
+		Memory:     application,
+		Skills:     application,
+		Usage:      application,
+	}
+}
+
+// serveProject wires one project into what the router routes to: its dispatcher
+// and the event fan-out of its agent. The hub is the only consumer of the agent's
+// event channel, so a project gets exactly one of them.
+func serveProject(ctx context.Context, application *app.App, switcher transport.ProjectSwitcher) *transport.Project {
+	return &transport.Project{
+		Root:       application.Root(),
+		Dispatcher: transport.NewDispatcher(serveDeps(application, switcher)),
+		Hub:        transport.NewHub(ctx, application.Agent.Events()),
+	}
+}
+
+// localSwitch is the project command set of the client that owns the process: it
+// switches the running app to another directory in place, and moves the server's
+// maps along with it. Without the move, a web window reading the directory that
+// was left keeps being answered by a project that has moved away from it.
+type localSwitch struct {
+	app      *app.App
+	registry *app.Registry
+	router   *transport.Router
+	base     *transport.Project
+}
+
+func (s *localSwitch) ListProjects(path string) (json.RawMessage, error) {
+	return s.app.ListProjects(path)
+}
+
+func (s *localSwitch) SetProject(path string) (json.RawMessage, error) {
+	previous := s.app.Root()
+
+	raw, err := s.app.SetProject(path)
+	if err != nil {
+		return nil, err
+	}
+
+	opened := s.app.Root()
+	s.registry.Rename(previous, opened)
+	s.router.Relocate(previous, opened, s.base)
+
+	return raw, nil
+}
+
+// ForgetProject is the picker's remove of the client that owns the process: the
+// row leaves the recent-project list, and no server map moves with it because the
+// list is one file of the install, not a part of a running project.
+func (s *localSwitch) ForgetProject(path string) (json.RawMessage, error) {
+	return s.app.ForgetProject(path)
 }
 
 func (c *cli) serveCommand() *cobra.Command {
@@ -191,31 +268,36 @@ func (c *cli) serveCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+
+			// The server runs many projects. The one it started on carries the
+			// flags of the run, session file included; the registry adopts it, so
+			// a client that names its root addresses the running app and not a
+			// second one built over the same directory.
 			application, err := c.newApp()
 			if err != nil {
 				return err
 			}
-			defer func() { _ = application.Close() }()
+
+			registry := app.NewRegistry(app.Options{ModelID: c.model, LenientVars: c.lenient})
+			registry.Adopt(application)
+			defer func() { _ = registry.Close() }()
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			deps := transport.Deps{
-				Agent:      application.Agent,
-				Catalog:    projectCatalog{app: application},
-				Sessions:   application,
-				RTK:        application,
-				Doctor:     application,
-				Research:   application,
-				DetectLang: application,
-				Compact:    application,
-				Files:      application,
-				Project:    application,
-				Settings:   application,
-				Memory:     application,
-				Skills:     application,
-			}
-			hub := transport.NewHub(ctx, application.Agent.Events())
+			base := serveProject(ctx, application, registry.Switcher(application.Root()))
+			// The router lives as long as the server: a project it opens for one
+			// request keeps its event fan-out after that request is answered.
+			router := transport.NewRouter(ctx, application.Root(), func(life context.Context, root string) (*transport.Project, error) {
+				opened, err := registry.Open(root)
+				if err != nil {
+					return nil, err
+				}
+				printMCPReport(opened)
+
+				return serveProject(life, opened, registry.Switcher(opened.Root())), nil
+			})
+			router.Seed(base)
 
 			out := cmd.ErrOrStderr()
 			if httpAddr != "" {
@@ -235,7 +317,7 @@ func (c *cli) serveCommand() *cobra.Command {
 				// cannot know up front. The token and Origin checks stay.
 				bindHost, _, _ := net.SplitHostPort(httpAddr)
 				loopback := isLoopbackBind(bindHost)
-				web := httpsrv.New(ctx, transport.NewDispatcher(deps), hub, httpsrv.Options{
+				web := httpsrv.New(ctx, router, httpsrv.Options{
 					Token:      token,
 					AllowBash:  allowBash,
 					ExtraHosts: []string{bindHost},
@@ -258,7 +340,13 @@ func (c *cli) serveCommand() *cobra.Command {
 				return nil
 			}
 
-			server := transport.NewServer(deps, hub, os.Stdin, os.Stdout)
+			// The stdio client owns the process it talks to, so its switch moves the
+			// running project in place - and the switch reports where it went, which
+			// is what keeps a web window on the project it addressed.
+			server := transport.NewServer(
+				serveDeps(application, &localSwitch{app: application, registry: registry, router: router, base: base}),
+				base.Hub, os.Stdin, os.Stdout,
+			)
 			return server.Serve(ctx)
 		},
 	}

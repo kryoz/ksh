@@ -20,6 +20,7 @@ const head = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ksh</title>
+<link rel="icon" id="favicon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Ccircle%20cx='8'%20cy='8'%20r='7'%20fill='%238b94a3'/%3E%3C/svg%3E">
 <style>
 `
 
@@ -42,6 +43,7 @@ var script = []string{
 	"subagent.js",
 	"status.js",
 	"memory.js",
+	"skills.js",
 	"header.js",
 	"input.js",
 	"mention.js",

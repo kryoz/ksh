@@ -2,6 +2,16 @@
 // token is handed to the page in the URL the server prints: EventSource cannot
 // set a header, so the same token rides the query string.
 const token = new URLSearchParams(location.search).get("token") || "";
+
+// project is the directory this window works on. The server runs many projects,
+// so a window names the one it addresses: the URL the page was opened with carries
+// it, and a reload opens on the same project.
+const projectParam = new URLSearchParams(location.search).get("project") || "";
+// newWindowParam marks a window that was opened as a new agent. Such a window
+// opens on the project picker: a window that lands on the project of the window
+// that opened it is a second pair of eyes on the session being worked on there,
+// and the address of a window is the only thing that tells the two apart.
+const newWindowParam = new URLSearchParams(location.search).get("new") === "1";
 const $ = (id) => document.getElementById(id);
 const transcript = () => $("transcript");
 // Icons are inline SVG: the page ships no font and no glyph, so every mark a
@@ -17,6 +27,7 @@ const ICONS = {
   list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
   brain: "M9 3a3 3 0 0 0-3 3 3 3 0 0 0-1 5 3 3 0 0 0 2 5 3 3 0 0 0 3 2zM15 3a3 3 0 0 1 3 3 3 3 0 0 1 1 5 3 3 0 0 1-2 5 3 3 0 0 1-3 2z",
   plug: "M9 7V3M15 7V3M7 7h10v3a5 5 0 0 1-5 5 5 5 0 0 1-5-5zM12 15v6",
+  spark: "M10 4l1.6 4.4L16 10l-4.4 1.6L10 16l-1.6-4.4L4 10l4.4-1.6zM17 13l.9 2.1L20 16l-2.1.9L17 19l-.9-2.1L14 16l2.1-.9z",
   check: "M4 12l5 5L20 6",
   drop: "M6 6l12 12M18 6L6 18",
   run: "M8 5l11 7-11 7z",
@@ -31,6 +42,11 @@ const ICONS = {
   moon: "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z",
   auto: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18M12 3a9 9 0 0 1 0 18",
   folder: "M3 6h6l2 2h10v11H3z",
+  tab: "M9 9h11v11H9zM4 15V4h11",
+  plus: "M12 5v14M5 12h14",
+  book: "M12 6C9.8 4.6 6.6 4 4 4v13c2.6 0 5.8.6 8 2 2.2-1.4 5.4-2 8-2V4c-2.6 0-5.8.6-8 2zM12 6v13",
+  history: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2",
+  bug: "M8 8a4 4 0 0 1 4-4h1a4 4 0 0 1 4 4v3a4.5 4.5 0 0 1-9 0zM12 8v9M3.5 10h2.5M18 10h2.5M4 17l2.5-1.5M17.5 15.5L20 17M5.5 4.5L8 6.5M18.5 4.5L16 6.5",
   up: "M12 19V5M5 12l7-7 7 7",
   gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z",
 }
@@ -95,8 +111,10 @@ const TOOL_COLOR = {
 
 // chipColor is the color group of one call. The todo tool names its own hue by
 // the op its arguments carry: a call that closes tasks is a green mark, not the
-// red of a plan being written.
+// red of a plan being written. A read of a skill file is the skill family: the
+// procedure a run followed stands out of the files it read around it.
 function chipColor(name, argsText) {
+  if (skillOf(name, argsText)) return "skill";
   if (name === "todo" && todoOp(argsText) === "done") return "done";
   return TOOL_COLOR[name] || "";
 }

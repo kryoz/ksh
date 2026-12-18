@@ -18,16 +18,26 @@ function report(title, text) {
 // reading describes the endpoint, not the answer it produced, and a rate that
 // lands mid-turn must not push the transcript around.
 function showSpeed(data) {
-  $("speed").textContent = speedText(data);
+  const el = $("speed");
+  el.textContent = "";
+  if (data.prefill_tok_s > 0) el.appendChild(rateSpan("up", data.prefill_tok_s));
+  if (data.decode_tok_s > 0) el.appendChild(rateSpan("down", data.decode_tok_s));
+  if (!el.childNodes.length) return;
+  const unit = document.createElement("span");
+  unit.className = "unit";
+  unit.textContent = "tok/s";
+  el.appendChild(unit);
 }
 
-// speedText is the rates in the short form: p for prefill, d for decode. A rate
-// the endpoint did not report is left out.
-function speedText(data) {
-  const parts = [];
-  if (data.prefill_tok_s > 0) parts.push("p " + rateText(data.prefill_tok_s));
-  if (data.decode_tok_s > 0) parts.push("d " + rateText(data.decode_tok_s));
-  return parts.length ? parts.join(" ") + " tok/s" : "";
+// rateSpan is one rate of the endpoint. The arrow names the direction the tokens
+// move: up into the model for the prefill, down out of it for the decode, so the
+// two rates tell apart by shape and by hue without a letter to decode.
+function rateSpan(kind, value) {
+  const span = document.createElement("span");
+  span.className = "rate " + kind;
+  span.title = kind === "up" ? "prefill tokens per second" : "decode tokens per second";
+  span.textContent = (kind === "up" ? "\u2191 " : "\u2193 ") + rateText(value);
+  return span;
 }
 
 function rateText(value) {

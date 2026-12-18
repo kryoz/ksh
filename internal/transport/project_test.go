@@ -22,6 +22,10 @@ func (s *stubProjects) SetProject(path string) (json.RawMessage, error) {
 	return json.RawMessage(`{"root":"` + path + `"}`), nil
 }
 
+func (s *stubProjects) ForgetProject(path string) (json.RawMessage, error) {
+	return json.RawMessage(`{"forgotten":"` + path + `"}`), nil
+}
+
 // TestServeProjectCommands covers the project commands on a server with a
 // switcher wired in: the payload path reaches the app, and a switch without a
 // directory is a protocol error, not a switch to nowhere.
@@ -39,6 +43,9 @@ func TestServeProjectCommands(t *testing.T) {
 		{name: "switch carries the directory", line: `{"id":"1","type":"set_project","params":{"path":"/tmp"}}`, want: `/tmp`},
 		{name: "switch without a path is refused", line: `{"id":"1","type":"set_project"}`, code: "bad_params"},
 		{name: "switch with a payload of the wrong shape is refused", line: `{"id":"1","type":"set_project","params":{"path":5}}`, code: "bad_params"},
+		{name: "forget carries the directory", line: `{"id":"1","type":"forget_project","params":{"path":"/tmp"}}`, want: `/tmp`},
+		{name: "forget without a path is refused", line: `{"id":"1","type":"forget_project"}`, code: "bad_params"},
+		{name: "forget with a payload of the wrong shape is refused", line: `{"id":"1","type":"forget_project","params":{"path":5}}`, code: "bad_params"},
 	}
 
 	for _, test := range tests {
@@ -78,7 +85,7 @@ func TestServeProjectCommands(t *testing.T) {
 func TestServeProjectsUnsupported(t *testing.T) {
 	t.Parallel()
 
-	tests := []string{protocol.CmdListProjects, protocol.CmdSetProject}
+	tests := []string{protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject}
 
 	for _, command := range tests {
 		t.Run(command, func(t *testing.T) {
@@ -113,7 +120,7 @@ func TestServeAdvertisesProjectCommands(t *testing.T) {
 		if ev.Response == nil {
 			continue
 		}
-		for _, command := range []string{protocol.CmdListProjects, protocol.CmdSetProject} {
+		for _, command := range []string{protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject} {
 			if !strings.Contains(string(ev.Response.Data), command) {
 				t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, command)
 			}

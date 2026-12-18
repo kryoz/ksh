@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 const (
@@ -21,6 +22,11 @@ const (
 	// rows is not a picker, it is a hang.
 	browseEntries = 300
 )
+
+// projectsMu guards the read-modify-write of the recent-project file. The list is
+// one file shared by the whole install, and a server that runs many projects
+// opens them from more than one app, so the writes must not cross.
+var projectsMu sync.Mutex
 
 // projectMarks are the files that make a directory a project a client can pick:
 // a ksh configuration, a repository, a module, a package.
@@ -59,6 +65,8 @@ type ProjectList struct {
 // and the session family of that project replace the current ones, the way they
 // would on a `ksh` started in it. A turn in progress refuses the switch: its
 // prompt, its tools and its session file belong to the project it started in.
+// This is the switch of a client that owns the process; a server that runs many
+// projects opens one beside the running ones instead - see Registry.SetProject.
 func (a *App) SetProject(path string) (json.RawMessage, error) {
 	root, err := resolveProject(path)
 	if err != nil {
@@ -73,14 +81,21 @@ func (a *App) SetProject(path string) (json.RawMessage, error) {
 		return nil, err
 	}
 
+	return projectReport(root, proj, a.Agent.Model().ID)
+}
+
+// projectReport is the answer of both project commands: the root that is open
+// now, the session file and model it runs on, the config directory it read, and
+// the same facts as one text block for a client that prints the answer.
+func projectReport(root string, proj *project, modelID string) (json.RawMessage, error) {
 	raw, err := json.Marshal(map[string]any{
 		"root":         root,
 		"session_path": proj.session.Path(),
-		"model":        a.Agent.Model().ID,
+		"model":        modelID,
 		"config":       proj.projectDir,
 		"text": "project: " + root +
 			"\nsession: " + proj.session.Path() +
-			"\nmodel: " + a.Agent.Model().ID +
+			"\nmodel: " + modelID +
 			"\nconfig: " + proj.projectDir,
 	})
 	if err != nil {
@@ -151,8 +166,38 @@ func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*p
 // pick as the project. With no path it opens on the siblings of the open
 // project, which is where a reader looking for the next repository is.
 func (a *App) ListProjects(path string) (json.RawMessage, error) {
-	root := a.Root()
+	proj := a.current()
+
+	return projectList(proj.root, path, proj.globalDir, map[string]bool{proj.root: true})
+}
+
+// ForgetProject drops one root from the recent-project list of this install: the
+// row leaves the picker of every project of the install, and the directory on
+// disk is left alone. The list is harness state, so a write that fails is a
+// failed command: the client asked for the row to go and must hear whether it did.
+// The open project is refused: its row would come back on the next switch, and a
+// list that loses the row of the project you are standing in reads as a bug.
+func (a *App) ForgetProject(path string) (json.RawMessage, error) {
+	proj := a.current()
+	root, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return nil, fmt.Errorf("resolving project root: %w", err)
+	}
+	if root == proj.root {
+		return nil, fmt.Errorf("%s is the open project", root)
+	}
+
+	return forgetProject(proj.globalDir, path)
+}
+
+// projectList is the answer of the project picker: the directories under the
+// browsed path, the recents of this install, and the mark of every root the
+// server has open. An empty root opens the listing on the working directory.
+func projectList(root, path, globalDir string, open map[string]bool) (json.RawMessage, error) {
 	dir := filepath.Dir(root)
+	if root == "" {
+		dir = "."
+	}
 	if path != "" {
 		abs, err := filepath.Abs(filepath.Clean(path))
 		if err != nil {
@@ -166,14 +211,13 @@ func (a *App) ListProjects(path string) (json.RawMessage, error) {
 		return nil, err
 	}
 
-	list := ProjectList{
+	raw, err := json.Marshal(ProjectList{
 		Root:   root,
 		At:     dir,
 		Parent: parentDir(dir),
 		Dirs:   dirs,
-		Recent: a.recent(root),
-	}
-	raw, err := json.Marshal(list)
+		Recent: recentRefs(globalDir, open),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("encoding project list: %w", err)
 	}
@@ -181,9 +225,11 @@ func (a *App) ListProjects(path string) (json.RawMessage, error) {
 	return raw, nil
 }
 
-// recent describes the recents of this install against the open project.
-func (a *App) recent(root string) []ProjectRef {
-	roots, err := readProjects(a.current().globalDir)
+// recentRefs describes the recents of this install against the roots a server
+// has open: one root for a client that owns the process, the set of them for a
+// server that runs many projects side by side.
+func recentRefs(globalDir string, open map[string]bool) []ProjectRef {
+	roots, err := readProjects(globalDir)
 	if err != nil {
 		return nil
 	}
@@ -194,11 +240,67 @@ func (a *App) recent(root string) []ProjectRef {
 			Path:   path,
 			Name:   filepath.Base(path),
 			Exists: isDir(path),
-			Active: path == root,
+			Active: open[path],
 		})
 	}
 
 	return out
+}
+
+// forgetProject removes one root from the recent-project file. The root is
+// resolved the way a project root is, but a missing directory is forgotten the
+// same: dropping the row of a directory that no longer exists is the main reason
+// a client asks for it.
+func forgetProject(globalDir, path string) (json.RawMessage, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("path is required")
+	}
+	root, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return nil, fmt.Errorf("resolving project root: %w", err)
+	}
+
+	projectsMu.Lock()
+	defer projectsMu.Unlock()
+
+	roots, err := readProjects(globalDir)
+	if err != nil {
+		return nil, err
+	}
+
+	kept := make([]string, 0, len(roots))
+	var removed bool
+	for _, recorded := range roots {
+		if recorded == root {
+			removed = true
+
+			continue
+		}
+		kept = append(kept, recorded)
+	}
+	if removed {
+		data, err := json.MarshalIndent(projectsDoc{Projects: kept}, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("encoding the project list: %w", err)
+		}
+		if err := os.MkdirAll(globalDir, 0o755); err != nil {
+			return nil, fmt.Errorf("creating %s: %w", globalDir, err)
+		}
+		if err := writeProjectsAtomic(filepath.Join(globalDir, projectsFile), append(data, '\n')); err != nil {
+			return nil, err
+		}
+	}
+
+	report, err := json.Marshal(map[string]any{
+		"forgotten": root,
+		"removed":   removed,
+		"text":      "forgotten: " + root,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encoding project report: %w", err)
+	}
+
+	return report, nil
 }
 
 // browseProjects lists the directories of one path, with the marks that tell a
@@ -257,6 +359,9 @@ func resolveProject(path string) (string, error) {
 // The list is harness state, not configuration: a write that fails costs a stale
 // picker, not a failed run, so the error is dropped here.
 func recordProject(globalDir, root string) {
+	projectsMu.Lock()
+	defer projectsMu.Unlock()
+
 	roots, _ := readProjects(globalDir)
 
 	kept := make([]string, 0, recentProjects)
@@ -275,7 +380,37 @@ func recordProject(globalDir, root string) {
 	if err := os.MkdirAll(globalDir, 0o755); err != nil {
 		return
 	}
-	_ = os.WriteFile(filepath.Join(globalDir, projectsFile), append(data, '\n'), 0o600)
+	_ = writeProjectsAtomic(filepath.Join(globalDir, projectsFile), append(data, '\n'))
+}
+
+// writeProjectsAtomic puts the recent-project list in place through a temporary
+// file in the same directory. A reader that is not this process - a second ksh
+// running beside this one - must never see the file half written: a truncated
+// list parses as no list, and the picker of that run opens on nothing.
+func writeProjectsAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return fmt.Errorf("creating a temporary file in %s: %w", filepath.Dir(path), err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+
+	_, writeErr := tmp.Write(data)
+	chmodErr := tmp.Chmod(0o600)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return fmt.Errorf("writing %s: %w", path, writeErr)
+	}
+	if chmodErr != nil {
+		return fmt.Errorf("setting the mode of %s: %w", path, chmodErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("closing %s: %w", tmp.Name(), closeErr)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("putting %s in place: %w", path, err)
+	}
+
+	return nil
 }
 
 // readProjects returns the recent-project roots, newest first. A missing file is

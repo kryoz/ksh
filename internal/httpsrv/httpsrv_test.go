@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,9 +28,91 @@ import (
 
 const testToken = "0123456789abcdef"
 
+// tailTool is a bash tool that streams one line while it runs: the moving tail a
+// long command publishes to the event streams, keyed by the command id.
+type tailTool struct{ line string }
+
+func (t tailTool) Name() string { return "bash" }
+
+func (t tailTool) Description() string { return "run one command" }
+
+func (t tailTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+
+func (t tailTool) Execute(_ context.Context, _ json.RawMessage, emit func(string)) (tools.Result, error) {
+	if emit != nil {
+		emit(t.line)
+	}
+
+	return tools.Result{Content: "done"}, nil
+}
+
 // newServer wires an HTTP server over a real agent with a fake provider, so a
 // command reaches the same dispatcher the stdio transport drives.
 func newServer(t *testing.T, opts httpsrv.Options) (*httptest.Server, chan protocol.Event) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	proj, events := testProject(t, ctx, "test-model")
+	router := transport.NewRouter(ctx, proj.Root, func(context.Context, string) (*transport.Project, error) {
+		return nil, errors.New("no other project is open")
+	})
+	router.Seed(proj)
+
+	return serve(t, ctx, router, opts), events
+}
+
+// newTwoProjectServer wires one HTTP server over two projects, so a command can
+// be addressed to the one it names and the stream of one can be read beside the
+// other. The second project is what the opener returns.
+func newTwoProjectServer(t *testing.T, opts httpsrv.Options) (*httptest.Server, *transport.Project, chan protocol.Event) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	alpha, _ := testProject(t, ctx, "alpha-model")
+	beta, betaEvents := testProject(t, ctx, "beta-model")
+	router := transport.NewRouter(ctx, alpha.Root, func(_ context.Context, root string) (*transport.Project, error) {
+		if root != beta.Root {
+			return nil, errors.New("no such project: " + root)
+		}
+
+		return beta, nil
+	})
+	router.Seed(alpha)
+
+	return serve(t, ctx, router, opts), beta, betaEvents
+}
+
+// newTwoProjectServerWithBash is the two-project server whose second project runs
+// a bash command that streams a line: the tail of a long command, which the server
+// broadcasts to every open stream of the process.
+func newTwoProjectServerWithBash(t *testing.T, opts httpsrv.Options, line string) (*httptest.Server, *transport.Project) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	alpha, _ := testProject(t, ctx, "alpha-model")
+	beta, _ := testProject(t, ctx, "beta-model", tailTool{line: line})
+	router := transport.NewRouter(ctx, alpha.Root, func(_ context.Context, root string) (*transport.Project, error) {
+		if root != beta.Root {
+			return nil, errors.New("no such project: " + root)
+		}
+
+		return beta, nil
+	})
+	router.Seed(alpha)
+
+	return serve(t, ctx, router, opts), beta
+}
+
+// testProject wires one project of a test server: an agent on a fake provider,
+// the dispatcher of its app, and the channel its events arrive on. The extra
+// tools join the registry the agent runs on.
+func testProject(t *testing.T, ctx context.Context, modelID string, extra ...tools.Tool) (*transport.Project, chan protocol.Event) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -36,7 +120,8 @@ func newServer(t *testing.T, opts httpsrv.Options) (*httptest.Server, chan proto
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 	catalogPath := filepath.Join(dir, "models.json")
-	catalogJSON := `{"default":"test-model","models":[{"id":"test-model","provider":"fake","contextWindow":4096,"maxOutput":128}]}`
+	catalogJSON := `{"default":"` + modelID + `","models":[{"id":"` + modelID +
+		`","provider":"fake","contextWindow":4096,"maxOutput":128}]}`
 	if err := os.WriteFile(catalogPath, []byte(catalogJSON), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
@@ -59,22 +144,27 @@ func newServer(t *testing.T, opts httpsrv.Options) (*httptest.Server, chan proto
 		Model:    model,
 		Provider: provider.NewFake(provider.TextTurn("hello", provider.Usage{})),
 		Session:  sess,
-		Tools:    tools.NewRegistry(),
+		Tools:    tools.NewRegistry(extra...),
 		Compiler: compiler,
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-
 	events := make(chan protocol.Event, 16)
-	hub := transport.NewHub(ctx, events)
-	deps := transport.Deps{Agent: agent, Catalog: catalog}
-	server := httpsrv.New(ctx, transport.NewDispatcher(deps), hub, opts)
 
-	httpServer := httptest.NewServer(server.Handler())
+	return &transport.Project{
+		Root:       dir,
+		Dispatcher: transport.NewDispatcher(transport.Deps{Agent: agent, Catalog: catalog}),
+		Hub:        transport.NewHub(ctx, events),
+	}, events
+}
+
+// serve puts a router behind an HTTP test server.
+func serve(t *testing.T, ctx context.Context, router *transport.Router, opts httpsrv.Options) *httptest.Server {
+	t.Helper()
+
+	httpServer := httptest.NewServer(httpsrv.New(ctx, router, opts).Handler())
 	t.Cleanup(httpServer.Close)
 
-	return httpServer, events
+	return httpServer
 }
 
 func post(t *testing.T, url, token, origin, host, body string) (int, protocol.Response) {
@@ -349,6 +439,10 @@ func TestPageShipsTheSessionPicker(t *testing.T) {
 		`case "delete": deleteSlash(args); break;`,
 		`case "delete-all": deleteAllSessions(); break;`,
 		"function deleteSlash(",
+		`<button id="new" class="icon" title="new session"`,
+		`<button id="sessions" class="icon" title="session history"`,
+		`$("new").appendChild(icon("plus"));`,
+		`$("sessions").appendChild(icon("history"));`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {
@@ -408,14 +502,55 @@ func TestPageShipsTheProjectPicker(t *testing.T) {
 		"function setProject(",
 		`command("list_projects"`,
 		`command("set_project"`,
+		"function forgetProject(",
+		`command("forget_project"`,
 		`case "project": (args ? setProject(args) : showProjects()); break;`,
 		`$("projects").onclick = () => showProjects();`,
 		"function showProject(",
 		`button.appendChild(icon("folder"));`,
 		"showProject(s.project);",
-		"s.project,",
+		`document.title = titleFor(name);`,
 		`case "project_change":`,
 		`"model_change", "project_change", "log"]`,
+	}
+	for _, want := range wants {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+	// A row of the picker opens its project while a turn runs: the server opens the
+	// picked directory beside the projects that work, so a turn of this window is no
+	// reason to refuse the pick, and a disabled row is a click that answers nothing.
+	// The session picker keeps its rows shut during a turn, so the row is read on the
+	// project row alone.
+	start := strings.Index(page, "function projectRow(")
+	end := strings.Index(page, "function forgetProject(")
+	if start < 0 || end <= start {
+		t.Fatal("the project row must sit before the forget helper")
+	}
+	if strings.Contains(page[start:end], "disabled") {
+		t.Fatal("a project row must stay openable while a turn runs")
+	}
+}
+
+// TestPageAddressesItsProject guards the addressing a server that runs many
+// projects needs from the browser side: every command names the project of the
+// window, its event stream is opened for that project, the address keeps it
+// across a reload, and a switch moves the window and nothing else.
+func TestPageAddressesItsProject(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	wants := []string{
+		`const projectParam = new URLSearchParams(location.search).get("project") || "";`,
+		"let projectRoot = projectParam;",
+		"if (projectRoot) body.project = projectRoot;",
+		`if (projectRoot) url += "&project=" + encodeURIComponent(projectRoot);`,
+		"function keepProjectInUrl(",
+		"keepProjectInUrl();",
+		"listen();",
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {
@@ -710,6 +845,10 @@ func TestPageShipsMentionCompletion(t *testing.T) {
 		`if (mentionKey(e)) return;`,
 		// The @ marks the path as a file: the pick writes it back, it does not eat it.
 		"const value = MENTION_MARK + row.value;",
+		// A row is labelled by the typed directory and never by a counted cut of it:
+		// the first character of a path is the mark the draft has not typed yet.
+		"label: mentionLabel(row.path, dir),",
+		"return dir && path.startsWith(dir) ? path.slice(dir.length) : path;",
 	}
 	for _, want := range wants {
 		if !strings.Contains(pg, want) {
@@ -732,6 +871,73 @@ func TestPageShipsMentionCompletion(t *testing.T) {
 	}
 }
 
+// TestPageShipsTheWindowGuard guards what a window owes the user around a run: the
+// state of the agent rides the colored disc of the tab, a run that ends in a
+// background tab makes that disc blink until the reader returns, closing the tab of
+// a running agent goes through the leave dialog of the browser, and one control
+// opens a second window that picks a project of its own.
+func TestPageShipsTheWindowGuard(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	pg := page(t, server.URL)
+
+	wants := []string{
+		// The title of the window names the project and nothing else.
+		"function titleFor(",
+		"document.title = titleFor(name);",
+		// The state of the agent rides the disc of the tab in color, and the disc is
+		// an inline SVG: the page ships no image file and asks the server for none.
+		`<link rel="icon" id="favicon" href="data:image/svg+xml,`,
+		"%238b94a3",
+		"function paintFavicon(",
+		`$("favicon").href = "data:image/svg+xml," + encodeURIComponent(`,
+		"paintFavicon();",
+		// A run that ends while the tab is in the background leaves the disc of the
+		// tab blinking until the reader comes back; the reader arriving ends the blink.
+		"function markUnseen(",
+		"function clearUnseen(",
+		"if (document.hidden) markUnseen();",
+		`document.addEventListener("visibilitychange"`,
+		"if (!document.hidden) clearUnseen();",
+		`const TAB_HUE = { work: "#9ece6a", rest: "#8b94a3", news: "#e0af68" };`,
+		// A new window is opened as a new agent: the address carries the mark that
+		// sends the new window to the project picker, so it does not land as a second
+		// pair of eyes on the session of the window that opened it.
+		`<button id="tab"`,
+		`$("tab").onclick = () => window.open(newWindowURL(), "_blank");`,
+		"function newWindowURL(",
+		`url.searchParams.set("new", "1");`,
+		"function startNewWindow(",
+		"if (newWindowParam) startNewWindow();",
+	}
+	for _, want := range wants {
+		if !strings.Contains(pg, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+
+	// The leave guard speaks only while a turn runs: a window whose agent rests
+	// closes without a question.
+	guard := strings.Index(pg, `window.addEventListener("beforeunload"`)
+	idle := strings.Index(pg, "if (!running) return;")
+	if guard < 0 || idle < guard {
+		t.Fatal("the leave guard must return while the agent is idle")
+	}
+
+	// The disc is painted from the sheet of the running theme, so the tab and the
+	// dot of the header carry the same hue.
+	if !strings.Contains(pg, `getPropertyValue(running ? "--ok" : (news ? "--warn" : "--dim"))`) {
+		t.Fatal("the tab disc must take its hue from the sheet of the theme")
+	}
+
+	// One indicator, not two: the state of the run is the color of the tab disc, so
+	// the title keeps the name of the project alone.
+	if strings.Contains(pg, "TITLE_WORK") || strings.Contains(pg, `\u25cf`) {
+		t.Fatal("the window title must not carry a second mark of the run")
+	}
+}
+
 // page is the web client as the server ships it.
 func page(t *testing.T, url string) string {
 	t.Helper()
@@ -748,4 +954,203 @@ func page(t *testing.T, url string) string {
 	}
 
 	return string(raw)
+}
+
+// TestCommandsCarryTheirProject covers the addressing of a server that runs many
+// projects: a command that names one is answered by that project's agent, and a
+// command that names none is answered by the project the server started on.
+func TestCommandsCarryTheirProject(t *testing.T) {
+	t.Parallel()
+
+	server, beta, _ := newTwoProjectServer(t, httpsrv.Options{Token: testToken})
+
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "no field is the project the server started on", body: `{"id":"1","type":"get_state"}`, want: "alpha-model"},
+		{name: "the named project answers for itself", body: `{"id":"1","type":"get_state","project":"` + beta.Root + `"}`, want: "beta-model"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			status, record := post(t, server.URL, testToken, "", "", test.body)
+			if status != http.StatusOK {
+				t.Fatalf("status = %d, want 200", status)
+			}
+			if !record.Success {
+				t.Fatalf("record = %+v, want a successful get_state answer", record)
+			}
+			var state core.State
+			if err := json.Unmarshal(record.Data, &state); err != nil {
+				t.Fatalf("state data = %s: %v", record.Data, err)
+			}
+			if state.Model != test.want {
+				t.Fatalf("model = %q, want the catalog of %s", state.Model, test.want)
+			}
+		})
+	}
+}
+
+// TestEventsStreamCarriesItsProject covers the event side of the addressing: a
+// stream opened for one project speaks for it alone, and every record it carries
+// names that project, so a client that reads two streams of two projects never
+// mixes them.
+func TestEventsStreamCarriesItsProject(t *testing.T) {
+	t.Parallel()
+
+	server, beta, betaEvents := newTwoProjectServer(t, httpsrv.Options{Token: testToken})
+
+	request, err := http.NewRequest(http.MethodGet,
+		server.URL+"/events?token="+testToken+"&project="+url.QueryEscape(beta.Root), nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request = request.WithContext(ctx)
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("Do() error = %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	go func() {
+		betaEvents <- protocol.Event{Type: protocol.EventLog, Data: json.RawMessage(`{"level":"info","message":"from beta"}`)}
+	}()
+
+	line := readSSE(t, response.Body, "event: log")
+	if !strings.Contains(line, `"project":"`+beta.Root+`"`) {
+		t.Fatalf("data = %q, want the event stamped with the project of the stream", line)
+	}
+}
+
+// TestProjectOpenedByACommandKeepsStreaming covers the life of a project a command
+// opened: the request that named the project ends, and the event fan-out of that
+// project must outlive it, or a window that opens later reads a stream of a
+// project nobody is broadcasting on.
+func TestProjectOpenedByACommandKeepsStreaming(t *testing.T) {
+	t.Parallel()
+
+	server, beta, betaEvents := newTwoProjectServer(t, httpsrv.Options{Token: testToken})
+
+	// The command that names beta opens it, and its request is over.
+	status, record := post(t, server.URL, testToken, "", "",
+		`{"id":"1","type":"get_state","project":"`+beta.Root+`"}`)
+	if status != http.StatusOK || !record.Success {
+		t.Fatalf("status = %d, record = %+v, want the opened project to answer", status, record)
+	}
+
+	request, err := http.NewRequest(http.MethodGet,
+		server.URL+"/events?token="+testToken+"&project="+url.QueryEscape(beta.Root), nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request = request.WithContext(ctx)
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("Do() error = %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	go func() {
+		betaEvents <- protocol.Event{Type: protocol.EventLog, Data: json.RawMessage(`{"level":"info","message":"after the opening request"}`)}
+	}()
+
+	line := readSSE(t, response.Body, "event: log")
+	if !strings.Contains(line, "after the opening request") {
+		t.Fatalf("data = %q, want the event of a project whose opening request is over", line)
+	}
+}
+
+// TestCommandEventsStayOnTheirProject covers the tail a long command streams: the
+// queue that carries it is one for the whole process, so a window must read it only
+// for the project the command ran on, and the record must name that project.
+func TestCommandEventsStayOnTheirProject(t *testing.T) {
+	t.Parallel()
+
+	server, beta := newTwoProjectServerWithBash(t, httpsrv.Options{Token: testToken, AllowBash: true}, "from the beta run")
+
+	neighbour := openEvents(t, server.URL, "")
+	own := openEvents(t, server.URL, beta.Root)
+
+	status, record := post(t, server.URL, testToken, "", "",
+		`{"id":"w1","type":"bash","params":{"command":"sleep 1"},"project":"`+beta.Root+`"}`)
+	if status != http.StatusOK || !record.Success {
+		t.Fatalf("status = %d, record = %+v, want the bash command to run", status, record)
+	}
+
+	line := firstEvent(t, own.Body, "event: tool_update", 5*time.Second)
+	if !strings.Contains(line, "from the beta run") {
+		t.Fatalf("data = %q, want the tail of the command that ran", line)
+	}
+	if !strings.Contains(line, `"project":"`+beta.Root+`"`) {
+		t.Fatalf("data = %q, want the record stamped with the project that ran the command", line)
+	}
+	if leaked := firstEvent(t, neighbour.Body, "event: tool_update", time.Second); leaked != "" {
+		t.Fatalf("the stream of a project that ran nothing read %q", leaked)
+	}
+}
+
+// openEvents opens the event stream of one project; an empty root names the project
+// the server started on.
+func openEvents(t *testing.T, base, project string) *http.Response {
+	t.Helper()
+
+	target := base + "/events?token=" + testToken
+	if project != "" {
+		target += "&project=" + url.QueryEscape(project)
+	}
+
+	request, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatalf("NewRequest() error = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	request = request.WithContext(ctx)
+
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("Do() error = %v", err)
+	}
+	t.Cleanup(func() { _ = response.Body.Close() })
+
+	return response
+}
+
+// firstEvent reads the data line of the first record named want, answering an empty
+// string when the stream stays silent for the whole window.
+func firstEvent(t *testing.T, body io.Reader, want string, window time.Duration) string {
+	t.Helper()
+
+	found := make(chan string, 1)
+	go func() {
+		scanner := bufio.NewScanner(body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+		for scanner.Scan() {
+			if scanner.Text() != want {
+				continue
+			}
+			if !scanner.Scan() {
+				break
+			}
+			found <- scanner.Text()
+
+			return
+		}
+		found <- ""
+	}()
+
+	select {
+	case data := <-found:
+		return data
+	case <-time.After(window):
+		return ""
+	}
 }

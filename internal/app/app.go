@@ -241,20 +241,29 @@ func (a *App) Close() error {
 }
 
 // Skills answers the /skills command: the catalog of the open project, or the
-// text of one skill file. The report is pre-rendered text, the way rtk and the
-// doctor render theirs.
+// text of one skill file. Text is pre-rendered, the way rtk and the doctor render
+// theirs; the catalog also travels as records, so a client draws it as a list
+// without reading the report.
 func (a *App) Skills(ctx context.Context, name string) (json.RawMessage, error) {
 	proj := a.current()
 	if proj == nil {
 		return nil, errors.New("app: no project is open")
 	}
 
-	text, err := proj.skillsSet.Status(strings.TrimSpace(name))
+	name = strings.TrimSpace(name)
+	text, err := proj.skillsSet.Status(name)
 	if err != nil {
 		return nil, err
 	}
 
-	raw, err := json.Marshal(map[string]string{"text": text})
+	report := protocol.SkillsReport{Text: text}
+	// One named skill is a file, not a catalog: the list is the answer only when
+	// nothing was named.
+	if name == "" {
+		report.Items = proj.skillsSet.List()
+	}
+
+	raw, err := json.Marshal(report)
 	if err != nil {
 		return nil, fmt.Errorf("encoding skills report: %w", err)
 	}

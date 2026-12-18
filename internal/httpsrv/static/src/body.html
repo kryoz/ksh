@@ -3,17 +3,20 @@
   <select id="models" title="model"></select>
   <button id="modelsDefault" class="icon" title="make the selected model the default" aria-label="make the selected model the default"></button>
   <button id="menu" class="icon" title="menu" aria-label="menu"></button>
+  <button id="tab" class="icon" title="open a second window on this agent" aria-label="open a second window on this agent"></button>
   <button id="projects">Project</button>
-  <button id="new">New session</button>
-  <button id="sessions">Sessions</button>
-  <button id="theme" class="icon" title="theme" aria-label="theme"></button>
+  <button id="new" class="icon" title="new session" aria-label="new session"></button>
+  <button id="sessions" class="icon" title="session history" aria-label="session history"></button>
+  <button id="memoryBtn" class="icon" title="project memory inbox" aria-label="project memory inbox"></button>
+  <button id="skillsBtn" class="icon" title="skills of the project" aria-label="skills of the project"></button>
+  <span class="state spin" id="spin" hidden></span>
   <span class="grow"></span>
   <span class="state" id="memory" title="project memory inbox"></span>
   <span class="state" id="speed" title="token rates"></span>
   <span class="state" id="ctx" title="context window"></span>
   <span class="state" id="status">connecting</span>
-  <button id="memoryBtn">Memory</button>
-  <button id="inspector">Inspector</button>
+  <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"></button>
+  <button id="theme" class="icon" title="theme" aria-label="theme"></button>
 </header>
 <main>
   <div id="transcript"></div>

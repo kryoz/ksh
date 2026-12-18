@@ -58,7 +58,7 @@ function openAssistant() {
 // so thinking runs in sequence with the calls instead of one glued block.
 function thinkingChip() {
   if (thinkChip) return thinkChip;
-  thinkChip = chip("brain", "thinking", payload("thinking", ""), "", "think");
+  thinkChip = chip("spark", "thinking", payload("thinking", ""), "", "think");
   return thinkChip;
 }
 

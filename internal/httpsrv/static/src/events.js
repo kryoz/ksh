@@ -1,8 +1,16 @@
 // The stream carries everything the agent does. The server keeps no per-connection
 // history to replay, so a reconnect keeps the transcript it has and a gap is
-// closed only by a reload.
+// closed only by a reload. It is the stream of one project: a server runs many, and
+// a window reads the events of the project it works on.
+let source = null;
+
+// listen opens the event stream of this window's project and closes the stream of
+// the project it worked on before, so a window follows its own project.
 function listen() {
-  const source = new EventSource("/events?token=" + encodeURIComponent(token));
+  if (source) source.close();
+  let url = "/events?token=" + encodeURIComponent(token);
+  if (projectRoot) url += "&project=" + encodeURIComponent(projectRoot);
+  source = new EventSource(url);
   source.onopen = () => { $("status").textContent = "connected"; refreshState(); };
   source.onerror = () => { $("status").textContent = "reconnecting"; closeStream(); };
 
@@ -85,6 +93,9 @@ function apply(event) {
       // call that started without an answer was cut short with the run.
       sealForming();
       sealRunning();
+      // A run that ends with no reader on this tab leaves the tab asking for one:
+      // the answer is ready, and the disc of the tab is where a reader looks.
+      if (document.hidden) markUnseen();
       break;
     case "turn_end":
     case "agent_settled":
@@ -100,15 +111,32 @@ function apply(event) {
       refreshState();
       break;
     case "project_change":
-      // The header names the project the agent runs on: a switch made in another
-      // tab reaches this one as an event, and the label follows it.
-      projectRoot = data.root || "";
+      // A server that runs many projects never moves a project under a window, so
+      // this event only renames the header: the window keeps working on the project
+      // it addressed, and the address of a window is its own to change.
       showProject(data.project);
       break;
     default:
       break;
   }
 }
+
+// A window closed over a running turn leaves the turn with no reader, so the
+// browser is asked for its leave dialog while the agent works. The page cannot
+// write the words of that dialog: the browser owns them, and the page only says
+// that leaving now costs something, and the returnValue assignment is the legacy
+// form a Safari still asks for. An idle window closes without a question.
+window.addEventListener("beforeunload", (e) => {
+  if (!running) return;
+  e.preventDefault();
+  e.returnValue = "";
+});
+
+// The news a background tab was keeping is over the moment the reader returns: the
+// blink stops, and the disc of the tab goes back to the state of the agent.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) clearUnseen();
+});
 
 loadHistory();
 loadModels();
@@ -117,5 +145,9 @@ refreshState();
 refreshCtx();
 refreshMemoryBadge();
 listen();
+// A window opened as a new agent goes straight to the project picker: staying on
+// the project of the window that opened it is a second pair of eyes on a session
+// that window is working on, not a new agent.
+if (newWindowParam) startNewWindow();
 setInterval(refreshState, 5000);
 setInterval(tickSlow, 1000);

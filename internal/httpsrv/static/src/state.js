@@ -31,6 +31,9 @@ let stripEl = null;
 let thinkChip = null;
 function command(type, params, id) {
   const body = { id: id || "w" + (++seq), type };
+  // Every command names the project this window works on: one server runs many
+  // projects, and the answer a window reads must be that project's.
+  if (projectRoot) body.project = projectRoot;
   if (params !== undefined) body.params = params;
   return fetch("/command", {
     method: "POST",

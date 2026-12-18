@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ksh</title>
+<link rel="icon" id="favicon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Ccircle%20cx='8'%20cy='8'%20r='7'%20fill='%238b94a3'/%3E%3C/svg%3E">
 <style>
 :root {
   color-scheme: dark;
   --bg: #14161a; --panel: #1b1e24; --line: #2a2f38; --text: #d8dce3;
   --dim: #8b94a3; --accent: #7aa2f7; --warn: #e0af68; --err: #f7768e; --ok: #9ece6a;
-  --head: #c8d3f5; --violet: #bb9af7; --cyan: #7dcfff; --quote: #b6c2d9;
+  --head: #c8d3f5; --violet: #bb9af7; --cyan: #7dcfff; --blue: #4f7df9; --quote: #b6c2d9; --skill: #e08dd0;
   --code-text: #c0caf5; --sans: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
   /* The surfaces of the sheet: the field a control sits in, the sunken box a
      result sits in, the soft rule a table row sits on. A theme names them. */
@@ -29,16 +30,21 @@
   --chip-search: rgba(122, 162, 247, .42); --chip-edit: rgba(187, 154, 247, .42);
   --chip-web: rgba(224, 175, 104, .42); --chip-child: rgba(200, 211, 245, .36);
   --chip-plan: rgba(247, 118, 142, .42);
-  --chip-memory: rgba(115, 190, 175, .42); --chip-mcp: rgba(139, 148, 163, .40);
+  --chip-memory: rgba(115, 190, 175, .42); --chip-skill: rgba(224, 141, 208, .42); --chip-mcp: rgba(139, 148, 163, .40);
+  --chip-think: rgba(79, 125, 249, .45);
   --fill-term: rgba(158, 206, 106, .14); --fill-read: rgba(125, 207, 255, .14);
   --fill-search: rgba(122, 162, 247, .14); --fill-edit: rgba(187, 154, 247, .14);
   --fill-web: rgba(224, 175, 104, .14); --fill-child: rgba(200, 211, 245, .11);
   --fill-plan: rgba(247, 118, 142, .14);
-  --fill-memory: rgba(115, 190, 175, .14); --fill-mcp: rgba(139, 148, 163, .12);
+  --fill-memory: rgba(115, 190, 175, .14); --fill-skill: rgba(224, 141, 208, .14); --fill-mcp: rgba(139, 148, 163, .12);
+  --fill-think: rgba(79, 125, 249, .14);
   /* The wash of a state: a call that runs, forms, fails or is dropped paints
      over the fill of its family, as it paints over its border. */
   --fill-run: rgba(224, 175, 104, .16); --fill-form: rgba(122, 162, 247, .16);
   --fill-err: rgba(247, 118, 142, .16); --fill-idle: rgba(139, 148, 163, .10);
+  /* The hue of a diff row: the change of an edit call is read by color, so a
+     theme names the added and the removed of a diff. */
+  --diff-add: rgba(46, 160, 67, .16); --diff-del: rgba(248, 81, 73, .14);
   /* --radius is the one corner of the page: every box rounds by it, so the
      softness of the sheet is a change of one line. */
   --radius: 3px;
@@ -52,7 +58,7 @@ html[data-theme="light"] {
   color-scheme: light;
   --bg: #f4f5f7; --panel: #ffffff; --line: #d7dbe3; --text: #24272e;
   --dim: #6b7280; --accent: #2d6cdf; --warn: #a16207; --err: #c8372f; --ok: #2f7d3b;
-  --head: #1b2130; --violet: #6b3fd4; --cyan: #0d6f8a; --quote: #4b5563;
+  --head: #1b2130; --violet: #6b3fd4; --cyan: #0d6f8a; --blue: #1d4ed8; --quote: #4b5563; --skill: #a0448f;
   --code-text: #1f2430;
   --field: #ffffff; --sunken: #f0f2f6; --line-soft: #e5e8ef;
   --code-bg: #eef1f6; --code-line: #d3d9e4; --head-bg: #eceff5; --row: #f7f9fc;
@@ -66,14 +72,17 @@ html[data-theme="light"] {
   --chip-search: rgba(45, 108, 223, .38); --chip-edit: rgba(107, 63, 212, .38);
   --chip-web: rgba(161, 98, 7, .38); --chip-child: rgba(27, 33, 48, .30);
   --chip-plan: rgba(200, 55, 47, .38);
-  --chip-memory: rgba(24, 122, 106, .38); --chip-mcp: rgba(107, 114, 128, .38);
+  --chip-memory: rgba(24, 122, 106, .38); --chip-skill: rgba(160, 68, 143, .38); --chip-mcp: rgba(107, 114, 128, .38);
+  --chip-think: rgba(29, 78, 216, .40);
   --fill-term: rgba(47, 125, 59, .10); --fill-read: rgba(13, 111, 138, .10);
   --fill-search: rgba(45, 108, 223, .10); --fill-edit: rgba(107, 63, 212, .10);
   --fill-web: rgba(161, 98, 7, .10); --fill-child: rgba(27, 33, 48, .07);
   --fill-plan: rgba(200, 55, 47, .10);
-  --fill-memory: rgba(24, 122, 106, .10); --fill-mcp: rgba(107, 114, 128, .10);
+  --fill-memory: rgba(24, 122, 106, .10); --fill-skill: rgba(160, 68, 143, .10); --fill-mcp: rgba(107, 114, 128, .10);
+  --fill-think: rgba(29, 78, 216, .10);
   --fill-run: rgba(161, 98, 7, .12); --fill-form: rgba(45, 108, 223, .12);
   --fill-err: rgba(200, 55, 47, .12); --fill-idle: rgba(107, 114, 128, .08);
+  --diff-add: #dafbe1; --diff-del: #ffebe9;
 }
 * { box-sizing: border-box; }
 /* The scrollbar is the one piece of chrome the page does not own: the platform
@@ -101,6 +110,15 @@ header {
 header .grow { flex: 1; }
 header .state { color: var(--dim); font-size: 12px; white-space: nowrap; }
 header .state.warn { color: var(--warn); }
+/* The working indicator: the braille spinner of the terminal client, running
+   while the agent works and gone when it rests. */
+#spin { color: var(--warn); }
+/* The speed readout: the arrow names the direction the tokens move, so the prefill
+   and the decode carry their own hue, and the unit stays in the dim of the line. */
+#speed { display: inline-flex; gap: 6px; align-items: baseline; }
+#speed .rate.up { color: var(--cyan); }
+#speed .rate.down { color: var(--ok); }
+#speed .unit { color: var(--dim); }
 main { flex: 1; display: flex; min-height: 0; }
 #transcript { flex: 1; overflow-y: auto; padding: 12px; overflow-anchor: none; }
 /* The dock is a rail the drag sizes: it never goes under 240px, and the drag
@@ -230,8 +248,9 @@ img.attach {
 .chip.child { --chip: var(--chip-child); --mark: var(--head); --fill: var(--fill-child); }
 .chip.plan { --chip: var(--chip-plan); --mark: var(--err); --fill: var(--fill-plan); }
 .chip.memory { --chip: var(--chip-memory); --mark: var(--ok); --fill: var(--fill-memory); }
+.chip.skill { --chip: var(--chip-skill); --mark: var(--skill); --fill: var(--fill-skill); }
 .chip.mcp { --chip: var(--chip-mcp); --mark: var(--dim); --fill: var(--fill-mcp); }
-.chip.think { --chip: var(--chip-edit); --mark: var(--violet); --fill: var(--fill-edit); }
+.chip.think { --chip: var(--chip-think); --mark: var(--blue); --fill: var(--fill-think); }
 /* A plan call that closes tasks is a green mark, not the red of a plan. */
 .chip.done { --chip: var(--chip-term); --mark: var(--ok); --fill: var(--fill-term); }
 /* A pointer over a chip lifts it to the accent of the page, face and border. */
@@ -295,6 +314,57 @@ dialog#modal::backdrop { background: var(--backdrop); }
 #modal .head span { flex: 1; color: var(--accent); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #modal .body { flex: 1; min-height: 0; overflow: auto; padding: 4px 12px 12px; }
 #modal h4 { margin: 10px 0 4px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+/* The modal is a review surface: the payload of a call is read line by line, so
+   it sits at the density of a code review and not of the transcript. Every block
+   of it is a panel: a head that names the block and its size, the text below. */
+#modal .body { font-size: 12px; }
+#modal .panel {
+  margin: 8px 0; background: var(--sunken);
+  border: 1px solid var(--line-soft); border-radius: var(--radius); overflow: hidden;
+}
+#modal .panel > h4, #modal .panel > summary {
+  display: flex; gap: 8px; align-items: baseline; margin: 0; padding: 4px 8px;
+  color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+  background: var(--panel); border-bottom: 1px solid var(--line-soft);
+}
+#modal .panel > summary { cursor: pointer; list-style: none; }
+#modal .panel > summary::-webkit-details-marker { display: none; }
+#modal .panel > summary .name::before { content: "+ "; color: var(--dim); }
+#modal .panel[open] > summary .name::before { content: "- "; color: var(--accent); }
+#modal .panel .meta {
+  flex: 1; min-width: 0; text-align: right; color: var(--dim); font-size: 10px;
+  text-transform: none; letter-spacing: 0; font-style: normal;
+}
+#modal .panel > pre { margin: 0; padding: 8px 10px; background: none; border: none; border-radius: 0; }
+/* Tool text drawn by columns the way the TUI paints a served row: the number and
+   the anchor in the gutter, the text after them. A row of a diff takes the hue of
+   its marker over the whole row, the way a review tool paints one. */
+#modal .rows { padding: 6px 0; overflow: auto; }
+#modal .rows .row { display: grid; grid-template-columns: max-content max-content 1fr; }
+#modal .rows .no {
+  padding: 0 2px 0 8px; color: var(--dim); text-align: right; user-select: none;
+  white-space: pre;
+}
+#modal .rows .anchor { padding-right: 4px; color: var(--dim); user-select: none; white-space: pre; }
+#modal .rows .txt { padding: 0 8px 0 4px; white-space: pre-wrap; word-break: break-word; }
+#modal .rows .row.plain .txt { grid-column: 1 / -1; }
+#modal .rows .row.add { background: var(--diff-add); }
+#modal .rows .row.add .no { color: var(--ok); }
+#modal .rows .row.del { background: var(--diff-del); }
+#modal .rows .row.del .no { color: var(--err); }
+/* A call that failed: the TUI paints its quiet rows with the hue of the failure,
+   and the modal does the same over the rows the harness served. */
+#modal .rows .row.err { background: var(--fill-err); }
+#modal .rows .row.err .no, #modal .rows .row.err .txt { color: var(--err); }
+/* The head line of an edit result: the counts the harness reports, above the
+   rows it served. */
+#modal .edit .prose {
+  padding: 4px 8px; color: var(--head); background: var(--head-bg);
+  border-bottom: 1px solid var(--line-soft); font-weight: 600;
+}
+/* A failed edit: the head line carries the reason, so it takes the hue of the
+   failure, the way the TUI paints it. */
+#modal .edit .prose.err { color: var(--err); background: var(--fill-err); }
 /* The settings sheet: one row per setting, the control on the right, so the rows
    read as a list of dials and not as a form to fill. */
 .setting { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
@@ -450,7 +520,7 @@ summary { cursor: pointer; color: var(--dim); font-size: 12px; }
 #todo li.active svg { color: var(--accent); animation: chipBreath 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { #todo li.active svg { animation: none; } }
 /* An icon-only button of the header is a square, so the header stays one line of
-   controls of the same height. The theme mark rides it. */
+   controls of the same height. The theme, menu, tab and session marks ride it. */
 header button.icon {
   display: inline-flex; align-items: center; justify-content: center;
   width: 30px; height: 26px; padding: 0;
@@ -547,6 +617,47 @@ header button.icon:hover svg { color: var(--accent); }
 .memory-detail-row { display: flex; gap: 8px; }
 .memory-detail-name { flex: 0 0 84px; color: var(--dim); }
 .memory-detail-value { flex: 1 1 auto; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The rewrite of a record: the fields a human may change, each under its label,
+   posted back under the name the server sent. */
+.memory-edit {
+  font: 400 12px/1.5 var(--sans); margin-top: 6px; padding: 6px 8px; display: flex;
+  flex-direction: column; gap: 6px;
+  border-left: 2px solid var(--accent); border-radius: 4px; background: var(--wash-report);
+}
+.memory-edit-row { display: flex; flex-direction: column; gap: 3px; color: var(--dim); }
+.memory-edit-row input, .memory-edit-row textarea, .memory-edit-row select {
+  font: 400 12px/1.5 var(--sans); color: var(--text); padding: 4px 6px;
+  border: 1px solid var(--line); border-radius: 4px; background: var(--bg);
+}
+.memory-edit-row textarea { min-height: 52px; resize: vertical; }
+.memory-edit-actions { display: flex; gap: 6px; }
+.memory-edit-actions button {
+  font: 500 12px/1 var(--sans); padding: 5px 10px; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer;
+}
+.memory-edit-actions button:hover { border-color: var(--accent); }
+
+/* The skills of the project: one card per skill, the file under the card, and the
+   report the terminal prints folded away under the list. */
+.skills-card {
+  border: 1px solid var(--line); border-left: 3px solid var(--skill);
+  border-radius: 6px; padding: 8px 10px; margin: 8px 0; background: var(--wash-report);
+}
+.skills-title { display: flex; align-items: baseline; gap: 8px; cursor: pointer; user-select: none; }
+.skills-title:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.skills-title::before { content: "+ "; color: var(--dim); }
+.skills-title.open::before { content: "- "; color: var(--skill); }
+.skills-name { font: 600 13px/1.4 var(--sans); color: var(--text); }
+.skills-scope { font: 400 11px/1.4 var(--sans); color: var(--dim); }
+.skills-desc { font: 400 12px/1.5 var(--sans); color: var(--text); margin-top: 2px; }
+.skills-path {
+  font: 400 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--dim);
+  margin-top: 4px; word-break: break-all;
+}
+.skills-body { margin-top: 6px; }
+.skills-report { margin-top: 10px; }
+.skills-report summary { font: 500 12px/1 var(--sans); color: var(--dim); cursor: pointer; }
 </style>
 <script>
 /* The theme is read before the sheet paints: a page that paints dark and then
@@ -569,17 +680,20 @@ header button.icon:hover svg { color: var(--accent); }
   <select id="models" title="model"></select>
   <button id="modelsDefault" class="icon" title="make the selected model the default" aria-label="make the selected model the default"></button>
   <button id="menu" class="icon" title="menu" aria-label="menu"></button>
+  <button id="tab" class="icon" title="open a second window on this agent" aria-label="open a second window on this agent"></button>
   <button id="projects">Project</button>
-  <button id="new">New session</button>
-  <button id="sessions">Sessions</button>
-  <button id="theme" class="icon" title="theme" aria-label="theme"></button>
+  <button id="new" class="icon" title="new session" aria-label="new session"></button>
+  <button id="sessions" class="icon" title="session history" aria-label="session history"></button>
+  <button id="memoryBtn" class="icon" title="project memory inbox" aria-label="project memory inbox"></button>
+  <button id="skillsBtn" class="icon" title="skills of the project" aria-label="skills of the project"></button>
+  <span class="state spin" id="spin" hidden></span>
   <span class="grow"></span>
   <span class="state" id="memory" title="project memory inbox"></span>
   <span class="state" id="speed" title="token rates"></span>
   <span class="state" id="ctx" title="context window"></span>
   <span class="state" id="status">connecting</span>
-  <button id="memoryBtn">Memory</button>
-  <button id="inspector">Inspector</button>
+  <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"></button>
+  <button id="theme" class="icon" title="theme" aria-label="theme"></button>
 </header>
 <main>
   <div id="transcript"></div>
@@ -617,6 +731,16 @@ header button.icon:hover svg { color: var(--accent); }
 // token is handed to the page in the URL the server prints: EventSource cannot
 // set a header, so the same token rides the query string.
 const token = new URLSearchParams(location.search).get("token") || "";
+
+// project is the directory this window works on. The server runs many projects,
+// so a window names the one it addresses: the URL the page was opened with carries
+// it, and a reload opens on the same project.
+const projectParam = new URLSearchParams(location.search).get("project") || "";
+// newWindowParam marks a window that was opened as a new agent. Such a window
+// opens on the project picker: a window that lands on the project of the window
+// that opened it is a second pair of eyes on the session being worked on there,
+// and the address of a window is the only thing that tells the two apart.
+const newWindowParam = new URLSearchParams(location.search).get("new") === "1";
 const $ = (id) => document.getElementById(id);
 const transcript = () => $("transcript");
 // Icons are inline SVG: the page ships no font and no glyph, so every mark a
@@ -632,6 +756,7 @@ const ICONS = {
   list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
   brain: "M9 3a3 3 0 0 0-3 3 3 3 0 0 0-1 5 3 3 0 0 0 2 5 3 3 0 0 0 3 2zM15 3a3 3 0 0 1 3 3 3 3 0 0 1 1 5 3 3 0 0 1-2 5 3 3 0 0 1-3 2z",
   plug: "M9 7V3M15 7V3M7 7h10v3a5 5 0 0 1-5 5 5 5 0 0 1-5-5zM12 15v6",
+  spark: "M10 4l1.6 4.4L16 10l-4.4 1.6L10 16l-1.6-4.4L4 10l4.4-1.6zM17 13l.9 2.1L20 16l-2.1.9L17 19l-.9-2.1L14 16l2.1-.9z",
   check: "M4 12l5 5L20 6",
   drop: "M6 6l12 12M18 6L6 18",
   run: "M8 5l11 7-11 7z",
@@ -646,6 +771,11 @@ const ICONS = {
   moon: "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z",
   auto: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18M12 3a9 9 0 0 1 0 18",
   folder: "M3 6h6l2 2h10v11H3z",
+  tab: "M9 9h11v11H9zM4 15V4h11",
+  plus: "M12 5v14M5 12h14",
+  book: "M12 6C9.8 4.6 6.6 4 4 4v13c2.6 0 5.8.6 8 2 2.2-1.4 5.4-2 8-2V4c-2.6 0-5.8.6-8 2zM12 6v13",
+  history: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2",
+  bug: "M8 8a4 4 0 0 1 4-4h1a4 4 0 0 1 4 4v3a4.5 4.5 0 0 1-9 0zM12 8v9M3.5 10h2.5M18 10h2.5M4 17l2.5-1.5M17.5 15.5L20 17M5.5 4.5L8 6.5M18.5 4.5L16 6.5",
   up: "M12 19V5M5 12l7-7 7 7",
   gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z",
 }
@@ -710,8 +840,10 @@ const TOOL_COLOR = {
 
 // chipColor is the color group of one call. The todo tool names its own hue by
 // the op its arguments carry: a call that closes tasks is a green mark, not the
-// red of a plan being written.
+// red of a plan being written. A read of a skill file is the skill family: the
+// procedure a run followed stands out of the files it read around it.
 function chipColor(name, argsText) {
+  if (skillOf(name, argsText)) return "skill";
   if (name === "todo" && todoOp(argsText) === "done") return "done";
   return TOOL_COLOR[name] || "";
 }
@@ -757,6 +889,9 @@ let stripEl = null;
 let thinkChip = null;
 function command(type, params, id) {
   const body = { id: id || "w" + (++seq), type };
+  // Every command names the project this window works on: one server runs many
+  // projects, and the answer a window reads must be that project's.
+  if (projectRoot) body.project = projectRoot;
   if (params !== undefined) body.params = params;
   return fetch("/command", {
     method: "POST",
@@ -1283,7 +1418,7 @@ function openAssistant() {
 // so thinking runs in sequence with the calls instead of one glued block.
 function thinkingChip() {
   if (thinkChip) return thinkChip;
-  thinkChip = chip("brain", "thinking", payload("thinking", ""), "", "think");
+  thinkChip = chip("spark", "thinking", payload("thinking", ""), "", "think");
   return thinkChip;
 }
 
@@ -1304,9 +1439,11 @@ function closeStream() {
 const full = new Map();
 let payloadSeq = 0;
 
-function payload(title, args) {
+function payload(title, args, name) {
   const key = "p" + (++payloadSeq);
-  full.set(key, { title: title, args: args || "", live: "", result: "" });
+  full.set(key, {
+    title: title, args: args || "", tool: name || "", live: "", result: "", isErr: false,
+  });
   return key;
 }
 
@@ -1547,7 +1684,7 @@ function chip(kind, title, key, label, type, into) {
     },
     done(content, isErr) {
       const data = full.get(key);
-      if (data) data.result = content;
+      if (data) { data.result = content; data.isErr = !!isErr; }
       state.textContent = sizeText(String(content || "").length);
       this.mark(isErr ? "error" : "");
     },
@@ -1601,23 +1738,39 @@ function toolChip(id, name, args, into) {
   const argsText = typeof args === "string" ? args : (args ? JSON.stringify(args) : "");
   const face = faceOf(name, argsText);
   // A tool the page does not list is an MCP call: its own mark and family,
-  // so it does not read as a plain unknown tool.
-  const known = name && TOOL_ICON[name];
-  const made = chip(known || "plug", face.title, payload(face.title, argsText),
-    face.label, known ? chipColor(name, argsText) : "mcp", into);
+  // so it does not read as a plain unknown tool. A read of a skill file takes the
+  // mark of the format: the chip says a procedure was picked, not a file.
+  const mark = skillOf(name, argsText) ? "book" : TOOL_ICON[name];
+  const made = chip(mark || "plug", face.title, payload(face.title, argsText, name),
+    face.label, mark ? chipColor(name, argsText) : "mcp", into);
   made.mark("running");
 
   return made;
 }
 
+// skillOf is the skill a call reads, named the way the catalog names it: a read
+// whose path ends with the one file of the format. The file name is the whole
+// test, so a skill is recognized under every root it may sit in.
+function skillOf(name, argsText) {
+  if (name !== "read") return "";
+  const args = argsOf(argsText);
+  const path = args && typeof args.path === "string" ? args.path : "";
+  if (baseName(path) !== "SKILL.md") return "";
+  const parts = path.replace(/\/+$/, "").split("/");
+
+  return parts.length > 1 ? parts[parts.length - 2] : "";
+}
+
 // faceOf is the face of a call chip: the title line and the label, read off the
-// tool name and the arguments as far as they have arrived.
+// tool name and the arguments as far as they have arrived. A skill read is named
+// by the skill and not by the file every skill shares.
 function faceOf(name, argsText) {
   const tool = name || "tool";
   const args = argsOf(argsText);
+  const skill = skillOf(tool, argsText);
   return {
-    title: tool + " " + brief(name, argsText),
-    label: FILE_TOOL[tool] ? baseName((args && args.path) || "") : (TOOL_ICON[tool] ? "" : tool),
+    title: (skill ? "skill " + skill : tool) + " " + brief(tool, argsText),
+    label: skill || (FILE_TOOL[tool] ? baseName((args && args.path) || "") : (TOOL_ICON[tool] ? "" : tool)),
   };
 }
 
@@ -1716,6 +1869,24 @@ function formingKey(id, name) {
 // scans, the modal carries the args, the live output and the result in full.
 let modalKey = null;
 
+// EDIT_TOOLS are the calls whose result is a status prose plus a served diff: the
+// modal draws the result as the diff the harness served, the way the TUI does.
+const EDIT_TOOLS = {
+  write: true,
+  replace: true,
+  replace_match: true,
+  insert: true,
+  undo_last_change: true,
+};
+
+// MAX_ROWS is the ceiling of a result drawn row by row: the gutter costs a node
+// per row, and a result of a megabyte must not pay for it.
+const MAX_ROWS = 2000;
+
+// ROW_SEP is the bar the harness puts between the anchor of a served row and its
+// text. The page keeps it as a literal, so the sheet ships ASCII only.
+const ROW_SEP = "│";
+
 function openDetail(key) {
   modalKey = key;
   // The tools of the session picker belong to that view alone.
@@ -1724,32 +1895,65 @@ function openDetail(key) {
   $("modal").showModal();
 }
 
+// openPanel opens the one dialog with a title and a builder: a panel of the page -
+// the memory review, the skills of the project - draws itself into it.
+function openPanel(title, build) {
+  $("sessionsDeleteAll").hidden = true;
+  $("modalTitle").textContent = title;
+
+  const body = $("modalBody");
+  body.textContent = "";
+  build(body);
+  $("modal").showModal();
+}
+
 // buildModal fills the modal from the data a chip carries: the args, the live
 // output, the result. The output of a child run is a stream of events, not a
-// text, so it draws the blocks of the run; every other tool keeps the plain form.
+// text, so it draws the blocks of the run; every other tool keeps the plain
+// form. The args of an edit call are folded away once its result is in: the
+// served rows of the result carry the change with the lines the harness served.
 function buildModal() {
   const data = full.get(modalKey);
   if (!data) return;
   const body = $("modalBody");
   body.textContent = "";
-  const textNode = (text) => {
-    if (!text) return null;
-    const pre = document.createElement("pre");
-    pre.textContent = text;
-
-    return pre;
-  };
-  const section = (title, node) => {
+  // panel is one block of the modal: a head that names it and says how much it
+  // holds, the text under it. A folded panel opens as a summary, so the block
+  // hides itself until the reader asks for it.
+  const panel = (title, node, opts) => {
     if (!node) return;
-    const h = document.createElement("h4");
-    h.textContent = title;
-    body.appendChild(h);
-    body.appendChild(node);
+    const o = opts || {};
+    const box = document.createElement(o.fold ? "details" : "div");
+    box.className = "panel";
+    const head = document.createElement(o.fold ? "summary" : "h4");
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = title;
+    head.appendChild(name);
+    if (o.meta) {
+      const meta = document.createElement("i");
+      meta.className = "meta";
+      meta.textContent = o.meta;
+      head.appendChild(meta);
+    }
+    box.appendChild(head);
+    box.appendChild(node);
+    box.open = !o.fold;
+    body.appendChild(box);
   };
-  section("args", textNode(prettyJSON(data.args)));
-  section("output", subHead(data.live) ? subagentPanel(data.live) : textNode(data.live));
-  section("result", textNode(data.result));
-  if (!body.childNodes.length) section("result", textNode("(empty)"));
+  const isEdit = !!EDIT_TOOLS[data.tool];
+  const isErr = !!data.isErr;
+  const argText = argsText(data.tool, data.args);
+  panel("args", textNode(argText), {
+    fold: isEdit && !!data.result,
+    meta: metaOf(argText),
+  });
+  const isRun = subHead(data.live);
+  panel("output", isRun ? subagentPanel(data.live) : rowsBox(data.live, isErr),
+    isRun ? null : { meta: metaOf(data.live) });
+  panel("result", isEdit ? editBox(data.result, isErr) : rowsBox(data.result, isErr),
+    { meta: metaOf(data.result) });
+  if (!body.childNodes.length) panel("result", textNode("(empty)"));
   $("modalTitle").textContent = data.title;
 }
 
@@ -1757,6 +1961,134 @@ function buildModal() {
 // work is worth watching while it works, not only after it settles.
 function refreshModal() {
   if (modalKey && $("modal").open) buildModal();
+}
+
+// metaOf is the size line of a block: how much text it carries, in the head.
+function metaOf(text) {
+  const s = String(text || "");
+  if (!s) return "";
+  return sizeText(s.length) + " · " + s.split("\n").length + " lines";
+}
+
+// argsText is the text of the args block: the command of a bash call, since the
+// command is what the reader came for, and the JSON of every other call.
+function argsText(tool, raw) {
+  if (tool === "bash") {
+    const args = argsOf(raw);
+    if (args && typeof args.command === "string" && args.command) return args.command;
+  }
+  return prettyJSON(raw);
+}
+
+function textNode(text) {
+  if (!text) return null;
+  const pre = document.createElement("pre");
+  pre.className = "plain";
+  pre.textContent = text;
+  return pre;
+}
+
+// rowsBox draws tool text the way the TUI paints it: a row the harness served
+// gets its number and its anchor in the gutter, and a row of a diff takes the
+// hue of its marker. Text the harness never served prints whole, with no gutter.
+function rowsBox(text, isErr) {
+  const s = String(text || "");
+  if (!s) return null;
+  const lines = s.split("\n");
+  if (lines.length > MAX_ROWS) return textNode(s);
+  const box = document.createElement("div");
+  box.className = "rows";
+  const width = numberWidth(lines);
+  for (const line of lines) box.appendChild(rowBox(line, width, isErr));
+  return box;
+}
+
+// rowBox is one row of the box: the columns of a served row, or the whole line
+// of text the harness did not serve.
+function rowBox(line, width, isErr) {
+  const row = servedRow(line);
+  const el = document.createElement("div");
+  const text = document.createElement("span");
+  text.className = "txt";
+  if (!row) {
+    el.className = "row plain" + (isErr ? " err" : "");
+    text.textContent = line;
+    el.appendChild(text);
+    return el;
+  }
+  // A row of a diff keeps the hue of its marker; a row of a call that failed
+  // takes the hue of the failure, the way the TUI colors a failed edit.
+  const kind = row.marker === "+" ? " add" : row.marker === "-" ? " del"
+    : isErr ? " err" : "";
+  el.className = "row" + kind;
+  const no = document.createElement("span");
+  no.className = "no";
+  no.textContent = (row.marker || " ") + row.number.padStart(width, " ") + row.sep;
+  const anchor = document.createElement("span");
+  anchor.className = "anchor";
+  anchor.textContent = row.anchor + ROW_SEP;
+  text.textContent = row.content;
+  el.appendChild(no);
+  el.appendChild(anchor);
+  el.appendChild(text);
+  return el;
+}
+
+// servedRow cuts a row the harness served into its columns: the marker of a
+// diff, the line number, the anchor, the text. Command output and prose do not
+// parse, so they stay text and gain no gutter.
+function servedRow(line) {
+  let body = String(line || "");
+  let marker = "";
+  const head = body.charAt(0);
+  if (head === "+" || head === "-" || head === " ") {
+    marker = head;
+    body = body.slice(1);
+  }
+  const digits = /^[0-9]+/.exec(body);
+  if (!digits) return null;
+  body = body.slice(digits[0].length);
+  const sep = body.charAt(0);
+  if (sep !== ":" && sep !== "-") return null;
+  body = body.slice(1);
+  const anchor = body.slice(0, 5);
+  if (!/^[a-z]{5}$/.test(anchor)) return null;
+  body = body.slice(5);
+  if (!body.startsWith(ROW_SEP)) return null;
+  return { marker: marker, number: digits[0], sep: sep, anchor: anchor, content: body.slice(1) };
+}
+
+// numberWidth is the cell of the number column over a block of rows: the widest
+// number sets it, so every row starts its text at the same column.
+function numberWidth(lines) {
+  let width = 0;
+  for (const line of lines) {
+    const row = servedRow(line);
+    if (row && row.number.length > width) width = row.number.length;
+  }
+  return width;
+}
+
+// editBox draws the result of an edit call: the status prose on its head line,
+// the rows the harness served under it. The parting is the one the TUI makes:
+// the first blank line separates the prose from the diff.
+function editBox(text, isErr) {
+  const s = String(text || "");
+  if (!s) return null;
+  const lines = s.split("\n");
+  const cut = lines.findIndex((line) => line.trim() === "");
+  const prose = lines.slice(0, cut < 0 ? lines.length : cut).join(" ").trim();
+  const box = document.createElement("div");
+  box.className = "edit";
+  if (prose) {
+    const head = document.createElement("div");
+    head.className = "prose" + (isErr ? " err" : "");
+    head.textContent = prose;
+    box.appendChild(head);
+  }
+  const rows = rowsBox((cut < 0 ? [] : lines.slice(cut + 1)).join("\n"), isErr);
+  if (rows) box.appendChild(rows);
+  return box;
 }
 
 const cards = new Map();
@@ -2137,16 +2469,26 @@ function report(title, text) {
 // reading describes the endpoint, not the answer it produced, and a rate that
 // lands mid-turn must not push the transcript around.
 function showSpeed(data) {
-  $("speed").textContent = speedText(data);
+  const el = $("speed");
+  el.textContent = "";
+  if (data.prefill_tok_s > 0) el.appendChild(rateSpan("up", data.prefill_tok_s));
+  if (data.decode_tok_s > 0) el.appendChild(rateSpan("down", data.decode_tok_s));
+  if (!el.childNodes.length) return;
+  const unit = document.createElement("span");
+  unit.className = "unit";
+  unit.textContent = "tok/s";
+  el.appendChild(unit);
 }
 
-// speedText is the rates in the short form: p for prefill, d for decode. A rate
-// the endpoint did not report is left out.
-function speedText(data) {
-  const parts = [];
-  if (data.prefill_tok_s > 0) parts.push("p " + rateText(data.prefill_tok_s));
-  if (data.decode_tok_s > 0) parts.push("d " + rateText(data.decode_tok_s));
-  return parts.length ? parts.join(" ") + " tok/s" : "";
+// rateSpan is one rate of the endpoint. The arrow names the direction the tokens
+// move: up into the model for the prefill, down out of it for the decode, so the
+// two rates tell apart by shape and by hue without a letter to decode.
+function rateSpan(kind, value) {
+  const span = document.createElement("span");
+  span.className = "rate " + kind;
+  span.title = kind === "up" ? "prefill tokens per second" : "decode tokens per second";
+  span.textContent = (kind === "up" ? "\u2191 " : "\u2193 ") + rateText(value);
+  return span;
 }
 
 function rateText(value) {
@@ -2199,7 +2541,7 @@ const memoryTabs = [
 let memoryTab = "inbox";
 
 function showMemoryReview() {
-  openMemoryPanel("Память проекта", (body) => {
+  openPanel("Память проекта", (body) => {
     body.appendChild(memoryTabBar((id) => {
       memoryTab = id;
       showMemoryReview();
@@ -2343,16 +2685,171 @@ function memoryNoteCard(item) {
   const actions = document.createElement("div");
   actions.className = "memory-actions";
 
-  const remove = document.createElement("button");
-  remove.className = "danger";
-  remove.textContent = "Удалить";
-  remove.title = "Стереть запись из памяти проекта; в архив - mem archive";
-  remove.onclick = () => memoryAction("delete", item);
-  actions.appendChild(remove);
+  // The decisions a review owes a stored record, the same the CLI offers:
+  // refresh the hashes, rewrite the text, retire it under a replacement, retire
+  // it for good. A confirm rides only with a stale record: it is the answer to
+  // the mark, and a record without one has nothing to confirm.
+  if (item.reason) {
+    actions.appendChild(memoryButton("Подтвердить",
+      "Записать свежие хеши источников: запись всё ещё про текущий код",
+      () => memoryAction("confirm", item)));
+  }
+  actions.appendChild(memoryButton("Переписать",
+    "Изменить текст записи; запись пройдёт через Gate",
+    () => memoryEditForm(card, item)));
+  actions.appendChild(memoryButton("Заменить",
+    "Пометить запись заменённой другой; файл остаётся",
+    () => memorySupersedeForm(card, item)));
+  actions.appendChild(memoryButton("В архив",
+    "Убрать запись из recall; файл переедет в archive/",
+    () => memoryAction("archive", item)));
+  actions.appendChild(memoryButton("Удалить",
+    "Стереть запись из памяти проекта; обратный ход - В архив",
+    () => memoryAction("delete", item), "danger"));
   card.appendChild(actions);
 
   memoryDetailToggle(card, item);
   return card;
+}
+
+// memoryButton is one action of a card. Every decision of the review is a button
+// of the same shape, so the shape is written once.
+function memoryButton(label, title, onClick, cls) {
+  const button = document.createElement("button");
+  button.textContent = label;
+  button.title = title;
+  button.onclick = onClick;
+  if (cls) button.className = cls;
+
+  return button;
+}
+
+// memorySupersedeForm asks which record replaces this one: an identifier nobody
+// can copy from anywhere is not a choice, so the form lists the active records of
+// the memory by title and the human picks one.
+function memorySupersedeForm(card, item) {
+  const opened = card.querySelector(".memory-replace");
+  if (opened) {
+    opened.remove();
+
+    return;
+  }
+
+  const form = document.createElement("div");
+  form.className = "memory-edit memory-replace";
+  form.textContent = "Читаю записи...";
+  card.appendChild(form);
+
+  command("memory_review", { action: "search", status: "active" }).then((r) => {
+    if (!r.success) {
+      form.textContent = r.error.code + ": " + r.error.message;
+
+      return;
+    }
+    fillMemorySupersede(form, r.data.items || [], item);
+  });
+}
+
+// fillMemorySupersede lists the candidates: every active note but this one, the
+// title first and the identifier after it, so the choice is read and not guessed.
+function fillMemorySupersede(form, items, item) {
+  form.textContent = "";
+
+  const row = document.createElement("label");
+  row.className = "memory-edit-row";
+  const name = document.createElement("span");
+  name.textContent = "заменяет запись";
+  const pick = document.createElement("select");
+  for (const candidate of items) {
+    if (candidate.id === item.id) continue;
+    const option = document.createElement("option");
+    option.value = candidate.id;
+    option.textContent = candidate.title + " [" + candidate.id + "]";
+    pick.appendChild(option);
+  }
+  row.appendChild(name);
+  row.appendChild(pick);
+  form.appendChild(row);
+
+  if (!pick.options.length) {
+    form.textContent = "Активных записей для замены нет.";
+
+    return;
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "memory-edit-actions";
+  const ok = document.createElement("button");
+  ok.textContent = "Заменить";
+  ok.onclick = () => memoryAction("supersede", item, { target: pick.value });
+  const cancel = document.createElement("button");
+  cancel.textContent = "Отменить";
+  cancel.onclick = () => form.remove();
+  actions.appendChild(ok);
+  actions.appendChild(cancel);
+  form.appendChild(actions);
+}
+
+// memoryEditForm is the rewrite of a record: the fields open under their labels,
+// filled from the server, and the same button pressed again closes the form.
+function memoryEditForm(card, item) {
+  const opened = card.querySelector(".memory-edit");
+  if (opened) {
+    opened.remove();
+
+    return;
+  }
+
+  const form = document.createElement("div");
+  form.className = "memory-edit";
+  form.textContent = "Читаю запись...";
+  card.appendChild(form);
+
+  command("memory_review", { action: "detail", recordId: item.id }).then((r) => {
+    if (!r.success) {
+      form.textContent = r.error.code + ": " + r.error.message;
+
+      return;
+    }
+    fillMemoryEdit(form, (r.data.items || [])[0], item);
+  });
+}
+
+// fillMemoryEdit builds one box per editable field and posts the values back
+// under the names the server sent: a form that named the fields of a record on
+// its own would drift from it.
+function fillMemoryEdit(form, detail, item) {
+  form.textContent = "";
+
+  const boxes = [];
+  for (const field of (detail || {}).editable || []) {
+    const row = document.createElement("label");
+    row.className = "memory-edit-row";
+    const name = document.createElement("span");
+    name.textContent = field.label;
+    const box = document.createElement(field.name === "title" ? "input" : "textarea");
+    box.value = field.value || "";
+    boxes.push([field.name, box]);
+    row.appendChild(name);
+    row.appendChild(box);
+    form.appendChild(row);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "memory-edit-actions";
+  const save = document.createElement("button");
+  save.textContent = "Сохранить";
+  save.onclick = () => {
+    const edits = {};
+    for (const [name, box] of boxes) edits[name] = box.value;
+    memoryAction("update", item, { edits });
+  };
+  const cancel = document.createElement("button");
+  cancel.textContent = "Отменить";
+  cancel.onclick = () => form.remove();
+  actions.appendChild(save);
+  actions.appendChild(cancel);
+  form.appendChild(actions);
 }
 
 // drawMemoryState is the state screen: the numbers the memory keeps about
@@ -2532,14 +3029,18 @@ function fillMemoryDetail(box, item) {
   }
 }
 
-// memoryAction runs one decision over one proposal and redraws the panel: a
-// review that does not show its own result is a review the user cannot follow.
+// memoryAction runs one decision over one record and redraws the panel: a review
+// that does not show its own result is a review the user cannot follow. The extra
+// carries what the action aims at beyond the record: the replacement of a
+// supersede, the fields of a rewrite.
 // A record the web wrote is promoted only on an explicit yes, like the CLI's
 // --confirm-web: a page that told the agent to write a memory is not a decision.
-function memoryAction(action, item) {
-  const params = { action: action, recordId: item.id };
+function memoryAction(action, item, extra) {
+  const params = Object.assign({ action: action, recordId: item.id }, extra || {});
   if (action === "promote" && item.origin === "agent-web" && !confirm(
       "Запись написана из веба. Принять её в память проекта?")) return;
+  if (action === "archive" && !confirm(
+      "Убрать запись " + item.id + " из recall? Файл переедет в archive/.")) return;
   if (action === "delete" && !confirm(
       "Удалить запись " + item.id + " из памяти проекта? Файл записи будет стёрт безвозвратно.")) return;
   params.confirmWeb = action === "promote" || action === "delete";
@@ -2548,18 +3049,6 @@ function memoryAction(action, item) {
     meta(r.data.text);
     showMemoryReview();
   });
-}
-
-// openMemoryPanel opens the modal with a title and a builder, the way the chip
-// detail opens it: one dialog, one place a panel is drawn.
-function openMemoryPanel(title, build) {
-  $("sessionsDeleteAll").hidden = true;
-  $("modalTitle").textContent = title;
-
-  const body = $("modalBody");
-  body.textContent = "";
-  build(body);
-  $("modal").showModal();
 }
 
 // refreshMemoryBadge puts the number of proposals in the header: an inbox nobody
@@ -2589,23 +3078,236 @@ function refreshMemoryBadge() {
   });
 }
 
-// projectRoot is the directory behind the project name in the header: the state
-// carries the name, the switch and the project_change event carry the path.
-let projectRoot = "";
+// The skills of the project: the catalog the prompt lists, one card per skill, and
+// the file behind a card. The panel is a thin client over the skills command, so a
+// terminal and a browser read the same catalog.
+function showSkills() {
+  openPanel("Навыки проекта", (body) => {
+    const list = document.createElement("div");
+    list.textContent = "Читаю каталог...";
+    body.appendChild(list);
+    command("skills").then((r) => {
+      if (!r.success) {
+        list.textContent = r.error.code + ": " + r.error.message;
+        return;
+      }
+      drawSkills(body, r.data);
+    });
+  });
+}
+
+// drawSkills fills the panel: the cards of the catalog and, under them, the report
+// the terminal prints - the roots and the files discovery skipped are facts the
+// panel must not swallow. A catalog with no cards is that report alone: it says
+// why no skill is there.
+function drawSkills(body, data) {
+  body.textContent = "";
+  const items = data.items || [];
+  if (!items.length) {
+    body.appendChild(plainBlock(data.text));
+    return;
+  }
+
+  for (const item of items) body.appendChild(skillCard(item));
+  const folded = document.createElement("details");
+  folded.className = "skills-report";
+  const head = document.createElement("summary");
+  head.textContent = "отчёт целиком";
+  folded.appendChild(head);
+  folded.appendChild(plainBlock(data.text));
+  body.appendChild(folded);
+}
+
+// skillCard is one skill: the name, the side it came from, the description the
+// prompt shows and the file the model reads. The title opens the file under the
+// card, the way a memory record opens.
+function skillCard(item) {
+  const card = document.createElement("div");
+  card.className = "skills-card";
+
+  const title = document.createElement("div");
+  title.className = "skills-title";
+  title.setAttribute("role", "button");
+  title.setAttribute("aria-expanded", "false");
+  title.tabIndex = 0;
+  title.title = "показать файл навыка";
+  const name = document.createElement("span");
+  name.className = "skills-name";
+  name.textContent = item.name;
+  const scope = document.createElement("span");
+  scope.className = "skills-scope";
+  scope.textContent = item.scope;
+  title.appendChild(name);
+  title.appendChild(scope);
+  card.appendChild(title);
+
+  const description = document.createElement("div");
+  description.className = "skills-desc";
+  description.textContent = item.description;
+  card.appendChild(description);
+
+  const path = document.createElement("div");
+  path.className = "skills-path";
+  path.textContent = item.path;
+  card.appendChild(path);
+
+  let open = null;
+  let inflight = null;
+  // One read per card: a close and a fast reopen reuse the answer in flight.
+  const toggle = () => {
+    if (open) {
+      open.remove();
+      open = null;
+      title.classList.remove("open");
+      title.setAttribute("aria-expanded", "false");
+      return;
+    }
+
+    open = document.createElement("div");
+    open.className = "skills-body";
+    open.textContent = "Читаю файл...";
+    card.appendChild(open);
+    title.classList.add("open");
+    title.setAttribute("aria-expanded", "true");
+
+    if (!inflight) {
+      inflight = command("skills", { name: item.name }).then((r) => {
+        inflight = null;
+        // A card closed while the answer was in flight has nothing left to fill.
+        if (!open) return;
+        if (!r.success) {
+          open.textContent = r.error.code + ": " + r.error.message;
+          return;
+        }
+        open.textContent = "";
+        open.appendChild(plainBlock(r.data.text));
+      });
+    }
+  };
+  title.onclick = toggle;
+  title.onkeydown = (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      toggle();
+    }
+  };
+
+  return card;
+}
+
+// plainBlock is pre-formatted text in the dialog: a report the server rendered and
+// a skill file are text the page shows as it arrived.
+function plainBlock(text) {
+  const box = document.createElement("pre");
+  box.className = "plain";
+  box.textContent = text || "";
+
+  return box;
+}
+
+// projectRoot is the directory this window works on. It starts from the URL the
+// page was opened with, the state carries the name, and the project picker moves
+// the window to another directory.
+let projectRoot = projectParam;
 // currentModel is the model the agent runs on, kept so a rebuilt list of models
 // keeps pointing at it instead of falling back to the first of the catalog.
 let currentModel = "";
 
-// showProject names the project in the header. The button keeps its folder mark:
-// a control that renamed itself to a bare directory name reads as a label, and
-// the picker disappears from sight. The status line carries the name too, and the
-// tooltip of the button carries the whole path.
+// showProject names the project in the header and in the window title: a browser
+// keeps one tab per project window, and the title is how they tell each other
+// apart. The state of the agent is not part of it: the tab carries that as the
+// color of its disc, where a reader looks first. The button keeps its folder mark:
+// a control that renamed itself to a bare directory name reads as a label, and the
+// picker disappears from sight.
 function showProject(name) {
   const button = $("projects");
   button.textContent = "";
   button.appendChild(icon("folder"));
   button.appendChild(document.createTextNode(name || "Project"));
+  document.title = titleFor(name);
   button.title = projectRoot ? "project: " + projectRoot : "switch the project directory";
+}
+
+// titleFor is the window title: the harness and the project of this window.
+function titleFor(name) {
+  return name ? "ksh - " + name : "ksh";
+}
+
+// TAB_HUE is the disc of a tab: the hue of the run, the hue of the rest, and the
+// hue of news a background tab has for its reader - the three colors the sheet
+// names for a working agent, an idle one and a warning. The value the sheet carries
+// is read at the paint, so a theme repaints the tab the way it repaints the page;
+// the literals here are the fallback for a sheet that names none of them.
+const TAB_HUE = { work: "#9ece6a", rest: "#8b94a3", news: "#e0af68" };
+
+// unseen is the news a tab keeps for a reader who is not looking: the run ended
+// while the window was in the background. unseenOn is the phase of the blink.
+let unseen = false;
+let unseenOn = false;
+// The working indicator carries the same braille frames the terminal client
+// spins: a frame every 100ms while the agent works, and no timer while it rests.
+const spinFrames = ["\u28fe", "\u28fd", "\u28fb", "\u28e7", "\u28f7", "\u28df", "\u28ef", "\u28bf"];
+let spinPhase = 0;
+let spinTimer = null;
+
+function setSpinning(on) {
+  const el = $("spin");
+  if (on && !spinTimer) {
+    spinTimer = setInterval(() => {
+      spinPhase = (spinPhase + 1) % spinFrames.length;
+      el.textContent = spinFrames[spinPhase];
+    }, 100);
+  } else if (!on && spinTimer) {
+    clearInterval(spinTimer);
+    spinTimer = null;
+    spinPhase = 0;
+  }
+  el.hidden = !on;
+  if (on) el.textContent = spinFrames[spinPhase];
+}
+let unseenTimer = null;
+
+// paintFavicon puts the state of the agent on the disc of the tab. The mark is an
+// inline SVG behind a data URL: the page ships no image file and fetches none, so
+// the browser is handed the picture the page is painted with.
+function paintFavicon() {
+  const vars = getComputedStyle(document.documentElement);
+  const news = unseen && unseenOn;
+  const want = running ? "work" : (news ? "news" : "rest");
+  const hue = vars.getPropertyValue(running ? "--ok" : (news ? "--warn" : "--dim")).trim()
+    || TAB_HUE[want];
+  $("favicon").href = "data:image/svg+xml," + encodeURIComponent(
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+    + "<circle cx='8' cy='8' r='7' fill='" + hue + "'/></svg>");
+}
+
+// markUnseen is the call a finished run makes on a background tab: the disc
+// alternates between the hue of the news and the plain one, so the tab moves in the
+// shelf and the reader comes back to the answer. The title is left alone: a
+// blinking title is a title nobody can read, and the disc is where a reader looks
+// first. The blink rides a page timer, and a browser throttles the timers of a
+// hidden page, so the steady mark is the part that always lands and the blink is
+// what a recently hidden tab adds on top.
+function markUnseen() {
+  if (unseen) return;
+  unseen = true;
+  unseenOn = true;
+  unseenTimer = setInterval(() => {
+    unseenOn = !unseenOn;
+    paintFavicon();
+  }, 1000);
+  paintFavicon();
+}
+
+// clearUnseen is the reader coming back to the tab: the blink stops and the disc
+// takes the state of the agent back.
+function clearUnseen() {
+  if (!unseen) return;
+  unseen = false;
+  unseenOn = false;
+  clearInterval(unseenTimer);
+  unseenTimer = null;
+  paintFavicon();
 }
 
 function refreshState() {
@@ -2617,15 +3319,17 @@ function refreshState() {
     // read is what keeps the mark on the model the agent actually uses.
     currentModel = s.model || currentModel;
     if (currentModel) $("models").value = currentModel;
+    setSpinning(s.running);
     $("runstate").className = "dot" + (s.running ? " on" : "");
     showProject(s.project);
+    paintFavicon();
+    // The name of the project and the session file live in the button and in the
+    // title, so the status line carries only the state of the run.
     $("status").textContent = [
-      s.project,
       s.running ? "running" : "idle",
       s.steer ? "steer " + s.steer : "",
       s.follow_up ? "queue " + s.follow_up : "",
       s.usage ? "tok " + (s.usage.prompt_tokens || 0) + "/" + (s.usage.completion_tokens || 0) : "",
-      s.session_path ? s.session_path.split("/").pop() : "",
     ].filter(Boolean).join("  |  ");
   });
 }
@@ -2777,7 +3481,7 @@ function runSlash(line) {
     case "bash": stream("bash", { command: args }); break;
     case "rtk": command("rtk", { action: args }).then(done); break;
     case "doctor": command("doctor", { action: args }).then(done); break;
-    case "skills": command("skills", { name: args }).then(done); break;
+    case "skills": (args ? command("skills", { name: args }).then(done) : showSkills()); break;
     case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
     case "remember":
@@ -2792,6 +3496,7 @@ function runSlash(line) {
     case "delete": deleteSlash(args); break;
     case "delete-all": deleteAllSessions(); break;
     case "abort": command("abort").then(refreshState); break;
+    case "usage": command("usage").then(done); break;
     case "help": report("/help", slash.map((s) => "/" + s.name + (s.args ? " " + s.args : "") + " - " + s.help).join("\n")); break;
     case "quit": meta("close this tab to quit"); break;
     default: meta("/" + name + " is not wired in this client");
@@ -2890,9 +3595,11 @@ function mentionRows(prefix) {
 }
 
 // mentionScope is the directory a prefix names and the part of it still being
-// typed. Only a prefix that reaches out of the project names one: "~" is the home,
-// "/" the disk, ".." the directory above, and every other prefix is a fragment of
-// a project path the project list already covers.
+// typed. The directory carries its trailing slash even when the typed prefix has
+// none: a row is cut by it, so "~" cuts the mark and not the first character of
+// the path. Only a prefix that reaches out of the project names one: "~" is the
+// home, "/" the disk, ".." the directory above, and every other prefix is a
+// fragment of a project path the project list already covers.
 function mentionScope(prefix) {
   const outside = prefix.startsWith("~") || prefix.startsWith("/") || mentionWalksUp(prefix);
   if (!outside) return null;
@@ -2900,7 +3607,7 @@ function mentionScope(prefix) {
   const cut = prefix.lastIndexOf("/");
 
   return cut < 0
-    ? { dir: prefix, base: "" }
+    ? { dir: prefix + "/", base: "" }
     : { dir: prefix.slice(0, cut + 1), base: prefix.slice(cut + 1) };
 }
 
@@ -2971,8 +3678,8 @@ function mentionCandidates(files) {
 // rankMention orders the candidates against the typed prefix: a path that starts
 // with it beats one that merely contains it, and a subsequence match ranks last.
 // The popup shows a few rows, so the ranking is what a short prefix shows. The
-// label is the path with the directory being typed taken off, so a row reads as
-// the choice it is and not as the path the reader already wrote.
+// label is the path with the typed directory taken off, so a row reads as the
+// choice it is and not as the path the reader already wrote.
 function rankMention(files, prefix, dir) {
   const ranked = [];
   files.forEach((path) => {
@@ -2984,9 +3691,18 @@ function rankMention(files, prefix, dir) {
 
   return ranked.slice(0, MENTION_ROWS).map((row) => ({
     value: row.path,
-    label: dir ? row.path.slice(dir.length) : row.path,
+    label: mentionLabel(row.path, dir),
     dir: row.path.endsWith("/"),
   }));
+}
+
+// mentionLabel is the text of a row: the path with the typed directory taken off,
+// which is the part of it the draft does not show yet. A listing that spells its
+// paths another way than the typed directory names them - a prefix that walks
+// above the project is answered with bare names - keeps the whole path, because
+// the draft has written no prefix of it to cut.
+function mentionLabel(path, dir) {
+  return dir && path.startsWith(dir) ? path.slice(dir.length) : path;
 }
 
 // mentionScore is the match rank of a prefix against a path: 3 for a path that
@@ -3321,7 +4037,10 @@ function newSession() {
 // showProjects is the project picker: the recents of this install and the
 // directories of the browsed path, each under its own heading. One click opens a
 // directory as the project; the mark beside the row walks into the directory
-// instead.
+// instead, and the mark on a recent row takes that row out of the list. A window
+// that was opened as a new agent opens on this picker, and its note says so: the
+// server opens a picked directory beside the projects that run, so the pick of a
+// directory is the pick of an agent of this window's own.
 function showProjects(path) {
   return command("list_projects", { path: path || "" }).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
@@ -3330,16 +4049,18 @@ function showProjects(path) {
     const dirs = data.dirs || [];
     const body = $("modalBody");
     body.textContent = "";
-    body.appendChild(noteRow("open project: " + data.root + (running ? " - a turn is running" : "")));
+    body.appendChild(noteRow(newWindowParam
+      ? "pick a project for this window: the server opens it beside the running ones"
+      : "open project: " + data.root));
     if (recent.length) {
       body.appendChild(sectionTitle("recent"));
       recent.forEach((ref) => body.appendChild(
-        projectRow(ref.path, ref.name, ref.name + (ref.active ? " (open)" : (ref.exists ? "" : " (missing)")), ref.active)));
+        projectRow(ref.path, ref.name, ref.name + (ref.active ? " (open)" : (ref.exists ? "" : " (missing)")), ref.active, data.at, true)));
     }
     body.appendChild(sectionTitle("directories in " + data.at));
     if (data.parent) body.appendChild(upRow(data.parent));
     dirs.forEach((dir) => body.appendChild(
-      projectRow(dir.path, dir.name, dir.project ? "project" : "", false)));
+      projectRow(dir.path, dir.name, dir.project ? "project" : "", false, data.at)));
     if (!dirs.length && !recent.length) {
       body.appendChild(noteRow("no directories to pick here"));
     }
@@ -3351,14 +4072,16 @@ function showProjects(path) {
 
 // projectRow is one pickable directory: its title is the name to read, its facts
 // line the full path and what marks it. The row is a container and not a button:
-// the mark that walks into a directory sits beside the one that opens it.
-function projectRow(path, name, note, active) {
+// the mark that walks into a directory sits beside the one that opens it. A row of
+// the recents carries one more mark, which takes the row out of the list. A row
+// stays openable while a turn runs: the server opens the picked directory beside
+// the projects that work, so a turn of this window is no reason to refuse a pick.
+function projectRow(path, name, note, active, at, recent) {
   const row = mk("div", "session" + (active ? " active" : ""));
   row.title = path;
 
   const open = mk("button", "open");
   open.type = "button";
-  open.disabled = running;
 
   const title = mk("span", "title");
   title.textContent = name;
@@ -3382,7 +4105,29 @@ function projectRow(path, name, note, active) {
   dive.onclick = () => showProjects(path);
   row.appendChild(dive);
 
+  if (recent) {
+    const drop = mk("button", "kill");
+    drop.type = "button";
+    drop.title = "remove from the recent projects";
+    drop.setAttribute("aria-label", "remove from the recent projects");
+    drop.appendChild(icon("drop"));
+    drop.onclick = () => forgetProject(path, at);
+    row.appendChild(drop);
+  }
+
   return row;
+}
+
+// forgetProject takes one row out of the recent-project list of this install. The
+// directory on disk is left alone, so the ask names the list and not the folder.
+// The picker opens on the same directory the row was read from.
+function forgetProject(path, at) {
+  if (!window.confirm("Remove this project from the recent list?\nThe directory is not deleted.\n" + path)) return;
+  command("forget_project", { path: path }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    meta("removed from the recent projects: " + path);
+    showProjects(at);
+  });
 }
 
 // upRow is the way back: the parent of the browsed directory, which is a place to
@@ -3408,16 +4153,50 @@ function upRow(parent) {
   return row;
 }
 
-// setProject moves the whole app to another project directory: the model catalog,
-// the system prompt and the session file are that directory's from the answer on,
-// so the page reloads everything it shows.
+// setProject moves this window to another project directory. The server opens that
+// directory beside the projects it already runs - a window that is reading another
+// project is left alone - and the window addresses its own commands to the new one:
+// the model catalog, the system prompt and the session file are that directory's
+// from the answer on, so the page reloads everything it shows.
 function setProject(path) {
   return command("set_project", { path: path }).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
     projectRoot = r.data.root;
+    keepProjectInUrl();
     loadModels();
+    listen();
     startSession("project: " + r.data.root);
   });
+}
+
+// newWindowURL is the address of a window opened as a new agent: this page, its
+// token and its project, with the mark that opens the project picker on arrival. A
+// window opened on the project of the window that opened it is a second pair of
+// eyes on the session being worked on there, and a new agent needs a project of its
+// own, which the server opens beside the running ones.
+function newWindowURL() {
+  const url = new URL(location.href);
+  url.searchParams.set("new", "1");
+  return url.href;
+}
+
+// startNewWindow is the first move of a window that came as a new agent: the picker
+// stands open at once. The mark leaves the address with it, so a reload of the
+// window is a plain reload and not a second ask.
+function startNewWindow() {
+  const url = new URL(location.href);
+  url.searchParams.delete("new");
+  history.replaceState(null, "", url);
+  showProjects();
+}
+
+// keepProjectInUrl writes the project of this window into the address, so a reload
+// of the page opens on the same project and a copied link opens on it too.
+function keepProjectInUrl() {
+  const url = new URL(location.href);
+  if (projectRoot) url.searchParams.set("project", projectRoot);
+  else url.searchParams.delete("project");
+  history.replaceState(null, "", url);
 }
 
 // showMenu is the settings sheet: the language template of the project's system
@@ -3673,6 +4452,8 @@ function applyTheme() {
   mark.textContent = "";
   mark.appendChild(icon(THEME_MARK[theme]));
   mark.title = "theme: " + theme + " (click to change)";
+  // The tab disc takes its hue from the sheet, so a theme change repaints it too.
+  paintFavicon();
   keep("ksh.theme", theme);
 }
 
@@ -3713,11 +4494,24 @@ $("send").appendChild(icon("send"));
 $("abort").appendChild(icon("stop"));
 $("attach").appendChild(icon("clip"));
 $("modalClose").appendChild(icon("close"));
-$("sessionsDeleteAll").appendChild(icon("trash"));
+// The mark of a new window: the control opens a second tab on this same agent,
+// so it carries the glyph of a window beside a window.
+$("tab").appendChild(icon("tab"));
 // The header mark beside the model select stores the pick as the default of the
 // global catalog: the next run without --model opens on it.
 $("modelsDefault").appendChild(icon("check"));
 $("menu").appendChild(icon("gear"));
+// The two session controls are marks, not words: a plus opens a session, the
+// arrow circling a clock opens the list of the ones that were.
+$("new").appendChild(icon("plus"));
+$("sessions").appendChild(icon("history"));
+// The request inspector is a mark, not a word: the bug says what it digs out.
+$("inspector").appendChild(icon("bug"));
+// The memory review is a mark too: the brain is the mark the memory tools carry.
+$("memoryBtn").appendChild(icon("brain"));
+// The skills of the project are a mark too: the book is the mark a skill carries
+// on its chip and on its card.
+$("skillsBtn").appendChild(icon("book"));
 $("send").onclick = submit;
 // The @ popup owns the arrows, enter, tab and escape while it is open, and the
 // draft owns every other key: the popup takes a key only when it answers it.
@@ -3734,6 +4528,10 @@ $("abort").onclick = () => command("abort").then(refreshState);
 $("attach").onclick = () => $("image").click();
 $("image").onchange = showAttachCount;
 $("new").onclick = newSession;
+// A new window is this page with the same token: one process runs many windows, so
+// the new one is opened to pick a project of its own and becomes an agent of its
+// own, not a second pair of eyes on the session this window works on.
+$("tab").onclick = () => window.open(newWindowURL(), "_blank");
 $("sessions").onclick = showSessions;
 $("projects").onclick = () => showProjects();
 $("sessionsDeleteAll").onclick = deleteAllSessions;
@@ -3752,17 +4550,29 @@ $("modelsDefault").onclick = () => command("set_model", { model: $("models").val
 });
 $("memoryBtn").onclick = showMemoryReview;
 $("memory").onclick = showMemoryReview;
+$("skillsBtn").onclick = showSkills;
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
+// A click on the backdrop lands on the dialog itself; a click on the panel
+// bubbles from a child, so only the dialog target closes it.
+$("modal").onclick = (e) => { if (e.target === $("modal")) $("modal").close(); };
 applyTheme();
 splitter("splitDock", "dock");
 splitter("splitFoot", "foot");
 
 // The stream carries everything the agent does. The server keeps no per-connection
 // history to replay, so a reconnect keeps the transcript it has and a gap is
-// closed only by a reload.
+// closed only by a reload. It is the stream of one project: a server runs many, and
+// a window reads the events of the project it works on.
+let source = null;
+
+// listen opens the event stream of this window's project and closes the stream of
+// the project it worked on before, so a window follows its own project.
 function listen() {
-  const source = new EventSource("/events?token=" + encodeURIComponent(token));
+  if (source) source.close();
+  let url = "/events?token=" + encodeURIComponent(token);
+  if (projectRoot) url += "&project=" + encodeURIComponent(projectRoot);
+  source = new EventSource(url);
   source.onopen = () => { $("status").textContent = "connected"; refreshState(); };
   source.onerror = () => { $("status").textContent = "reconnecting"; closeStream(); };
 
@@ -3845,6 +4655,9 @@ function apply(event) {
       // call that started without an answer was cut short with the run.
       sealForming();
       sealRunning();
+      // A run that ends with no reader on this tab leaves the tab asking for one:
+      // the answer is ready, and the disc of the tab is where a reader looks.
+      if (document.hidden) markUnseen();
       break;
     case "turn_end":
     case "agent_settled":
@@ -3860,15 +4673,32 @@ function apply(event) {
       refreshState();
       break;
     case "project_change":
-      // The header names the project the agent runs on: a switch made in another
-      // tab reaches this one as an event, and the label follows it.
-      projectRoot = data.root || "";
+      // A server that runs many projects never moves a project under a window, so
+      // this event only renames the header: the window keeps working on the project
+      // it addressed, and the address of a window is its own to change.
       showProject(data.project);
       break;
     default:
       break;
   }
 }
+
+// A window closed over a running turn leaves the turn with no reader, so the
+// browser is asked for its leave dialog while the agent works. The page cannot
+// write the words of that dialog: the browser owns them, and the page only says
+// that leaving now costs something, and the returnValue assignment is the legacy
+// form a Safari still asks for. An idle window closes without a question.
+window.addEventListener("beforeunload", (e) => {
+  if (!running) return;
+  e.preventDefault();
+  e.returnValue = "";
+});
+
+// The news a background tab was keeping is over the moment the reader returns: the
+// blink stops, and the disc of the tab goes back to the state of the agent.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) clearUnseen();
+});
 
 loadHistory();
 loadModels();
@@ -3877,6 +4707,10 @@ refreshState();
 refreshCtx();
 refreshMemoryBadge();
 listen();
+// A window opened as a new agent goes straight to the project picker: staying on
+// the project of the window that opened it is a second pair of eyes on a session
+// that window is working on, not a new agent.
+if (newWindowParam) startNewWindow();
 setInterval(refreshState, 5000);
 setInterval(tickSlow, 1000);
 </script>

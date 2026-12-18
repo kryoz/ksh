@@ -48,6 +48,13 @@ type RTKReporter interface {
 	RTK(ctx context.Context, action string) (json.RawMessage, error)
 }
 
+// UsageReporter answers the /usage command: the token spend of the open
+// session. It is the app's method, injected so the transport does not import
+// the app.
+type UsageReporter interface {
+	Usage() (json.RawMessage, error)
+}
+
 // Researcher answers the /research command: one child run on the parent's
 // prefix. It is the app's method, injected so the transport does not import the
 // app.
@@ -89,6 +96,8 @@ type ModelCatalog interface {
 type ProjectSwitcher interface {
 	ListProjects(path string) (json.RawMessage, error)
 	SetProject(path string) (json.RawMessage, error)
+	// ForgetProject drops one root from the recent-project list of the install.
+	ForgetProject(path string) (json.RawMessage, error)
 }
 
 // Settings answers the settings commands: the language template of the open
@@ -131,6 +140,8 @@ type Deps struct {
 	Memory MemoryWriter
 	// Skills answers the /skills command: the skills of the open project.
 	Skills SkillReporter
+	// Usage answers the /usage command: the token spend of the open session.
+	Usage UsageReporter
 }
 
 // MemoryWriter answers the /remember command. It is the app's method, injected
@@ -188,6 +199,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.listProjects(cmd)
 	case protocol.CmdSetProject:
 		return d.setProject(cmd)
+	case protocol.CmdForgetProject:
+		return d.forgetProject(cmd)
 	case protocol.CmdGetSettings:
 		return d.settings()
 	case protocol.CmdSetLang:
@@ -204,6 +217,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.runResearch(ctx, cmd, sink)
 	case protocol.CmdSkills:
 		return d.skills(ctx, cmd)
+	case protocol.CmdUsage:
+		return d.usage()
 	case protocol.CmdRemember:
 		return d.remember(ctx, cmd)
 	case protocol.CmdMemoryReview:
@@ -399,10 +414,10 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
 			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdDoctor, protocol.CmdResearch,
-			protocol.CmdDetectLang, protocol.CmdListProjects, protocol.CmdSetProject,
+			protocol.CmdDetectLang, protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject,
 			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetEffort, protocol.CmdRemember,
 			protocol.CmdMemoryReview,
-			protocol.CmdSkills,
+			protocol.CmdSkills, protocol.CmdUsage,
 			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
 			protocol.CmdResumeSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
 		},
@@ -488,6 +503,29 @@ func (d *Dispatcher) setProject(cmd protocol.Command) (any, string, string) {
 	report, err := d.deps.Project.SetProject(params.Path)
 	if err != nil {
 		return nil, "set_project_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// forgetProject answers the picker's remove: one root leaves the recent-project
+// list of this install. The directory on disk is not touched, so no running turn
+// is in the way and the command is never busy.
+func (d *Dispatcher) forgetProject(cmd protocol.Command) (any, string, string) {
+	if d.deps.Project == nil {
+		return nil, "unsupported", "project selection is not available in this server"
+	}
+	params, code, message := projectParams(cmd)
+	if code != "" {
+		return nil, code, message
+	}
+	if params.Path == "" {
+		return nil, "bad_params", "path is required"
+	}
+
+	report, err := d.deps.Project.ForgetProject(params.Path)
+	if err != nil {
+		return nil, "forget_project_failed", err.Error()
 	}
 
 	return json.RawMessage(report), "", ""
@@ -597,6 +635,21 @@ func (d *Dispatcher) skills(ctx context.Context, cmd protocol.Command) (any, str
 	report, err := d.deps.Skills.Skills(ctx, params.Name)
 	if err != nil {
 		return nil, "skills_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// usage answers the usage command: the token spend of the open session. Like
+// skills, the report is pre-rendered text with the same totals as rows.
+func (d *Dispatcher) usage() (any, string, string) {
+	if d.deps.Usage == nil {
+		return nil, "unsupported", "usage reporting is not available in this server"
+	}
+
+	report, err := d.deps.Usage.Usage()
+	if err != nil {
+		return nil, "usage_failed", err.Error()
 	}
 
 	return json.RawMessage(report), "", ""

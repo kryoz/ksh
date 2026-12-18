@@ -4,9 +4,11 @@
 const full = new Map();
 let payloadSeq = 0;
 
-function payload(title, args) {
+function payload(title, args, name) {
   const key = "p" + (++payloadSeq);
-  full.set(key, { title: title, args: args || "", live: "", result: "" });
+  full.set(key, {
+    title: title, args: args || "", tool: name || "", live: "", result: "", isErr: false,
+  });
   return key;
 }
 
@@ -247,7 +249,7 @@ function chip(kind, title, key, label, type, into) {
     },
     done(content, isErr) {
       const data = full.get(key);
-      if (data) data.result = content;
+      if (data) { data.result = content; data.isErr = !!isErr; }
       state.textContent = sizeText(String(content || "").length);
       this.mark(isErr ? "error" : "");
     },
@@ -301,22 +303,38 @@ function toolChip(id, name, args, into) {
   const argsText = typeof args === "string" ? args : (args ? JSON.stringify(args) : "");
   const face = faceOf(name, argsText);
   // A tool the page does not list is an MCP call: its own mark and family,
-  // so it does not read as a plain unknown tool.
-  const known = name && TOOL_ICON[name];
-  const made = chip(known || "plug", face.title, payload(face.title, argsText),
-    face.label, known ? chipColor(name, argsText) : "mcp", into);
+  // so it does not read as a plain unknown tool. A read of a skill file takes the
+  // mark of the format: the chip says a procedure was picked, not a file.
+  const mark = skillOf(name, argsText) ? "book" : TOOL_ICON[name];
+  const made = chip(mark || "plug", face.title, payload(face.title, argsText, name),
+    face.label, mark ? chipColor(name, argsText) : "mcp", into);
   made.mark("running");
 
   return made;
 }
 
+// skillOf is the skill a call reads, named the way the catalog names it: a read
+// whose path ends with the one file of the format. The file name is the whole
+// test, so a skill is recognized under every root it may sit in.
+function skillOf(name, argsText) {
+  if (name !== "read") return "";
+  const args = argsOf(argsText);
+  const path = args && typeof args.path === "string" ? args.path : "";
+  if (baseName(path) !== "SKILL.md") return "";
+  const parts = path.replace(/\/+$/, "").split("/");
+
+  return parts.length > 1 ? parts[parts.length - 2] : "";
+}
+
 // faceOf is the face of a call chip: the title line and the label, read off the
-// tool name and the arguments as far as they have arrived.
+// tool name and the arguments as far as they have arrived. A skill read is named
+// by the skill and not by the file every skill shares.
 function faceOf(name, argsText) {
   const tool = name || "tool";
   const args = argsOf(argsText);
+  const skill = skillOf(tool, argsText);
   return {
-    title: tool + " " + brief(name, argsText),
-    label: FILE_TOOL[tool] ? baseName((args && args.path) || "") : (TOOL_ICON[tool] ? "" : tool),
+    title: (skill ? "skill " + skill : tool) + " " + brief(tool, argsText),
+    label: skill || (FILE_TOOL[tool] ? baseName((args && args.path) || "") : (TOOL_ICON[tool] ? "" : tool)),
   };
 }

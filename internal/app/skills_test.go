@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/kryoz/ksh/internal/app"
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/skills"
 )
 
 // TestAppSkillsReportsTheCatalog covers the /skills command end to end: the
@@ -47,6 +49,24 @@ func TestAppSkillsReportsTheCatalog(t *testing.T) {
 		t.Fatalf("report has no skill file text:\n%s", one)
 	}
 
+	// The catalog travels as records too: a panel draws the name, the side the
+	// skill came from, the description and the file the model reads. A named
+	// skill is one file, so it carries no list.
+	report := skillsReport(t, application, "")
+	if len(report.Items) != 1 {
+		t.Fatalf("catalog report carries %d items, want 1", len(report.Items))
+	}
+	item := report.Items[0]
+	if item.Name != "deploy" || item.Scope != skills.ScopeProject || item.Description != "Ship the project" {
+		t.Fatalf("catalog item = %+v", item)
+	}
+	if want := filepath.Join(skillDir, skills.FileName); item.Path != want {
+		t.Fatalf("catalog item path = %q, want %q", item.Path, want)
+	}
+	if named := skillsReport(t, application, "deploy"); len(named.Items) != 0 {
+		t.Fatalf("named report carries %d items, want none", len(named.Items))
+	}
+
 	// The catalog is prompt bytes: it rides the pinned tooling note, so the
 	// model is told which files exist without paying for their bodies.
 	plan, err := application.Agent.Compiler().Compile(nil, nil, "")
@@ -58,20 +78,25 @@ func TestAppSkillsReportsTheCatalog(t *testing.T) {
 	}
 }
 
-// skillsText runs the skills command of the app and returns its report text.
-func skillsText(t *testing.T, application *app.App, name string) string {
+// skillsReport runs the skills command of the app and returns the whole report.
+func skillsReport(t *testing.T, application *app.App, name string) protocol.SkillsReport {
 	t.Helper()
 
 	raw, err := application.Skills(context.Background(), name)
 	if err != nil {
 		t.Fatalf("Skills(%q) error = %v", name, err)
 	}
-	var data struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(raw, &data); err != nil {
+	var report protocol.SkillsReport
+	if err := json.Unmarshal(raw, &report); err != nil {
 		t.Fatalf("decoding the report: %v", err)
 	}
 
-	return data.Text
+	return report
+}
+
+// skillsText runs the skills command of the app and returns its report text.
+func skillsText(t *testing.T, application *app.App, name string) string {
+	t.Helper()
+
+	return skillsReport(t, application, name).Text
 }

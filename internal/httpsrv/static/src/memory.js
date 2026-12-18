@@ -14,7 +14,7 @@ const memoryTabs = [
 let memoryTab = "inbox";
 
 function showMemoryReview() {
-  openMemoryPanel("Память проекта", (body) => {
+  openPanel("Память проекта", (body) => {
     body.appendChild(memoryTabBar((id) => {
       memoryTab = id;
       showMemoryReview();
@@ -158,16 +158,171 @@ function memoryNoteCard(item) {
   const actions = document.createElement("div");
   actions.className = "memory-actions";
 
-  const remove = document.createElement("button");
-  remove.className = "danger";
-  remove.textContent = "Удалить";
-  remove.title = "Стереть запись из памяти проекта; в архив - mem archive";
-  remove.onclick = () => memoryAction("delete", item);
-  actions.appendChild(remove);
+  // The decisions a review owes a stored record, the same the CLI offers:
+  // refresh the hashes, rewrite the text, retire it under a replacement, retire
+  // it for good. A confirm rides only with a stale record: it is the answer to
+  // the mark, and a record without one has nothing to confirm.
+  if (item.reason) {
+    actions.appendChild(memoryButton("Подтвердить",
+      "Записать свежие хеши источников: запись всё ещё про текущий код",
+      () => memoryAction("confirm", item)));
+  }
+  actions.appendChild(memoryButton("Переписать",
+    "Изменить текст записи; запись пройдёт через Gate",
+    () => memoryEditForm(card, item)));
+  actions.appendChild(memoryButton("Заменить",
+    "Пометить запись заменённой другой; файл остаётся",
+    () => memorySupersedeForm(card, item)));
+  actions.appendChild(memoryButton("В архив",
+    "Убрать запись из recall; файл переедет в archive/",
+    () => memoryAction("archive", item)));
+  actions.appendChild(memoryButton("Удалить",
+    "Стереть запись из памяти проекта; обратный ход - В архив",
+    () => memoryAction("delete", item), "danger"));
   card.appendChild(actions);
 
   memoryDetailToggle(card, item);
   return card;
+}
+
+// memoryButton is one action of a card. Every decision of the review is a button
+// of the same shape, so the shape is written once.
+function memoryButton(label, title, onClick, cls) {
+  const button = document.createElement("button");
+  button.textContent = label;
+  button.title = title;
+  button.onclick = onClick;
+  if (cls) button.className = cls;
+
+  return button;
+}
+
+// memorySupersedeForm asks which record replaces this one: an identifier nobody
+// can copy from anywhere is not a choice, so the form lists the active records of
+// the memory by title and the human picks one.
+function memorySupersedeForm(card, item) {
+  const opened = card.querySelector(".memory-replace");
+  if (opened) {
+    opened.remove();
+
+    return;
+  }
+
+  const form = document.createElement("div");
+  form.className = "memory-edit memory-replace";
+  form.textContent = "Читаю записи...";
+  card.appendChild(form);
+
+  command("memory_review", { action: "search", status: "active" }).then((r) => {
+    if (!r.success) {
+      form.textContent = r.error.code + ": " + r.error.message;
+
+      return;
+    }
+    fillMemorySupersede(form, r.data.items || [], item);
+  });
+}
+
+// fillMemorySupersede lists the candidates: every active note but this one, the
+// title first and the identifier after it, so the choice is read and not guessed.
+function fillMemorySupersede(form, items, item) {
+  form.textContent = "";
+
+  const row = document.createElement("label");
+  row.className = "memory-edit-row";
+  const name = document.createElement("span");
+  name.textContent = "заменяет запись";
+  const pick = document.createElement("select");
+  for (const candidate of items) {
+    if (candidate.id === item.id) continue;
+    const option = document.createElement("option");
+    option.value = candidate.id;
+    option.textContent = candidate.title + " [" + candidate.id + "]";
+    pick.appendChild(option);
+  }
+  row.appendChild(name);
+  row.appendChild(pick);
+  form.appendChild(row);
+
+  if (!pick.options.length) {
+    form.textContent = "Активных записей для замены нет.";
+
+    return;
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "memory-edit-actions";
+  const ok = document.createElement("button");
+  ok.textContent = "Заменить";
+  ok.onclick = () => memoryAction("supersede", item, { target: pick.value });
+  const cancel = document.createElement("button");
+  cancel.textContent = "Отменить";
+  cancel.onclick = () => form.remove();
+  actions.appendChild(ok);
+  actions.appendChild(cancel);
+  form.appendChild(actions);
+}
+
+// memoryEditForm is the rewrite of a record: the fields open under their labels,
+// filled from the server, and the same button pressed again closes the form.
+function memoryEditForm(card, item) {
+  const opened = card.querySelector(".memory-edit");
+  if (opened) {
+    opened.remove();
+
+    return;
+  }
+
+  const form = document.createElement("div");
+  form.className = "memory-edit";
+  form.textContent = "Читаю запись...";
+  card.appendChild(form);
+
+  command("memory_review", { action: "detail", recordId: item.id }).then((r) => {
+    if (!r.success) {
+      form.textContent = r.error.code + ": " + r.error.message;
+
+      return;
+    }
+    fillMemoryEdit(form, (r.data.items || [])[0], item);
+  });
+}
+
+// fillMemoryEdit builds one box per editable field and posts the values back
+// under the names the server sent: a form that named the fields of a record on
+// its own would drift from it.
+function fillMemoryEdit(form, detail, item) {
+  form.textContent = "";
+
+  const boxes = [];
+  for (const field of (detail || {}).editable || []) {
+    const row = document.createElement("label");
+    row.className = "memory-edit-row";
+    const name = document.createElement("span");
+    name.textContent = field.label;
+    const box = document.createElement(field.name === "title" ? "input" : "textarea");
+    box.value = field.value || "";
+    boxes.push([field.name, box]);
+    row.appendChild(name);
+    row.appendChild(box);
+    form.appendChild(row);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "memory-edit-actions";
+  const save = document.createElement("button");
+  save.textContent = "Сохранить";
+  save.onclick = () => {
+    const edits = {};
+    for (const [name, box] of boxes) edits[name] = box.value;
+    memoryAction("update", item, { edits });
+  };
+  const cancel = document.createElement("button");
+  cancel.textContent = "Отменить";
+  cancel.onclick = () => form.remove();
+  actions.appendChild(save);
+  actions.appendChild(cancel);
+  form.appendChild(actions);
 }
 
 // drawMemoryState is the state screen: the numbers the memory keeps about
@@ -347,14 +502,18 @@ function fillMemoryDetail(box, item) {
   }
 }
 
-// memoryAction runs one decision over one proposal and redraws the panel: a
-// review that does not show its own result is a review the user cannot follow.
+// memoryAction runs one decision over one record and redraws the panel: a review
+// that does not show its own result is a review the user cannot follow. The extra
+// carries what the action aims at beyond the record: the replacement of a
+// supersede, the fields of a rewrite.
 // A record the web wrote is promoted only on an explicit yes, like the CLI's
 // --confirm-web: a page that told the agent to write a memory is not a decision.
-function memoryAction(action, item) {
-  const params = { action: action, recordId: item.id };
+function memoryAction(action, item, extra) {
+  const params = Object.assign({ action: action, recordId: item.id }, extra || {});
   if (action === "promote" && item.origin === "agent-web" && !confirm(
       "Запись написана из веба. Принять её в память проекта?")) return;
+  if (action === "archive" && !confirm(
+      "Убрать запись " + item.id + " из recall? Файл переедет в archive/.")) return;
   if (action === "delete" && !confirm(
       "Удалить запись " + item.id + " из памяти проекта? Файл записи будет стёрт безвозвратно.")) return;
   params.confirmWeb = action === "promote" || action === "delete";
@@ -363,18 +522,6 @@ function memoryAction(action, item) {
     meta(r.data.text);
     showMemoryReview();
   });
-}
-
-// openMemoryPanel opens the modal with a title and a builder, the way the chip
-// detail opens it: one dialog, one place a panel is drawn.
-function openMemoryPanel(title, build) {
-  $("sessionsDeleteAll").hidden = true;
-  $("modalTitle").textContent = title;
-
-  const body = $("modalBody");
-  body.textContent = "";
-  build(body);
-  $("modal").showModal();
 }
 
 // refreshMemoryBadge puts the number of proposals in the header: an inbox nobody

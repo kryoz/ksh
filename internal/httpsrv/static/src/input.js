@@ -122,7 +122,7 @@ function runSlash(line) {
     case "bash": stream("bash", { command: args }); break;
     case "rtk": command("rtk", { action: args }).then(done); break;
     case "doctor": command("doctor", { action: args }).then(done); break;
-    case "skills": command("skills", { name: args }).then(done); break;
+    case "skills": (args ? command("skills", { name: args }).then(done) : showSkills()); break;
     case "research": stream("research", { goal: args }); break;
     case "detect-lang": command("detect_lang").then(done); break;
     case "remember":
@@ -137,6 +137,7 @@ function runSlash(line) {
     case "delete": deleteSlash(args); break;
     case "delete-all": deleteAllSessions(); break;
     case "abort": command("abort").then(refreshState); break;
+    case "usage": command("usage").then(done); break;
     case "help": report("/help", slash.map((s) => "/" + s.name + (s.args ? " " + s.args : "") + " - " + s.help).join("\n")); break;
     case "quit": meta("close this tab to quit"); break;
     default: meta("/" + name + " is not wired in this client");

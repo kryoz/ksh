@@ -16,6 +16,8 @@ function applyTheme() {
   mark.textContent = "";
   mark.appendChild(icon(THEME_MARK[theme]));
   mark.title = "theme: " + theme + " (click to change)";
+  // The tab disc takes its hue from the sheet, so a theme change repaints it too.
+  paintFavicon();
   keep("ksh.theme", theme);
 }
 

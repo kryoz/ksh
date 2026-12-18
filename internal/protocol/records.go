@@ -46,6 +46,10 @@ const (
 	// configuration, the prompt and the session family of that directory replace
 	// the current ones.
 	CmdSetProject = "set_project"
+	// CmdForgetProject drops one root from the recent-project list of this install.
+	// It is a picker command and not a slash command: a client asks for it from a
+	// row of the list, the way it deletes a session file.
+	CmdForgetProject = "forget_project"
 	// CmdGetSettings reports the settings a client offers: the language template of
 	// the open project, the reasoning effort of the running model, and the
 	// vocabulary of both.
@@ -120,6 +124,10 @@ type Command struct {
 	ID     string          `json:"id"`
 	Type   string          `json:"type"`
 	Params json.RawMessage `json:"params,omitempty"`
+	// Project is the project root the command is addressed to. A server that
+	// runs many projects routes by it; an empty root names the project the
+	// server opened at start, which is what a single-project client sends.
+	Project string `json:"project,omitempty"`
 }
 
 // Response is the answer to one Command, correlated by ID.
@@ -142,6 +150,10 @@ type Error struct {
 type Event struct {
 	Type string          `json:"type"`
 	Data json.RawMessage `json:"data,omitempty"`
+	// Project is the root the event came from, stamped by the transport on the
+	// way out: a client that reads the events of many projects filters by it. A
+	// single-project server leaves it empty.
+	Project string `json:"project,omitempty"`
 }
 
 // PromptParams is the payload of CmdPrompt.
@@ -225,6 +237,11 @@ type MemoryReviewParams struct {
 	Type      string `json:"type,omitempty"`
 	Status    string `json:"status,omitempty"`
 	StaleOnly bool   `json:"staleOnly,omitempty"`
+	// Target names the record that replaces RecordID, for the supersede action.
+	Target string `json:"target,omitempty"`
+	// Edits are the fields of a record a human rewrote, keyed by the field name
+	// the detail action sent. The update action reads them.
+	Edits map[string]string `json:"edits,omitempty"`
 }
 
 // MemoryReviewItem is one proposal of the inbox as a client shows it.
@@ -250,6 +267,11 @@ type MemoryReviewItem struct {
 	// of the review fills it, so a client expands a record without knowing the
 	// shape of a record and without reading its file.
 	Detail []memory.DetailField `json:"detail,omitempty"`
+	// Editable is the part of a record a human may rewrite: the field name a
+	// client posts back in edits, its label and its current value. The detail
+	// action fills it, so an edit form is built from the server and not from a
+	// field list the client invented.
+	Editable []memory.DetailField `json:"editable,omitempty"`
 }
 
 // MemoryReviewReport is the answer of CmdMemoryReview. Text is rendered by the

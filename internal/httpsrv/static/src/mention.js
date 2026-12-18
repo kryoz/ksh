@@ -90,9 +90,11 @@ function mentionRows(prefix) {
 }
 
 // mentionScope is the directory a prefix names and the part of it still being
-// typed. Only a prefix that reaches out of the project names one: "~" is the home,
-// "/" the disk, ".." the directory above, and every other prefix is a fragment of
-// a project path the project list already covers.
+// typed. The directory carries its trailing slash even when the typed prefix has
+// none: a row is cut by it, so "~" cuts the mark and not the first character of
+// the path. Only a prefix that reaches out of the project names one: "~" is the
+// home, "/" the disk, ".." the directory above, and every other prefix is a
+// fragment of a project path the project list already covers.
 function mentionScope(prefix) {
   const outside = prefix.startsWith("~") || prefix.startsWith("/") || mentionWalksUp(prefix);
   if (!outside) return null;
@@ -100,7 +102,7 @@ function mentionScope(prefix) {
   const cut = prefix.lastIndexOf("/");
 
   return cut < 0
-    ? { dir: prefix, base: "" }
+    ? { dir: prefix + "/", base: "" }
     : { dir: prefix.slice(0, cut + 1), base: prefix.slice(cut + 1) };
 }
 
@@ -171,8 +173,8 @@ function mentionCandidates(files) {
 // rankMention orders the candidates against the typed prefix: a path that starts
 // with it beats one that merely contains it, and a subsequence match ranks last.
 // The popup shows a few rows, so the ranking is what a short prefix shows. The
-// label is the path with the directory being typed taken off, so a row reads as
-// the choice it is and not as the path the reader already wrote.
+// label is the path with the typed directory taken off, so a row reads as the
+// choice it is and not as the path the reader already wrote.
 function rankMention(files, prefix, dir) {
   const ranked = [];
   files.forEach((path) => {
@@ -184,9 +186,18 @@ function rankMention(files, prefix, dir) {
 
   return ranked.slice(0, MENTION_ROWS).map((row) => ({
     value: row.path,
-    label: dir ? row.path.slice(dir.length) : row.path,
+    label: mentionLabel(row.path, dir),
     dir: row.path.endsWith("/"),
   }));
+}
+
+// mentionLabel is the text of a row: the path with the typed directory taken off,
+// which is the part of it the draft does not show yet. A listing that spells its
+// paths another way than the typed directory names them - a prefix that walks
+// above the project is answered with bare names - keeps the whole path, because
+// the draft has written no prefix of it to cut.
+function mentionLabel(path, dir) {
+  return dir && path.startsWith(dir) ? path.slice(dir.length) : path;
 }
 
 // mentionScore is the match rank of a prefix against a path: 3 for a path that

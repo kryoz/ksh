@@ -205,6 +205,125 @@ func TestAppSetProjectRefusals(t *testing.T) {
 	}
 }
 
+// TestAppForgetProject covers taking one root out of the recent-project list: the
+// row leaves the picker, the other rows keep their order, a directory that is
+// already gone is forgotten the same, and the open project is refused.
+func TestAppForgetProject(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	isolateGlobalConfig(t)
+	first := t.TempDir()
+	writeProject(t, first, "demo")
+	second := filepath.Join(t.TempDir(), "second")
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	writeProject(t, second, "demo")
+	gone := filepath.Join(t.TempDir(), "gone")
+
+	application, err := app.New(app.Options{Root: first})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	if _, err := application.SetProject(second); err != nil {
+		t.Fatalf("SetProject() error = %v", err)
+	}
+	// A root of a directory that no longer exists is the row a user most wants
+	// gone, so it goes into the list the way recordProject would have left it.
+	recordRecentRoot(t, gone)
+
+	tests := []struct {
+		name    string
+		path    string
+		removed bool
+		refused bool
+	}{
+		{name: "a root that is in the list", path: first, removed: true},
+		{name: "a root whose directory is gone", path: gone, removed: true},
+		{name: "the open project is refused", path: second, refused: true},
+		{name: "a root that was never recorded", path: filepath.Join(t.TempDir(), "stranger")},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			report, err := application.ForgetProject(test.path)
+			if test.refused {
+				if err == nil {
+					t.Fatalf("ForgetProject(%q) = %s, want a refusal", test.path, report)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("ForgetProject(%q) error = %v", test.path, err)
+			}
+			var got struct {
+				Forgotten string `json:"forgotten"`
+				Removed   bool   `json:"removed"`
+			}
+			if err := json.Unmarshal(report, &got); err != nil {
+				t.Fatalf("ForgetProject() report is not the expected shape: %v", err)
+			}
+			if got.Removed != test.removed {
+				t.Fatalf("removed = %v, want %v", got.Removed, test.removed)
+			}
+			if got.Forgotten != test.path {
+				t.Fatalf("forgotten = %q, want %q", got.Forgotten, test.path)
+			}
+		})
+	}
+
+	roots := recentRoots(t)
+	want := []string{second}
+	if !reflect.DeepEqual(roots, want) {
+		t.Fatalf("recents = %v, want %v", roots, want)
+	}
+	// The directory on disk is left alone: forgetting is a write to the list.
+	if !isExistingDir(second) {
+		t.Fatalf("%s is gone from disk, want the directory untouched", second)
+	}
+}
+
+// recordRecentRoot puts one root into the recent-project list of the isolated
+// test home, the way a run that worked in it would have.
+func recordRecentRoot(t *testing.T, root string) {
+	t.Helper()
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir() error = %v", err)
+	}
+	path := filepath.Join(home, ".ksh", "projects.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the recent-project list: %v", err)
+	}
+
+	var doc struct {
+		Projects []string `json:"projects"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parsing the recent-project list: %v", err)
+	}
+	doc.Projects = append(doc.Projects, root)
+
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatalf("MarshalIndent() error = %v", err)
+	}
+	if err := os.WriteFile(path, append(out, '\n'), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}
+
+// isExistingDir reports whether a path is a directory that is there.
+func isExistingDir(path string) bool {
+	info, err := os.Stat(path)
+
+	return err == nil && info.IsDir()
+}
+
 // promptLayers is the prompt of the running agent as the analytics see it: the
 // slot, scope and path of every layer, which is what a project switch replaces.
 func promptLayers(t *testing.T, application *app.App) []string {
