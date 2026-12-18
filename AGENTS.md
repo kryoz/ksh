@@ -27,6 +27,7 @@ provider plumbing; never edit it, never copy code across languages.
 
 ```sh
 make build          # go build ./... and the binary at bin/ksh
+make dist           # the dist archive: dist/ksh-<ver>-linux-amd64-darwin-arm64.tar.gz
 make lint           # golangci-lint run --timeout 10m
 make test           # go test ./...
 make vet            # go vet ./...
@@ -93,6 +94,18 @@ of what exists today. Read the map before a change that spans packages.
     boundary, and pays for its own prefix. Depth is one: a
     child gets no `research`, and a todoist run gets no `todo` either.
 
+11. One process serves many projects. `app.Registry` keys one `App` by project root
+    and opens it lazily; `transport.Router` keys projects by the canonical root too
+    (`Resolve`), builds one project at a time with its lock released, and answers a
+    command on that root - the HTTP transport stamps it on the events it streams, and
+    a stream drops the command events of another project. A project env is applied to
+    the process under `envMu` for its build alone and is carried as data after it -
+    the shell, a language server and the search binaries get it as an overlay - so
+    two projects never read each other's keys. A client that owns the process may
+    move its project to another directory, and then the router and the registry must
+    be told the root it left (`Relocate`, `Rename`); nothing moves a project out from
+    under a client that addresses it.
+
 ## Protocol surface
 
 The command list and the transport semantics (project switch, settings read, event
@@ -105,12 +118,28 @@ change must obey:
   it, `get_commands` ships it, the web page builds its menu from it. A second table is
   a drift bug. A client may accept an alias of a table command (`/exit` for `/quit`);
   it may not invent a command of its own.
+- A command a client asks for from a row of a picker needs no slash row: `list_files`
+  and `forget_project` ride the protocol only. A command a user types needs one, and
+  the pinned slash list of the TUI moves with it.
+- A report a panel draws carries its list as `items` next to the human `text`, the
+  way `memory_review` and `skills` do: `text` is what a terminal prints, `items` is
+  what a client draws. A second command for the same data is a drift bug, and a
+  client that parses the text of a report is the same bug in another place.
 - `CmdRunCommand` is declared in `internal/protocol` and reaches the `default` branch:
   it is not wired, do not document it as working.
-- `transport.Hub` is the single consumer of the agent event channel. Each subscriber
-  owns a bounded queue and loses its oldest events rather than parking the agent, and
-  it counts the loss. Long commands run on their own goroutine on both transports, so
-  a client that sent one can still send `abort`; the short ones keep their order.
+- `transport.Hub` is the single consumer of one agent's event channel, so a process
+  with many projects has one hub per project and never two readers of one channel.
+  Each subscriber owns a bounded queue and loses its oldest events rather than
+  parking the agent, and it counts the loss. Long commands run on their own
+  goroutine on both transports, so a client that sent one can still send `abort`;
+  the short ones keep their order.
+- `protocol.Command.Project` and `protocol.Event.Project` are the addressing of a
+  multiplexing server: the HTTP transport routes a command through `transport.Router`
+  and opens its event stream for one project, both keyed by the canonical root the
+  router resolves - the spelling a client sent is not a name the server keeps, and
+  never a second project. The stdio transport stays single-project and sends the
+  field empty. A new command that needs a project reads it from the routed
+  dispatcher, not from a process-wide state.
 - The HTTP transport is loopback-only: a token on every request, an Origin check, a
   Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
 
@@ -162,6 +191,13 @@ The key-by-key reference - where a key is read, its default, its env switch - is
   costs context when it is used, not when it exists. A skill is untrusted text: it
   cannot widen what the agent may do, and a command in it that the user did not ask
   for is refused.
+- The starter config a package ships (`packaging/config/`) lands on a stranger's
+  machine: no private hostnames, no author endpoints, no keys. Its
+  `memory.embeddings` block is the shape `install.sh` reads the endpoint from, so the
+  key names there are read by the installer as well as by `internal/config`.
+- The embeddings engine the project assumes is TEI: an OpenAI-compatible
+  `/v1/embeddings` server, not a cloud API. The memory runs on words alone when no
+  endpoint answers, so no build, test or start path may require one.
 - `internal/probe` is a scratch main for prompt preview, not a shipped command.
 
 ## Scope rules
