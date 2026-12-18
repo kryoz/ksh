@@ -57,6 +57,11 @@ type Bash struct {
 	timeout time.Duration
 	// rewriter is the optional rtk hook: it decides what shell command runs.
 	rewriter *rtk.Rewriter
+	// env is the environment the project's env files applied, as KEY=value
+	// entries. The project keeps them as data instead of leaving them in the
+	// process, so a shell command of this project gets them here and a project
+	// running beside it does not inherit them.
+	env []string
 }
 
 // bashOutput is what the reader collected from a running command.
@@ -81,6 +86,15 @@ func NewBash(root, shell string, timeout time.Duration) *Bash {
 // wiring reads as one expression. A nil rewriter leaves commands untouched.
 func (t *Bash) WithRewriter(rewriter *rtk.Rewriter) *Bash {
 	t.rewriter = rewriter
+
+	return t
+}
+
+// WithEnv gives the shell the environment of the project the tool is rooted in
+// and returns the tool. The entries go on top of the process environment, so a
+// key the project does not name keeps whatever the harness runs with.
+func (t *Bash) WithEnv(env []string) *Bash {
+	t.env = env
 
 	return t
 }
@@ -161,6 +175,12 @@ func (t *Bash) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 	cmd := exec.CommandContext(runCtx, t.shell, "-c", command)
 	cmd.Dir = t.root
 	ownProcessGroup(cmd)
+
+	if len(t.env) > 0 {
+		// The project's env files are its own, not the process's: the shell of
+		// this project gets them on top of the harness environment.
+		cmd.Env = append(os.Environ(), t.env...)
+	}
 
 	// One pipe carries stdout and stderr as a single ordered stream, so a long
 	// run can report its progress while it writes and the whole output is still

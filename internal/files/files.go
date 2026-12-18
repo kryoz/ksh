@@ -34,6 +34,10 @@ var skipDirs = map[string]bool{".git": true, "node_modules": true, ".venv": true
 type Loader struct {
 	root   string
 	binary string
+
+	// env is the environment of the project, as KEY=value entries, given to the
+	// listing binary on top of the harness environment.
+	env []string
 }
 
 // New returns a loader rooted at the project directory. It uses ripgrep when
@@ -45,6 +49,14 @@ func New(root, binary string) Loader {
 	}
 
 	return Loader{root: root, binary: binary}
+}
+
+// WithEnv gives the listing binary the environment of the project the loader is
+// rooted in and returns the loader.
+func (l Loader) WithEnv(env []string) Loader {
+	l.env = env
+
+	return l
 }
 
 // Load returns the project files as project-relative slash paths.
@@ -74,6 +86,9 @@ func (l Loader) listWithRipgrep(ctx context.Context) ([]string, error) {
 	cmd := exec.CommandContext(ctx, l.binary,
 		"--files", "--hidden", "--no-config", "--sort=path", "--glob", "!.git", l.root)
 	cmd.Dir = l.root
+	if len(l.env) > 0 {
+		cmd.Env = append(os.Environ(), l.env...)
+	}
 	out, err := cmd.Output()
 	if err != nil && !noFileMatches(err) {
 		return nil, err
@@ -213,7 +228,9 @@ func resolveDir(root, path string) (string, error) {
 }
 
 // spell is the prefix a listing of dir is written with: bare names inside the
-// project root, "~/..." under the home, and the absolute path outside both.
+// project root, "~/..." under the home, and the absolute path outside both. A
+// directory that is itself a separator keeps its own spelling: the listing of "/"
+// is "/Users" and not "//Users", which is the path a draft can type back.
 func spell(root, dir string) string {
 	for _, base := range []struct {
 		mark string
@@ -234,7 +251,12 @@ func spell(root, dir string) string {
 		return base.mark + filepath.ToSlash(relative) + "/"
 	}
 
-	return filepath.ToSlash(dir) + "/"
+	slash := filepath.ToSlash(dir)
+	if strings.HasSuffix(slash, "/") {
+		return slash
+	}
+
+	return slash + "/"
 }
 
 // home is the home directory of the user, or the empty string when the platform

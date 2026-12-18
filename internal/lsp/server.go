@@ -21,7 +21,10 @@ type Server struct {
 	root     string
 	rootURI  string
 	timeouts Timeouts
-
+	// env is the environment of the project the server belongs to, as
+	// KEY=value entries: a project that runs beside others keeps its env files
+	// as data, so the process it starts gets them here and not from the process.
+	env      []string
 	cmd      *exec.Cmd
 	stdin    io.WriteCloser
 	conn     *conn
@@ -35,13 +38,15 @@ type Server struct {
 	closed    bool
 }
 
-// newServer prepares a server for one root. It does not start the process.
-func newServer(def ServerDef, root, language string, timeouts Timeouts) *Server {
+// newServer prepares a server for one root, started with the environment of the
+// project it belongs to. It does not start the process.
+func newServer(def ServerDef, root, language string, timeouts Timeouts, env []string) *Server {
 	return &Server{
 		def:       def,
 		root:      root,
 		rootURI:   uriFromPath(root),
 		timeouts:  timeouts,
+		env:       env,
 		language:  language,
 		open:      map[string]int{},
 		diags:     map[string]*FileDiagnostics{},
@@ -72,6 +77,9 @@ func (s *Server) start(ctx context.Context) error {
 	// would pay the initialize cost on every edit.
 	cmd := exec.Command(binary, s.def.Args...)
 	cmd.Dir = s.root
+	if len(s.env) > 0 {
+		cmd.Env = append(os.Environ(), s.env...)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("language server %q: stdin pipe: %w", s.def.Name, err)

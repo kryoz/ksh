@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/kryoz/ksh/internal/anchor"
 	"github.com/kryoz/ksh/internal/blackhole"
@@ -22,6 +23,12 @@ import (
 	"github.com/kryoz/ksh/internal/web"
 )
 
+// envMu serializes the project builds of one process. A build applies the
+// project's env files to the process and takes them back when it ends: two
+// builds at once would read each other's keys, and a key the process already
+// carries is not recorded as the project's own.
+var envMu sync.Mutex
+
 // project is the state of one project directory: the configuration its .ksh and
 // the global home carry, the prompt compiled from them, the tools bound to the
 // directory, the session family that stores its conversations, and the features
@@ -33,9 +40,11 @@ type project struct {
 	globalDir  string
 	projectDir string
 
-	// The environment the project's .env and .envrc applied to the process, kept
-	// so a switch to another project can take it back.
-	env config.EnvSet
+	// env is the environment the project's env files carry, as KEY=value entries.
+	// The keys are applied to the process for the build alone, so every program
+	// this project starts later - the shell, a search binary, a language server -
+	// is given them here.
+	env []string
 
 	catalog  *config.Catalog
 	model    provider.Model
@@ -94,10 +103,22 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	// their env switches, and the catalog resolves an API key from the
 	// environment, so the keys the project carries have to be in the process
 	// before any of them runs.
+	envMu.Lock()
 	env, err := config.LoadEnv(absRoot)
 	if err != nil {
+		envMu.Unlock()
+
 		return nil, err
 	}
+	// And they leave with the build. The process environment is one namespace:
+	// projects that run side by side in one process would read each other's
+	// keys, so the project keeps them as data and the programs it starts later
+	// - the shell, a language server - take them from there, not from the
+	// process.
+	defer func() {
+		env.Clear()
+		envMu.Unlock()
+	}()
 
 	globalDir, projectDir := config.DefaultPaths(absRoot)
 	catalog, err := config.LoadCatalog(
@@ -246,7 +267,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		return nil, err
 	}
 
-	servers, err := newServers(globalDir, projectDir, absRoot)
+	servers, err := newServers(globalDir, projectDir, absRoot, env.Environ())
 	if err != nil {
 		_ = sess.Close()
 
@@ -270,15 +291,15 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	todoTool := tools.NewTodo(todos)
 	registry := tools.NewRegistry(
 		reader,
-		tools.NewGrep(absRoot, "", anchors),
-		tools.NewFind(absRoot, ""),
+		tools.NewGrep(absRoot, "", anchors).WithEnv(env.Environ()),
+		tools.NewFind(absRoot, "").WithEnv(env.Environ()),
 		tools.NewReplace(absRoot, anchors),
 		tools.NewReplaceMatch(absRoot, anchors),
 		tools.NewInsert(absRoot, anchors),
 		tools.NewUndo(absRoot, anchors),
 		tools.NewWrite(absRoot, anchors),
 		todoTool,
-		tools.NewBash(absRoot, "", 0).WithRewriter(optimizer.Rewriter()),
+		tools.NewBash(absRoot, "", 0).WithEnv(env.Environ()).WithRewriter(optimizer.Rewriter()),
 	)
 	if servers.Enabled() {
 		registry.Add(tools.NewDiagnostics(absRoot, checks))
@@ -302,7 +323,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		root:            absRoot,
 		globalDir:       globalDir,
 		projectDir:      projectDir,
-		env:             env,
+		env:             env.Environ(),
 		catalog:         catalog,
 		model:           model,
 		provider:        backend,
@@ -426,8 +447,10 @@ func newWeb(globalDir, projectDir string) (*web.Service, error) {
 }
 
 // newServers loads the language server configuration and builds a manager for
-// the project. Servers start lazily on the first check, so this is cheap.
-func newServers(globalDir, projectDir, root string) (*lsp.Manager, error) {
+// the project. Servers start lazily on the first check, so this is cheap, and
+// the project environment rides along: a server started long after the build
+// still starts with the keys of the project it belongs to.
+func newServers(globalDir, projectDir, root string, env []string) (*lsp.Manager, error) {
 	configured, err := config.LoadLSP(
 		filepath.Join(globalDir, "config.json"),
 		filepath.Join(projectDir, "config.json"),
@@ -436,7 +459,7 @@ func newServers(globalDir, projectDir, root string) (*lsp.Manager, error) {
 		return nil, err
 	}
 
-	return lsp.NewManager(root, configured), nil
+	return lsp.NewManager(root, configured).WithEnv(env), nil
 }
 
 // newMCP loads the MCP section and builds the manager of the project. The

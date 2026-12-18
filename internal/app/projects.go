@@ -98,16 +98,10 @@ func (a *App) SetProject(path string) (json.RawMessage, error) {
 // see is in force for the new one. A turn in progress refuses the swap, and the
 // project being left keeps its configuration and its environment.
 func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*project, error) {
-	// The environment of the project being left goes with it: the keys its env
-	// files applied are taken back before the new project applies its own, so a
-	// key the old project set and the new one leaves unset is not left behind.
-	leaving := a.current()
-	leaving.env.Clear()
-
+	// The project being left keeps its environment: a project carries its env
+	// files as data, so building the new one cannot take a key out from under it.
 	proj, err := buildProject(Options{Root: root, SessionPath: sessionPath}, a.Todos)
 	if err != nil {
-		leaving.env.Restore()
-
 		return nil, err
 	}
 	// The features join the new registry before it becomes the agent's, so the
@@ -116,8 +110,6 @@ func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*p
 
 	if !a.Agent.TrySetProject(proj.parts()) {
 		_ = proj.close()
-		proj.env.Clear()
-		leaving.env.Restore()
 
 		return nil, fmt.Errorf("a turn is running: abort it before %s", action)
 	}

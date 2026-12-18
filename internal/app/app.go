@@ -437,11 +437,12 @@ func (a *App) NewSession() (string, error) {
 // list_files command, so the terminal and the web client offer the same
 // candidates.
 func (a *App) ListFiles(ctx context.Context, path string) ([]string, error) {
+	proj := a.current()
 	if strings.TrimSpace(path) == "" {
-		return files.New(a.Root(), "").Load(ctx)
+		return files.New(proj.root, "").WithEnv(proj.env).Load(ctx)
 	}
 
-	return files.Dir(ctx, a.Root(), path)
+	return files.Dir(ctx, proj.root, path)
 }
 
 // ListSessions describes every session file of this project, newest first,

@@ -154,3 +154,24 @@ func TestDirSpellsTheHome(t *testing.T) {
 		t.Fatalf("Dir(~) = %v, want the home spelled with ~", got)
 	}
 }
+
+// TestDirSpellsTheDiskRootOnce pins the spelling of the file system root: a
+// directory that is itself a separator is not given a second one, so a mention of
+// "/" offers "/Users" and not "//Users", which no draft can type back.
+func TestDirSpellsTheDiskRootOnce(t *testing.T) {
+	t.Parallel()
+
+	got, err := files.Dir(context.Background(), t.TempDir(), "/")
+	if err != nil {
+		t.Fatalf("Dir(/) error = %v", err)
+	}
+	if len(got) == 0 {
+		t.Skip("the file system root of this machine has no entries")
+	}
+
+	for _, entry := range got {
+		if !strings.HasPrefix(entry, "/") || strings.HasPrefix(entry, "//") {
+			t.Fatalf("Dir(/) = %q, want one leading separator", entry)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -17,6 +18,10 @@ const maxFindResults = 1000
 type Find struct {
 	root   string
 	binary string
+
+	// env is the environment of the project, as KEY=value entries, given to the
+	// listing binary on top of the harness environment.
+	env []string
 }
 
 // NewFind returns a file listing tool.
@@ -26,6 +31,14 @@ func NewFind(root, binary string) *Find {
 	}
 
 	return &Find{root: root, binary: binary}
+}
+
+// WithEnv gives the listing binary the environment of the project the tool is
+// rooted in and returns the tool.
+func (t *Find) WithEnv(env []string) *Find {
+	t.env = env
+
+	return t
 }
 
 // Name implements Tool.
@@ -89,6 +102,9 @@ func (t *Find) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 
 	cmd := exec.CommandContext(ctx, t.binary, argv...)
 	cmd.Dir = t.root
+	if len(t.env) > 0 {
+		cmd.Env = append(os.Environ(), t.env...)
+	}
 
 	out, err := cmd.Output()
 	if err != nil && !noMatches(err) {

@@ -28,6 +28,9 @@ var ErrNoServer = errors.New("no language server is configured for this file")
 type Manager struct {
 	root   string
 	config Config
+	// env is the environment of the project, given to every server the manager
+	// starts. See Server.env.
+	env []string
 
 	mu      sync.Mutex
 	servers map[string]*Server
@@ -47,6 +50,16 @@ func NewManager(root string, config Config) *Manager {
 		idle:    make(chan struct{}),
 	}
 	go m.reapIdle()
+
+	return m
+}
+
+// WithEnv gives the language servers the environment of the project the manager
+// runs on and returns the manager. A project that runs beside other projects
+// keeps its env files as data, so a server started later, long after the build,
+// still starts with them.
+func (m *Manager) WithEnv(env []string) *Manager {
+	m.env = env
 
 	return m
 }
@@ -177,7 +190,7 @@ func (m *Manager) serverFor(ctx context.Context, def ServerDef, file string) (*S
 		return server, nil
 	}
 
-	fresh := newServer(def, root, def.Language, m.config.Timeouts)
+	fresh := newServer(def, root, def.Language, m.config.Timeouts, m.env)
 	if err := fresh.start(ctx); err != nil {
 		m.noteFailure(key, ctx, err)
 

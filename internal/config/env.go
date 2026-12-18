@@ -22,8 +22,8 @@ const (
 const envEscape = "\x00"
 
 // EnvSet is the environment one project applied to the process: the keys it set
-// and the values it set them to, so a project switch can take them back and put
-// them again when the switch it started fails.
+// and the values it set them to, so the project can take them back out of the
+// process and carry them as its own data after the build.
 type EnvSet struct {
 	keys   []string
 	values map[string]string
@@ -84,12 +84,17 @@ func (s EnvSet) Clear() {
 	}
 }
 
-// Restore puts the keys of a cleared set back, so a project switch that fails
-// leaves the project it was on with the environment it started with.
-func (s EnvSet) Restore() {
+// Environ returns the keys this set applied, as KEY=value entries. A project that
+// runs beside other projects keeps its environment as data: the process environment
+// is one namespace, so the keys go back out of the process when the project is
+// built, and the programs the project starts later take them from here.
+func (s EnvSet) Environ() []string {
+	out := make([]string, 0, len(s.keys))
 	for _, key := range s.keys {
-		_ = os.Setenv(key, s.values[key])
+		out = append(out, key+"="+s.values[key])
 	}
+
+	return out
 }
 
 // envPaths returns the env files to read, in the order they are applied.

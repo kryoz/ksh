@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kryoz/ksh/internal/config"
@@ -74,10 +75,10 @@ KSH_TEST_ENV_SHELL=from-file
 	}
 }
 
-// TestEnvSetClearRestore keeps a project switch even: the keys one project
-// applied go back out and come back in, and a key the shell exported is not
-// touched by either.
-func TestEnvSetClearRestore(t *testing.T) {
+// TestEnvSetClearAndEnviron keeps a project that runs beside others even: the
+// keys it applied go back out of the process, they stay readable as data of the
+// project, and a key the shell exported is not touched.
+func TestEnvSetClearAndEnviron(t *testing.T) {
 	home := t.TempDir()
 	root := t.TempDir()
 	t.Setenv("HOME", home)
@@ -95,19 +96,35 @@ func TestEnvSetClearRestore(t *testing.T) {
 		t.Fatalf("exported key = %q, want the shell value to win", got)
 	}
 
-	set.Clear()
-	if got, ok := os.LookupEnv("KSH_TEST_ENV_APPLIED"); ok {
-		t.Errorf("after Clear %s = %q, want it unset", "KSH_TEST_ENV_APPLIED", got)
-	}
-	if got := os.Getenv("KSH_TEST_ENV_KEPT"); got != "shell" {
-		t.Errorf("after Clear %s = %q, want the shell value kept", "KSH_TEST_ENV_KEPT", got)
+	tests := []struct {
+		name string
+		key  string
+		want string
+	}{
+		{name: "the project key is carried as data", key: "KSH_TEST_ENV_APPLIED", want: "project"},
+		{name: "a key the shell owns is not carried", key: "KSH_TEST_ENV_KEPT", want: ""},
 	}
 
-	set.Restore()
-	if got := os.Getenv("KSH_TEST_ENV_APPLIED"); got != "project" {
-		t.Errorf("after Restore %s = %q, want it back", "KSH_TEST_ENV_APPLIED", got)
-	}
 	set.Clear()
+	if got, ok := os.LookupEnv("KSH_TEST_ENV_APPLIED"); ok {
+		t.Fatalf("after Clear %s = %q, want it unset", "KSH_TEST_ENV_APPLIED", got)
+	}
+	if got := os.Getenv("KSH_TEST_ENV_KEPT"); got != "shell" {
+		t.Fatalf("after Clear %s = %q, want the shell value kept", "KSH_TEST_ENV_KEPT", got)
+	}
+
+	carried := map[string]string{}
+	for _, entry := range set.Environ() {
+		key, value, _ := strings.Cut(entry, "=")
+		carried[key] = value
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := carried[test.key]; got != test.want {
+				t.Fatalf("Environ %s = %q, want %q", test.key, got, test.want)
+			}
+		})
+	}
 }
 
 func writeEnvFile(t *testing.T, path, content string) {

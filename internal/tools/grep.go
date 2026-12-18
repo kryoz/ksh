@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -22,6 +23,10 @@ type Grep struct {
 	root     string
 	binary   string
 	registry *anchor.Registry
+
+	// env is the environment of the project, as KEY=value entries, given to the
+	// search binary on top of the harness environment.
+	env []string
 }
 
 // NewGrep returns a search tool rooted at dir.
@@ -31,6 +36,15 @@ func NewGrep(root, binary string, registry *anchor.Registry) *Grep {
 	}
 
 	return &Grep{root: root, binary: binary, registry: registry}
+}
+
+// WithEnv gives the search binary the environment of the project the tool is
+// rooted in and returns the tool. The entries go on top of the harness
+// environment, so a key the project does not name keeps what the harness runs with.
+func (t *Grep) WithEnv(env []string) *Grep {
+	t.env = env
+
+	return t
 }
 
 // Name implements Tool.
@@ -124,6 +138,9 @@ func (t *Grep) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 
 	cmd := exec.CommandContext(ctx, t.binary, argv...)
 	cmd.Dir = t.root
+	if len(t.env) > 0 {
+		cmd.Env = append(os.Environ(), t.env...)
+	}
 
 	out, err := cmd.Output()
 	if err != nil && !noMatches(err) {
