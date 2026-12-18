@@ -95,7 +95,8 @@ memory_review {id, action, recordId?, turnId?, verdict?, reason?, confirmWeb?, q
                                         injection | feedback | stale | search | stats | consolidate;
                                         target - id замены у supersede, edits - поля переписываемой записи по именам из detail
 skills {id, name?}                        -> {text, items?}; каталог навыков проекта (text - отчёт терминала, items - записи панели) или текст одного SKILL.md
-usage {id}                                -> {text, items?}; расход токенов сессии по моделям: итоги из записей usage ветки, items - те же итоги построчно
+usage {id}                                -> {text, items?}; расход токенов сессии по моделям: итоги из записей usage ветки, items - те же итоги построчно;
+                                        модель с provider zai добавляет в text живую квоту GLM Coding Plan (сбой - одна строка, не ошибка команды)
 ```
 
 События MVP:

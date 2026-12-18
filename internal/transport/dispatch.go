@@ -49,10 +49,10 @@ type RTKReporter interface {
 }
 
 // UsageReporter answers the /usage command: the token spend of the open
-// session. It is the app's method, injected so the transport does not import
-// the app.
+// session, plus the live account quota for a GLM model. It is the app's
+// method, injected so the transport does not import the app.
 type UsageReporter interface {
-	Usage() (json.RawMessage, error)
+	Usage(ctx context.Context) (json.RawMessage, error)
 }
 
 // Researcher answers the /research command: one child run on the parent's
@@ -140,7 +140,8 @@ type Deps struct {
 	Memory MemoryWriter
 	// Skills answers the /skills command: the skills of the open project.
 	Skills SkillReporter
-	// Usage answers the /usage command: the token spend of the open session.
+	// Usage answers the /usage command: the token spend of the open session,
+	// plus the live account quota for a GLM model.
 	Usage UsageReporter
 }
 
@@ -218,7 +219,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 	case protocol.CmdSkills:
 		return d.skills(ctx, cmd)
 	case protocol.CmdUsage:
-		return d.usage()
+		return d.usage(ctx)
 	case protocol.CmdRemember:
 		return d.remember(ctx, cmd)
 	case protocol.CmdMemoryReview:
@@ -640,14 +641,15 @@ func (d *Dispatcher) skills(ctx context.Context, cmd protocol.Command) (any, str
 	return json.RawMessage(report), "", ""
 }
 
-// usage answers the usage command: the token spend of the open session. Like
-// skills, the report is pre-rendered text with the same totals as rows.
-func (d *Dispatcher) usage() (any, string, string) {
+// usage answers the usage command: the token spend of the open session, and
+// for a GLM model the live quota of the account. Like skills, the report is
+// pre-rendered text with the same totals as rows.
+func (d *Dispatcher) usage(ctx context.Context) (any, string, string) {
 	if d.deps.Usage == nil {
 		return nil, "unsupported", "usage reporting is not available in this server"
 	}
 
-	report, err := d.deps.Usage.Usage()
+	report, err := d.deps.Usage.Usage(ctx)
 	if err != nil {
 		return nil, "usage_failed", err.Error()
 	}

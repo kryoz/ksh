@@ -71,7 +71,7 @@ function runSlash(line) {
   meta("/" + name + (args ? " " + args : ""));
   const done = (r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
-    report("/" + name, JSON.stringify(r.data, null, 2));
+    report("/" + name, prettyAnswer(r.data));
   };
 
   // A streaming command shows its work while it runs: the activity of a child

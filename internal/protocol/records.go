@@ -426,7 +426,7 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
 		{Name: "lang", Args: "[go|c|php|android|sysops|frontend|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},
 		{Name: "project", Args: "[path]", Help: "switch the project: /project picks a directory, /project <path> opens it"},
-		{Name: "usage", Help: "token spend of the session: per-model totals and the requests that made them"},
+		{Name: "usage", Help: "token spend of the session: per-model totals; a GLM model adds the live account quota"},
 		{Name: "compact", Help: "fold the old conversation into a deterministic summary; recall reads it back"},
 		{Name: "new", Help: "start a fresh session"},
 		{Name: "resume", Args: "<n>", Help: "resume a saved session"},
