@@ -42,9 +42,14 @@ function command(type, params, id) {
   }).then((r) => r.json());
 }
 
-function atBottom() {
-  const box = transcript();
+// atEdge is the reader standing on the last line of a box: within a line of
+// it, so a small addition does not read as a page the reader left.
+function atEdge(box) {
   return box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+}
+
+function atBottom() {
+  return atEdge(transcript());
 }
 
 function scrollDown() {
@@ -59,12 +64,15 @@ function append(node, text) {
 }
 
 function meta(text, cls) {
+  // The page follows the tail only while the reader stands on it: a line that
+  // lands while they read above does not move the page.
+  const stick = atBottom();
   const node = document.createElement("div");
   node.className = "block meta" + (cls ? " " + cls : "");
   node.textContent = text;
   breakStrip();
   transcript().appendChild(node);
-  scrollDown();
+  if (stick) scrollDown();
   return node;
 }
 
@@ -74,6 +82,10 @@ function meta(text, cls) {
 // role line. A page of the history that is built above the transcript is drawn
 // into a box of its own, named by into, and lands there as one piece.
 function block(role, label, info, into) {
+  // The page follows the tail only while the reader stands on it: a block that
+  // opens while they read above does not move the page. The sender of a prompt
+  // pulls the page down on their own, in userBlock.
+  const stick = atBottom();
   const node = document.createElement("div");
   node.className = "block " + role;
   if (label) node.appendChild(blockHead(label, info));
@@ -82,7 +94,7 @@ function block(role, label, info, into) {
   node.appendChild(body);
   breakStrip();
   (into || transcript()).appendChild(node);
-  scrollDown();
+  if (stick) scrollDown();
   return { node, body };
 }
 
@@ -165,6 +177,8 @@ function clock(at) {
 function userBlock(text) {
   const entry = block("user", "user", { ts: Date.now(), text: () => text });
   render(entry.body, text);
+  // The prompt is the reader's own act: it pulls the page to the tail from any height.
+  scrollDown();
 
   return entry.body;
 }

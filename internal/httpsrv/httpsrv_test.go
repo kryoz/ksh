@@ -485,6 +485,32 @@ func TestPageShipsHistoryPaging(t *testing.T) {
 	}
 }
 
+// TestPageShipsTheStickyTail guards the scroll of the transcript while a run
+// streams: the page follows the tail only while the reader stands on it, so a
+// call, a log line or an answer that lands under a raised reader moves nothing.
+// The reader's own acts, a prompt and a slash echo, still pull the page down.
+func TestPageShipsTheStickyTail(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	pg := page(t, server.URL)
+
+	wants := []string{
+		"function atEdge(box)",
+		"const stick = atBottom();",
+		"if (stick) scrollDown();",
+		"const pin = atEdge(box);",
+		"if (pin) box.scrollTop = box.scrollHeight;",
+		"  // The prompt is the reader's own act: it pulls the page to the tail from any height.\n  scrollDown();",
+		"  // The echo is the reader's own act: it pulls the page to the tail from any height.\n  scrollDown();",
+	}
+	for _, want := range wants {
+		if !strings.Contains(pg, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+}
+
 // TestPageShipsTheProjectPicker guards the project surface of the web client: the
 // picker, the walk into a directory, the way back up and the switch are all in the
 // page the server ships, so a client that lists projects can also open one.

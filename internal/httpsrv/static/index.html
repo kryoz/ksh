@@ -900,9 +900,14 @@ function command(type, params, id) {
   }).then((r) => r.json());
 }
 
-function atBottom() {
-  const box = transcript();
+// atEdge is the reader standing on the last line of a box: within a line of
+// it, so a small addition does not read as a page the reader left.
+function atEdge(box) {
   return box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+}
+
+function atBottom() {
+  return atEdge(transcript());
 }
 
 function scrollDown() {
@@ -917,12 +922,15 @@ function append(node, text) {
 }
 
 function meta(text, cls) {
+  // The page follows the tail only while the reader stands on it: a line that
+  // lands while they read above does not move the page.
+  const stick = atBottom();
   const node = document.createElement("div");
   node.className = "block meta" + (cls ? " " + cls : "");
   node.textContent = text;
   breakStrip();
   transcript().appendChild(node);
-  scrollDown();
+  if (stick) scrollDown();
   return node;
 }
 
@@ -932,6 +940,10 @@ function meta(text, cls) {
 // role line. A page of the history that is built above the transcript is drawn
 // into a box of its own, named by into, and lands there as one piece.
 function block(role, label, info, into) {
+  // The page follows the tail only while the reader stands on it: a block that
+  // opens while they read above does not move the page. The sender of a prompt
+  // pulls the page down on their own, in userBlock.
+  const stick = atBottom();
   const node = document.createElement("div");
   node.className = "block " + role;
   if (label) node.appendChild(blockHead(label, info));
@@ -940,7 +952,7 @@ function block(role, label, info, into) {
   node.appendChild(body);
   breakStrip();
   (into || transcript()).appendChild(node);
-  scrollDown();
+  if (stick) scrollDown();
   return { node, body };
 }
 
@@ -1023,6 +1035,8 @@ function clock(at) {
 function userBlock(text) {
   const entry = block("user", "user", { ts: Date.now(), text: () => text });
   render(entry.body, text);
+  // The prompt is the reader's own act: it pulls the page to the tail from any height.
+  scrollDown();
 
   return entry.body;
 }
@@ -1602,6 +1616,9 @@ function breakStrip() {
 // lands on is the open strip of the transcript, or the box a caller names: the
 // work of a child run stacks its chips in its own box.
 function chip(kind, title, key, label, type, into) {
+  // The page follows the tail only while the reader stands on it: a call that
+  // opens while they read above does not move the page.
+  const stick = atBottom();
   const node = document.createElement("button");
   node.type = "button";
   let base = "chip" + (type ? " " + type : "");
@@ -1620,7 +1637,7 @@ function chip(kind, title, key, label, type, into) {
   // the next reasoning delta opens a new one, so the segments of a run keep the
   // order the model produced them in.
   thinkChip = null;
-  scrollDown();
+  if (stick) scrollDown();
 
   let labelEl = null;
   if (label) addLabel(label);
@@ -2334,12 +2351,16 @@ function subBox(role) {
 // a chunk can cut one in half, so the tail of an open line waits for the rest.
 function subFeed(box, chunk) {
   if (!box.chips) subInit(box);
+  // The page and the run box each follow their own tail only while the reader
+  // stands on it: a stream that lands under a raised reader moves neither.
+  const pin = atEdge(box);
+  const stick = atBottom();
   box.tail += String(chunk || "");
   const lines = box.tail.split("\n");
   box.tail = lines.pop();
   lines.forEach((line) => subPaint(box, subEvent(line)));
-  box.scrollTop = box.scrollHeight;
-  scrollDown();
+  if (pin) box.scrollTop = box.scrollHeight;
+  if (stick) scrollDown();
 }
 
 // subPaint draws one event of a child run. The vocabulary is the transcript's
@@ -2452,6 +2473,9 @@ function subagentGrow(card, chunk) {
 // report shows a server report as a collapsed block: it is there when asked
 // for, and it never owns the screen.
 function report(title, text) {
+  // The page follows the tail only while the reader stands on it: an answer
+  // that lands while they read above does not move the page.
+  const stick = atBottom();
   const node = document.createElement("details");
   node.className = "block report";
   const summary = document.createElement("summary");
@@ -2462,7 +2486,7 @@ function report(title, text) {
   node.appendChild(body);
   breakStrip();
   transcript().appendChild(node);
-  scrollDown();
+  if (stick) scrollDown();
 }
 
 // prettyAnswer renders a command answer the way a terminal prints it. A report
@@ -3517,6 +3541,8 @@ function runSlash(line) {
   if (!spec) { meta("unknown command /" + name + " (try /help)"); return; }
 
   meta("/" + name + (args ? " " + args : ""));
+  // The echo is the reader's own act: it pulls the page to the tail from any height.
+  scrollDown();
   const done = (r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
     report("/" + name, prettyAnswer(r.data));
@@ -3536,9 +3562,13 @@ function runSlash(line) {
       }
       if (box.chips) subFeed(box, chunk);
       else {
+        // The panel follows its own tail and the page its own, and only while
+        // the reader stands on them.
+        const pin = atEdge(box);
+        const stick = atBottom();
         append(box, chunk);
-        box.scrollTop = box.scrollHeight;
-        scrollDown();
+        if (pin) box.scrollTop = box.scrollHeight;
+        if (stick) scrollDown();
       }
     });
     command(type, params, id).then((r) => {

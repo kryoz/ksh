@@ -1,6 +1,9 @@
 // report shows a server report as a collapsed block: it is there when asked
 // for, and it never owns the screen.
 function report(title, text) {
+  // The page follows the tail only while the reader stands on it: an answer
+  // that lands while they read above does not move the page.
+  const stick = atBottom();
   const node = document.createElement("details");
   node.className = "block report";
   const summary = document.createElement("summary");
@@ -11,7 +14,7 @@ function report(title, text) {
   node.appendChild(body);
   breakStrip();
   transcript().appendChild(node);
-  scrollDown();
+  if (stick) scrollDown();
 }
 
 // prettyAnswer renders a command answer the way a terminal prints it. A report

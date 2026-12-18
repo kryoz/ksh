@@ -51,12 +51,16 @@ function subBox(role) {
 // a chunk can cut one in half, so the tail of an open line waits for the rest.
 function subFeed(box, chunk) {
   if (!box.chips) subInit(box);
+  // The page and the run box each follow their own tail only while the reader
+  // stands on it: a stream that lands under a raised reader moves neither.
+  const pin = atEdge(box);
+  const stick = atBottom();
   box.tail += String(chunk || "");
   const lines = box.tail.split("\n");
   box.tail = lines.pop();
   lines.forEach((line) => subPaint(box, subEvent(line)));
-  box.scrollTop = box.scrollHeight;
-  scrollDown();
+  if (pin) box.scrollTop = box.scrollHeight;
+  if (stick) scrollDown();
 }
 
 // subPaint draws one event of a child run. The vocabulary is the transcript's

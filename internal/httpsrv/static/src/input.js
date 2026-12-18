@@ -69,6 +69,8 @@ function runSlash(line) {
   if (!spec) { meta("unknown command /" + name + " (try /help)"); return; }
 
   meta("/" + name + (args ? " " + args : ""));
+  // The echo is the reader's own act: it pulls the page to the tail from any height.
+  scrollDown();
   const done = (r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
     report("/" + name, prettyAnswer(r.data));
@@ -88,9 +90,13 @@ function runSlash(line) {
       }
       if (box.chips) subFeed(box, chunk);
       else {
+        // The panel follows its own tail and the page its own, and only while
+        // the reader stands on them.
+        const pin = atEdge(box);
+        const stick = atBottom();
         append(box, chunk);
-        box.scrollTop = box.scrollHeight;
-        scrollDown();
+        if (pin) box.scrollTop = box.scrollHeight;
+        if (stick) scrollDown();
       }
     });
     command(type, params, id).then((r) => {

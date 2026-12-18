@@ -167,6 +167,9 @@ function breakStrip() {
 // lands on is the open strip of the transcript, or the box a caller names: the
 // work of a child run stacks its chips in its own box.
 function chip(kind, title, key, label, type, into) {
+  // The page follows the tail only while the reader stands on it: a call that
+  // opens while they read above does not move the page.
+  const stick = atBottom();
   const node = document.createElement("button");
   node.type = "button";
   let base = "chip" + (type ? " " + type : "");
@@ -185,7 +188,7 @@ function chip(kind, title, key, label, type, into) {
   // the next reasoning delta opens a new one, so the segments of a run keep the
   // order the model produced them in.
   thinkChip = null;
-  scrollDown();
+  if (stick) scrollDown();
 
   let labelEl = null;
   if (label) addLabel(label);
