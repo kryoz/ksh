@@ -6,6 +6,7 @@ import (
 
 	"github.com/kryoz/ksh/internal/memory"
 	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/skills"
 )
 
 // Command names sent by clients.
@@ -69,6 +70,9 @@ const (
 	// CmdSkills reports the skills of the open project: the catalog, or the
 	// text of one skill file when a name is given.
 	CmdSkills = "skills"
+	// CmdUsage reports the token spend of the open session: the totals per
+	// model and the per-request rows the session recorded.
+	CmdUsage = "usage"
 )
 
 // Event types emitted by the core.
@@ -348,6 +352,32 @@ type SkillsParams struct {
 	Name string `json:"name,omitempty"`
 }
 
+// SkillsReport is the answer of CmdSkills: the catalog rendered as the text a
+// terminal prints, and the same skills as records a panel draws. Text carries
+// what a list leaves out - the roots, and the files discovery skipped.
+type SkillsReport struct {
+	Text  string         `json:"text"`
+	Items []skills.Skill `json:"items,omitempty"`
+}
+
+// UsageRow is one per-model total of the token spend the session recorded.
+type UsageRow struct {
+	Model            string `json:"model"`
+	Requests         int    `json:"requests"`
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	CacheReadTokens  int    `json:"cache_read_tokens"`
+	CacheWriteTokens int    `json:"cache_write_tokens"`
+}
+
+// UsageReport is the answer of CmdUsage: the token spend of the open session
+// rendered as the text a terminal prints, and the same totals as rows a panel
+// draws.
+type UsageReport struct {
+	Text  string     `json:"text"`
+	Items []UsageRow `json:"items,omitempty"`
+}
+
 // SlashCommandSpec is one slash command a client offers: the name it completes,
 // the arguments it takes, the line its help prints. The table is the single
 // source for every client, so a terminal and a web page list the same commands.
@@ -374,6 +404,7 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
 		{Name: "lang", Args: "[go|c|php|android|sysops|frontend|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},
 		{Name: "project", Args: "[path]", Help: "switch the project: /project picks a directory, /project <path> opens it"},
+		{Name: "usage", Help: "token spend of the session: per-model totals and the requests that made them"},
 		{Name: "compact", Help: "fold the old conversation into a deterministic summary; recall reads it back"},
 		{Name: "new", Help: "start a fresh session"},
 		{Name: "resume", Args: "<n>", Help: "resume a saved session"},

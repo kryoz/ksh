@@ -1,8 +1,8 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
-
 	"github.com/kryoz/ksh/internal/prompt"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
@@ -52,4 +52,34 @@ func (a *Agent) recordUsage(plan prompt.Plan, usage provider.Usage) {
 			Message: fmt.Sprintf("recording usage: %v", err),
 		})
 	}
+}
+
+// UsageRows folds the usage entries of the active branch into per-model
+// totals, oldest request first within a model. A session that never recorded
+// usage answers an empty slice.
+func (a *Agent) UsageRows() []protocol.UsageRow {
+	var rows []protocol.UsageRow
+	index := map[string]int{}
+	for _, entry := range a.session().Branch() {
+		if entry.Type != session.EntryCustom {
+			continue
+		}
+		var payload UsageEntry
+		if err := json.Unmarshal(entry.Payload, &payload); err != nil || payload.Kind != UsageEntryKind {
+			continue
+		}
+		i, ok := index[payload.Model]
+		if !ok {
+			i = len(rows)
+			index[payload.Model] = i
+			rows = append(rows, protocol.UsageRow{Model: payload.Model})
+		}
+		row := &rows[i]
+		row.Requests++
+		row.PromptTokens += payload.PromptTokens
+		row.CompletionTokens += payload.CompletionTokens
+		row.CacheReadTokens += payload.CacheReadTokens
+		row.CacheWriteTokens += payload.CacheWriteTokens
+	}
+	return rows
 }
