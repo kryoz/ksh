@@ -118,11 +118,15 @@ func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*p
 	// being opened replaces the one being left.
 	hydrateTodos(a.Todos, proj.session)
 
-	// The model carries over when the new project's catalog knows it; a catalog
-	// that does not starts the agent on its own default.
-	model, known := proj.catalog.Get(a.Agent.Model().ID)
-	if !known {
-		model = proj.model
+	// A conversation that records its own model opens on it: resuming a session
+	// is not a fresh start, and buildProject already resolved that model into
+	// proj.model. Otherwise the model carries over when the new project's catalog
+	// knows it; a catalog that does not starts the agent on its own default.
+	model := proj.model
+	if proj.session.Model() == "" {
+		if carried, known := proj.catalog.Get(a.Agent.Model().ID); known {
+			model = carried
+		}
 	}
 	previous := a.swap(proj)
 	if model.ID != a.Agent.Model().ID {

@@ -562,6 +562,16 @@ func writeProject(t *testing.T, root, modelID string) {
 	}
 }
 
+// writeCatalog replaces the model catalog of the project, laying the model ids a
+// test switches between over the one writeProject builds.
+func writeCatalog(t *testing.T, root, catalog string) {
+	t.Helper()
+
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "models.json"), []byte(catalog), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}
+
 // writeSource lays one source file of the project on disk, creating the
 // directories it needs.
 func writeSource(t *testing.T, root, name, content string) {
@@ -935,5 +945,75 @@ func TestAppResumedSessionKeepsItsClock(t *testing.T) {
 	want := time.Date(2001, 2, 3, 4, 5, 6, 789_000_000, time.UTC)
 	if got := application.Agent.Compiler().ChildOptions().Stamp; !got.Equal(want) {
 		t.Fatalf("Compiler stamp = %v, want the clock of the session file", got)
+	}
+}
+
+// TestAppSessionKeepsItsModel pins that a conversation runs on the model it was
+// started with: the model a session records comes back with it, and the default of
+// the project does not overwrite it.
+func TestAppSessionKeepsItsModel(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	isolateGlobalConfig(t)
+	root := t.TempDir()
+	writeProject(t, root, "demo")
+	writeCatalog(t, root, `{"default":"demo","models":[`+
+		`{"id":"demo","provider":"fake","contextWindow":4096,"maxOutput":64},`+
+		`{"id":"other","provider":"fake","contextWindow":4096,"maxOutput":64}]}`)
+
+	first, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	other, known := first.Catalog().Get("other")
+	if !known {
+		t.Fatal("the catalog has no model other")
+	}
+	first.Agent.SetModel(other)
+	appendLine(t, first, "kept")
+	path := first.Session().Path()
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	// A reopened conversation opens on the model it ran on, not on the default.
+	reopened, err := app.New(app.Options{Root: root, SessionPath: path})
+	if err != nil {
+		t.Fatalf("New() on the saved session error = %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if got := reopened.Model().ID; got != "other" {
+		t.Fatalf("reopened Model().ID = %q, want the model the session recorded", got)
+	}
+	if _, err := reopened.Session().AppendMessage(provider.Message{
+		Role: provider.RoleUser, Content: "a line of the reopened run",
+	}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+
+	// A model named for the run is not overruled by the session.
+	pinned, err := app.New(app.Options{Root: root, SessionPath: path, ModelID: "demo"})
+	if err != nil {
+		t.Fatalf("New(ModelID) error = %v", err)
+	}
+	defer func() { _ = pinned.Close() }()
+	if got := pinned.Model().ID; got != "demo" {
+		t.Fatalf("Model().ID = %q, want the model the run asked for", got)
+	}
+
+	// Resuming into a running app is the same event: the conversation brings its
+	// model with it, over the model the app was on.
+	live, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() for the resume error = %v", err)
+	}
+	defer func() { _ = live.Close() }()
+	if got := live.Model().ID; got != "demo" {
+		t.Fatalf("Model().ID = %q, want the project default before a resume", got)
+	}
+	if _, err := live.ResumeSession(path); err != nil {
+		t.Fatalf("ResumeSession() error = %v", err)
+	}
+	if got := live.Model().ID; got != "other" {
+		t.Fatalf("Model().ID after resume = %q, want the model the session recorded", got)
 	}
 }

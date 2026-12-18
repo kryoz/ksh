@@ -246,6 +246,17 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A conversation runs on the model it was started with: the id its own file
+	// records wins over the project default, and the project effort rides on top
+	// of it the way it rides on the default. An explicit --model is not overruled.
+	if opts.ModelID == "" && sess.Model() != "" {
+		if saved, known := catalog.Get(sess.Model()); known {
+			model = saved
+			if effort != "" {
+				model.ReasoningEffort = effort
+			}
+		}
+	}
 
 	compiler := prompt.New(prompt.Options{
 		GlobalDir:   globalDir,
