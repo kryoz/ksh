@@ -3,11 +3,14 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kryoz/ksh/internal/memory"
+	"github.com/kryoz/ksh/internal/protocol"
 )
 
 // captureStub is the small model of a test: one scripted answer, and the count
@@ -48,11 +51,16 @@ func TestMemoryOnCompactionCapturesIntoTheInbox(t *testing.T) {
 		`"impact":"Агент ставит TTL один час."}]}`}
 	built.llm = stub
 
-	if err := built.OnCompaction(context.Background(), "user: обсудили кеш", "сводка о кеше"); err != nil {
+	// The capture of a compaction runs on the model of the session: the caller
+	// hands that model in, and the small model of the project is only the fallback.
+	sessionModel := &captureStub{answer: stub.answer}
+
+	if err := built.OnCompaction(context.Background(), "user: обсудили кеш", "сводка о кеше", sessionModel); err != nil {
 		t.Fatalf("OnCompaction() error = %v", err)
 	}
-	if stub.calls != 1 {
-		t.Fatalf("the capture called the model %d times, want one", stub.calls)
+	if sessionModel.calls != 1 || stub.calls != 0 {
+		t.Fatalf("the capture ran %d times on the session model and %d on the project model, want one call on the session model",
+			sessionModel.calls, stub.calls)
 	}
 
 	inbox, err := built.svc.Inbox(context.Background())
@@ -61,6 +69,15 @@ func TestMemoryOnCompactionCapturesIntoTheInbox(t *testing.T) {
 	}
 	if len(inbox) != 1 || inbox[0].Record.ID != "decision-cache-ttl" {
 		t.Fatalf("Inbox() = %+v, want one captured proposal", inbox)
+	}
+	// A session model that did not resolve leaves the capture on the small model
+	// of the project: the fallback keeps the capture alive, and it is the project
+	// key that switches the capture off.
+	if err := built.OnCompaction(context.Background(), "user: обсудили кеш", "сводка о кеше", nil); err != nil {
+		t.Fatalf("OnCompaction() with no session model = %v", err)
+	}
+	if stub.calls != 1 {
+		t.Fatalf("the capture ran on the project model %d times, want one call once the session model is gone", stub.calls)
 	}
 }
 
@@ -83,7 +100,7 @@ func TestMemoryConsolidateWithoutAModelSaysSo(t *testing.T) {
 	}
 
 	var missing *memoryService
-	if err := missing.OnCompaction(context.Background(), "user: текст", "сводка"); err != nil {
+	if err := missing.OnCompaction(context.Background(), "user: текст", "сводка", nil); err != nil {
 		t.Fatalf("OnCompaction() on a project without the memory = %v, want nil", err)
 	}
 	missing.OnSessionEnd(context.Background())
@@ -211,5 +228,129 @@ func TestMemoryOnSessionEndRunsOffTheCommandAndOutlivesClose(t *testing.T) {
 	}
 	if _, err := built.svc.Search(context.Background(), "подсказка", memory.Filter{}); err == nil {
 		t.Fatal("the memory is still open after the deferred close")
+	}
+}
+
+// TestMemoryReviewStaleDecisions pins the review actions a stored record owes:
+// the confirm refreshes the source hashes, the rewrite writes the text, the
+// supersede names a replacement, the archive retires the record. The cases run
+// in order over one record: they are the walk a review screen takes, and the
+// last read is the proof that every step of it reached the store.
+func TestMemoryReviewStaleDecisions(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "kept.sql")
+	if err := os.WriteFile(source, []byte("select 1;\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	cfg := memory.DefaultConfig()
+	cfg.Enabled = true
+
+	built, err := newMemoryService(root, cfg, nil)
+	if err != nil {
+		t.Fatalf("newMemoryService() error = %v", err)
+	}
+	defer func() { _ = built.close() }()
+
+	ctx := context.Background()
+	proposal := memory.Proposal{
+		Type:    memory.TypeDecision,
+		Key:     "migrations-immutable",
+		Title:   "Применённые миграции не редактируем",
+		Claim:   "Миграции, уже накатанные на окружения, неизменяемы.",
+		Why:     "На окружениях они уже применены, правка расходится с реальной схемой.",
+		Impact:  "Агент создаёт новую миграцию вместо правки старой.",
+		Origin:  memory.OriginUser,
+		Sources: []memory.Source{{Path: "kept.sql"}},
+	}
+	record, violations, err := built.svc.Remember(ctx, proposal)
+	if err != nil {
+		t.Fatalf("Remember() error = %v", err)
+	}
+	if len(violations) != 0 {
+		t.Fatalf("Remember() violations = %+v, want none", violations)
+	}
+
+	replacement := proposal
+	replacement.Key = "migrations-append-only"
+	replacement.Title = "Миграции только добавляем"
+	replacement.Sources = nil
+	next, _, err := built.svc.Remember(ctx, replacement)
+	if err != nil {
+		t.Fatalf("Remember() of the replacement error = %v", err)
+	}
+
+	if err := os.WriteFile(source, []byte("select 2;\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		params     protocol.MemoryReviewParams
+		wantAction string
+		wantErr    bool
+	}{
+		{
+			name:       "confirm refreshes the hashes",
+			params:     protocol.MemoryReviewParams{Action: "confirm", RecordID: record.ID},
+			wantAction: "confirm",
+		},
+		{
+			name: "update rewrites the text",
+			params: protocol.MemoryReviewParams{
+				Action: "update", RecordID: record.ID,
+				Edits: map[string]string{"claim": "Миграции пишутся один раз."},
+			},
+			wantAction: "update",
+		},
+		{
+			name:    "supersede without a replacement is refused",
+			params:  protocol.MemoryReviewParams{Action: "supersede", RecordID: record.ID},
+			wantErr: true,
+		},
+		{
+			name:       "supersede names the record that replaces this one",
+			params:     protocol.MemoryReviewParams{Action: "supersede", RecordID: record.ID, Target: next.ID},
+			wantAction: "supersede",
+		},
+		{
+			name:       "archive retires the record",
+			params:     protocol.MemoryReviewParams{Action: "archive", RecordID: record.ID},
+			wantAction: "archive",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			report, err := built.review(ctx, test.params)
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("review(%s) = %+v, want a refusal", test.params.Action, report)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("review(%s) error = %v", test.params.Action, err)
+			}
+			if report.Action != test.wantAction {
+				t.Fatalf("review(%s) action = %q, want %q",
+					test.params.Action, report.Action, test.wantAction)
+			}
+		})
+	}
+
+	view, err := built.svc.Record(ctx, record.ID)
+	if err != nil {
+		t.Fatalf("Record() error = %v", err)
+	}
+	if view.Record.Status != memory.StatusArchived || view.Record.SupersededBy != next.ID {
+		t.Fatalf("the walk left the record %+v, want it archived under %s", view.Record, next.ID)
+	}
+	if view.Record.Claim != "Миграции пишутся один раз." {
+		t.Fatalf("the walk left the claim %q, want the rewritten one", view.Record.Claim)
+	}
+	if view.Stale != "" {
+		t.Fatalf("the walk left the record stale: %q", view.Stale)
 	}
 }

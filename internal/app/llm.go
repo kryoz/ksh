@@ -25,9 +25,16 @@ func newSmallLLM(catalog *config.Catalog, modelID string) (memory.LLM, error) {
 		return nil, fmt.Errorf("memory: модель консолидатора %q не найдена в каталоге моделей", modelID)
 	}
 
+	return llmForModel(model)
+}
+
+// llmForModel is the memory.LLM over one model the session runs on: the capture
+// of a compaction speaks with the voice of the conversation, not with the model
+// the project names as its small one.
+func llmForModel(model provider.Model) (memory.LLM, error) {
 	backend, err := provider.For(model)
 	if err != nil {
-		return nil, fmt.Errorf("memory: модель консолидатора %q: %w", modelID, err)
+		return nil, fmt.Errorf("memory: модель %q: %w", model.ID, err)
 	}
 
 	return smallLLM{provider: backend, model: model}, nil

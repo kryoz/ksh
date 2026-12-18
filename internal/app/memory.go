@@ -315,11 +315,13 @@ func (m *memoryService) ContextShare(turnID string, promptTokens int) {
 }
 
 // OnCompaction captures the knowledge a compaction folded away into the
-// inbox, through the Gate and on the small model, and resets the injection
-// state: the blocks the compaction folded are out of the context, so every
-// record may come back under the topic the session turned to. A project
-// without the memory, or without a capture model, only resets.
-func (m *memoryService) OnCompaction(ctx context.Context, transcript, summary string) error {
+// inbox, through the Gate and on the model the session runs on, and resets the
+// injection state: the blocks the compaction folded are out of the context, so
+// every record may come back under the topic the session turned to. The caller
+// hands that model in llm; a model that did not resolve falls back to the small
+// model of the project. A project without the memory, or without a capture
+// model at all, only resets.
+func (m *memoryService) OnCompaction(ctx context.Context, transcript, summary string, llm memory.LLM) error {
 	if m == nil {
 		return nil
 	}
@@ -327,8 +329,11 @@ func (m *memoryService) OnCompaction(ctx context.Context, transcript, summary st
 	if m.llm == nil {
 		return nil
 	}
+	if llm == nil {
+		llm = m.llm
+	}
 
-	return m.svc.OnCompaction(ctx, m.llm, transcript, summary)
+	return m.svc.OnCompaction(ctx, llm, transcript, summary)
 }
 
 // OnSessionEnd reports what the session injected and starts the consolidator
@@ -493,6 +498,14 @@ func (m *memoryService) review(ctx context.Context, params protocol.MemoryReview
 		return m.reviewReject(ctx, params)
 	case "delete":
 		return m.reviewDelete(ctx, params)
+	case "confirm":
+		return m.reviewConfirm(ctx, params)
+	case "update":
+		return m.reviewUpdate(ctx, params)
+	case "supersede":
+		return m.reviewSupersede(ctx, params)
+	case "archive":
+		return m.reviewArchive(ctx, params)
 	case "injection":
 		return m.reviewInjection(params)
 	case "feedback":
@@ -598,6 +611,7 @@ func (m *memoryService) reviewDetail(ctx context.Context, params protocol.Memory
 		UpdateOf: record.UpdateOf,
 		Reason:   view.Stale,
 		Detail:   memory.DetailFields(view),
+		Editable: memory.EditableFields(record),
 	}
 	if record.Suggestion != nil {
 		item.SuggestionAction = record.Suggestion.Action
@@ -800,6 +814,83 @@ func (m *memoryService) reviewDelete(ctx context.Context, params protocol.Memory
 	}, nil
 }
 
+// reviewConfirm is the answer a human gives to a stale record: the code was read
+// and the record still says what the code says, so the source hashes move to
+// what the disk holds and the mark goes away at its cause.
+func (m *memoryService) reviewConfirm(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
+	record, err := m.svc.Confirm(ctx, params.RecordID)
+	if err != nil {
+		return protocol.MemoryReviewReport{}, err
+	}
+
+	return protocol.MemoryReviewReport{
+		Action: "confirm",
+		Text:   fmt.Sprintf("Подтверждено: %s, хеши источников обновлены", record.ID),
+		Items:  []protocol.MemoryReviewItem{{ID: record.ID, Type: string(record.Type)}},
+	}, nil
+}
+
+// reviewUpdate is the rewrite of a record: the fields the form sent go over the
+// record as it stands, through the Gate. An empty form is refused: a save that
+// changes nothing is a click the human did not mean.
+func (m *memoryService) reviewUpdate(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
+	if len(params.Edits) == 0 {
+		return protocol.MemoryReviewReport{}, errors.New("memory: переписать нечего: форма пуста")
+	}
+
+	record, violations, err := m.svc.Rewrite(ctx, params.RecordID, memory.Edits{
+		Title:  params.Edits["title"],
+		Claim:  params.Edits["claim"],
+		Why:    params.Edits["why"],
+		Impact: params.Edits["impact"],
+		Body:   params.Edits["body"],
+	})
+	if err != nil {
+		return protocol.MemoryReviewReport{}, err
+	}
+	if len(violations) > 0 {
+		return protocol.MemoryReviewReport{
+			Action: "update",
+			Text:   "Запись отклонена:\n" + renderViolations(violations),
+		}, nil
+	}
+
+	return protocol.MemoryReviewReport{
+		Action: "update",
+		Text:   fmt.Sprintf("Записано: %s", record.ID),
+		Items:  []protocol.MemoryReviewItem{{ID: record.ID, Type: string(record.Type)}},
+	}, nil
+}
+
+// reviewSupersede marks one record as replaced by another: the memory keeps the
+// old text and says why the agent must not act on it.
+func (m *memoryService) reviewSupersede(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
+	if params.Target == "" {
+		return protocol.MemoryReviewReport{}, errors.New("memory: укажите id записи, которая заменяет эту")
+	}
+	if err := m.svc.Supersede(ctx, params.RecordID, params.Target); err != nil {
+		return protocol.MemoryReviewReport{}, err
+	}
+
+	return protocol.MemoryReviewReport{
+		Action: "supersede",
+		Text:   fmt.Sprintf("Помечено устаревшим: %s, заменена на %s", params.RecordID, params.Target),
+	}, nil
+}
+
+// reviewArchive moves one record out of the recall. It is the reversible door,
+// so it asks for no confirmation the way a delete does.
+func (m *memoryService) reviewArchive(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
+	if err := m.svc.Archive(ctx, params.RecordID); err != nil {
+		return protocol.MemoryReviewReport{}, err
+	}
+
+	return protocol.MemoryReviewReport{
+		Action: "archive",
+		Text:   fmt.Sprintf("В архив: %s", params.RecordID),
+	}, nil
+}
+
 // reviewInjection answers what one turn carried of the memory.
 func (m *memoryService) reviewInjection(params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
 	injected := m.svc.Injection(params.TurnID)
@@ -900,18 +991,19 @@ func (s memorySource) Get(ctx context.Context, id string) (tools.MemoryRecord, e
 	}
 
 	return tools.MemoryRecord{
-		ID:      record.ID,
-		Title:   record.Title,
-		Claim:   record.Claim,
-		Why:     record.Why,
-		Impact:  record.Impact,
-		Type:    string(record.Type),
-		Status:  string(record.Status),
-		Origin:  string(record.Origin),
-		Body:    record.Body,
-		Path:    view.Path,
-		Stale:   view.Stale,
-		Sources: sources,
+		ID:        record.ID,
+		Title:     record.Title,
+		Claim:     record.Claim,
+		Why:       record.Why,
+		Impact:    record.Impact,
+		Type:      string(record.Type),
+		Status:    string(record.Status),
+		Origin:    string(record.Origin),
+		Body:      record.Body,
+		Path:      view.Path,
+		Stale:     view.Stale,
+		Sources:   sources,
+		Witnesses: record.Witnesses(),
 	}, nil
 }
 

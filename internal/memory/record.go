@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +72,14 @@ const (
 type Source struct {
 	Path string `yaml:"path"`
 	Hash string `yaml:"hash"`
+	// Blob is the hash git gives the content the record stands on, as the tree
+	// of HEAD carries it. An uncommitted edit does not move it, and a source
+	// the tree does not carry yet keeps the hash of its own content.
+	Blob string `yaml:"blob,omitempty"`
+	// Witness names the identifiers of the record text that live in the
+	// content of the file: the names whose disappearance says the record no
+	// longer describes the code.
+	Witness []string `yaml:"witness,omitempty"`
 }
 
 // Record is one memory: a typed claim about the project, with the reason it was
@@ -117,6 +126,9 @@ type Record struct {
 // DetailField is one field of a record as a review shows it: a label a human
 // reads and the value the record carries.
 type DetailField struct {
+	// Name is the machine name of an editable field: what a client posts back.
+	// A list field leaves it empty.
+	Name  string `json:"name,omitempty"`
 	Label string `json:"label"`
 	Value string `json:"value"`
 }
@@ -204,6 +216,24 @@ func (r Record) Validate() error {
 	}
 
 	return nil
+}
+
+// witnessText is the text a record names identifiers in: the same fields the
+// Gate read at the write, so a confirm extracts the same witnesses again.
+func (r Record) witnessText() string {
+	return r.Title + "\n" + r.Claim + "\n" + r.Why + "\n" + r.Impact +
+		"\n" + r.Problem + "\n" + r.Outcome
+}
+
+// Witnesses names the identifiers the sources of a record carry, one union:
+// what a client that reads the record shows a human about why it may break.
+func (r Record) Witnesses() []string {
+	var out []string
+	for _, source := range r.Sources {
+		out = append(out, source.Witness...)
+	}
+
+	return slices.Sorted(slices.Values(out))
 }
 
 // Text is what the index stores and what a search ranks: the structured fields
@@ -308,8 +338,10 @@ type fileRecord struct {
 
 // fileSource is one source of a record on the disk.
 type fileSource struct {
-	Path string `yaml:"path"`
-	Hash string `yaml:"hash,omitempty"`
+	Path    string   `yaml:"path"`
+	Hash    string   `yaml:"hash,omitempty"`
+	Blob    string   `yaml:"blob,omitempty"`
+	Witness []string `yaml:"witness,omitempty"`
 }
 
 // toRecord converts the on-disk shape into a record, keeping the free text.
@@ -438,25 +470,25 @@ func knownOrigin(value Origin) bool {
 func DetailFields(view RecordView) []DetailField {
 	record := view.Record
 	fields := []DetailField{
-		{"суть", record.Claim},
-		{"почему", record.Why},
-		{"эффект", record.Impact},
-		{"задача", record.Problem},
-		{"итог", record.Outcome},
-		{"обновляет", record.UpdateOf},
-		{"устарела", view.Stale},
-		{"подсказка консолидатора", suggestionText(record.Suggestion)},
+		{Label: "суть", Value: record.Claim},
+		{Label: "почему", Value: record.Why},
+		{Label: "эффект", Value: record.Impact},
+		{Label: "задача", Value: record.Problem},
+		{Label: "итог", Value: record.Outcome},
+		{Label: "обновляет", Value: record.UpdateOf},
+		{Label: "устарела", Value: view.Stale},
+		{Label: "подсказка консолидатора", Value: suggestionText(record.Suggestion)},
 	}
 	if len(record.Sources) > 0 {
 		paths := make([]string, 0, len(record.Sources))
 		for _, source := range record.Sources {
 			paths = append(paths, source.Path)
 		}
-		fields = append(fields, DetailField{"источники", strings.Join(paths, ", ")})
+		fields = append(fields, DetailField{Label: "источники", Value: strings.Join(paths, ", ")})
 	}
 	fields = append(fields,
-		DetailField{"текст", record.Body},
-		DetailField{"файл", view.Path})
+		DetailField{Label: "текст", Value: record.Body},
+		DetailField{Label: "файл", Value: view.Path})
 
 	out := make([]DetailField, 0, len(fields))
 	for _, field := range fields {
@@ -466,6 +498,21 @@ func DetailFields(view RecordView) []DetailField {
 	}
 
 	return out
+}
+
+// EditableFields is the part of a record a human may rewrite, in the order a
+// form shows it. The name is what a client posts back and the label is what it
+// prints, so the field set of a record stays owned by this package. An empty
+// field is kept: a record that carries no why yet is a record whose why is
+// waiting to be written.
+func EditableFields(record Record) []DetailField {
+	return []DetailField{
+		{Name: "title", Label: "заголовок", Value: record.Title},
+		{Name: "claim", Label: "суть", Value: record.Claim},
+		{Name: "why", Label: "почему", Value: record.Why},
+		{Name: "impact", Label: "эффект", Value: record.Impact},
+		{Name: "body", Label: "текст", Value: record.Body},
+	}
 }
 
 // suggestionText is the advice of the consolidator as the one line a review shows.

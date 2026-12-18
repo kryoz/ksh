@@ -21,18 +21,19 @@ type MemoryHit struct {
 
 // MemoryRecord is one record in full.
 type MemoryRecord struct {
-	ID      string
-	Title   string
-	Claim   string
-	Why     string
-	Impact  string
-	Type    string
-	Status  string
-	Origin  string
-	Body    string
-	Path    string
-	Stale   string
-	Sources []string
+	ID        string
+	Title     string
+	Claim     string
+	Why       string
+	Impact    string
+	Type      string
+	Status    string
+	Origin    string
+	Body      string
+	Path      string
+	Stale     string
+	Sources   []string
+	Witnesses []string
 }
 
 // MemorySource answers the memory tools. It is the memory service seen from
@@ -232,6 +233,11 @@ func renderMemoryRecord(record MemoryRecord) string {
 	}
 	if len(record.Sources) > 0 {
 		fmt.Fprintf(&out, "sources: %s\n", strings.Join(record.Sources, ", "))
+	}
+	// The witnesses ride only with a read of the record: a recall line never
+	// carries them.
+	if len(record.Witnesses) > 0 {
+		fmt.Fprintf(&out, "witnesses: %s\n", strings.Join(record.Witnesses, ", "))
 	}
 	if record.Body != "" {
 		fmt.Fprintf(&out, "\n%s\n", record.Body)

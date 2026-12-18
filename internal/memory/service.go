@@ -265,6 +265,9 @@ func (s *Service) Stale(ctx context.Context) ([]StaleRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.applyMoves(ctx, records, reasons); err != nil {
+		return nil, err
+	}
 
 	out := make([]StaleRecord, 0, len(reasons))
 	for _, record := range records {
@@ -301,7 +304,81 @@ func (s *Service) Stale(ctx context.Context) ([]StaleRecord, error) {
 	return out, nil
 }
 
-// State is the snapshot of the memory: what is stored and what the session has
+// applyMoves rewrites the path of a source the commit history moved: a record
+// that carries the blob of its content finds its source by that hash alone,
+// and a move is not a reason to ask a human. Only the review list applies it,
+// never a recall. The reasons map carries the marks the check just made, and a
+// rewritten record loses its mark here and at the next check.
+func (s *Service) applyMoves(ctx context.Context, records []Record, reasons map[string]string) error {
+	if len(reasons) == 0 {
+		return nil
+	}
+
+	byID := make(map[string]Record, len(records))
+	for _, record := range records {
+		byID[record.ID] = record
+	}
+
+	for id, reason := range reasons {
+		if StaleClass(reason) != StaleSourceMissing {
+			continue
+		}
+		record := byID[id]
+		tier, err := s.store.Tier(id)
+		if err != nil {
+			return err
+		}
+
+		moved := false
+		for index, source := range record.Sources {
+			to, ok, err := s.stale.Move(ctx, source)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			resolved, err := resolveSource(s.root, to)
+			if err != nil {
+				continue
+			}
+			if _, err := os.Stat(resolved); err != nil {
+				continue
+			}
+			hash, err := HashFile(resolved)
+			if err != nil {
+				return err
+			}
+
+			record.Sources[index] = Source{Path: to, Hash: hash, Blob: source.Blob}
+			moved = true
+		}
+		if !moved {
+			continue
+		}
+
+		if err := s.store.Put(tier, record); err != nil {
+			return err
+		}
+		if tier == TierNotes {
+			if err := s.index.Upsert(ctx, record); err != nil {
+				return err
+			}
+		}
+		// The check marked the record before the move was known: the mark
+		// dies with the rewrite, not with the next check.
+		if err := s.index.SetMarks(ctx, map[string]string{id: ""}); err != nil {
+			return err
+		}
+		delete(reasons, id)
+		fmt.Fprintf(os.Stderr, "memory: source of %s moved, the record follows it\n", id)
+		s.bus.publish(Event{Kind: EventRecordChanged, Records: []string{id}})
+	}
+
+	return nil
+}
+
+// State is the snapshot of the memory
 // done with it. A review screen and an exporter read the same numbers, so the
 // GUI does not depend on monitoring being up.
 type State struct {
@@ -368,7 +445,12 @@ func (s *Service) State(ctx context.Context) (State, error) {
 	for _, count := range stale {
 		state.Stale += count
 	}
-	state.StaleByReason = stale
+	// A mark names its sources, a stat groups by the class before the colon:
+	// one changed file must not open its own bucket in the numbers.
+	state.StaleByReason = map[string]int{}
+	for reason, count := range stale {
+		state.StaleByReason[StaleClass(reason)] += count
+	}
 
 	if core, err := s.store.Core(); err == nil {
 		state.CoreBytes = len(core)
@@ -828,6 +910,87 @@ func (s *Service) Reject(ctx context.Context, id, reason string) error {
 	return nil
 }
 
+// Confirm is the human decision over a stale record: the code was read and the
+// record still says what the code says, so the source hashes move to what the
+// disk holds now and the mark of the index dies with the row it replaces. The
+// text is not touched. A source whose file is gone cannot be confirmed: the
+// record is about a path that no longer exists, and only a rewrite settles that.
+func (s *Service) Confirm(ctx context.Context, id string) (Record, error) {
+	return s.confirm(ctx, id, "confirm")
+}
+
+// ConfirmAuto answers the marks a rule settles by itself: a quiet change of
+// sources the commit baseline holds, whose every named identifier still lives.
+// It returns the identifiers it confirmed. A gone source, a dead witness, a
+// source the tree does not carry and a project without a commit baseline keep
+// waiting for a human: the rule acts only where it has evidence, and it counts
+// its decisions under their own review action.
+func (s *Service) ConfirmAuto(ctx context.Context) ([]string, error) {
+	kind, err := s.stale.Baseline(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if kind != BaselineCommit {
+		return nil, nil
+	}
+
+	stale, err := s.Stale(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	confirmed := make([]string, 0, len(stale))
+	for _, item := range stale {
+		if !settleable(item.Record, item.Reason) {
+			continue
+		}
+		if _, err := s.confirm(ctx, item.Record.ID, "auto-confirm"); err != nil {
+			return confirmed, err
+		}
+		confirmed = append(confirmed, item.Record.ID)
+	}
+
+	return confirmed, nil
+}
+
+// confirm is the write of one confirmation. The action is what the review
+// metric names the decision by: a rule that settles a mark is counted beside a
+// human who does.
+func (s *Service) confirm(ctx context.Context, id, action string) (Record, error) {
+	record, err := s.store.Get(id)
+	if err != nil {
+		return Record{}, err
+	}
+
+	sources, err := s.stale.Refresh(ctx, record)
+	if err != nil {
+		return Record{}, err
+	}
+	record.Sources = sources
+	age := time.Duration(0)
+	if !record.Updated.IsZero() {
+		age = time.Since(record.Updated)
+	}
+
+	tier, err := s.store.Tier(id)
+	if err != nil {
+		return Record{}, err
+	}
+	record.Updated = time.Now()
+	if err := s.store.Put(tier, record); err != nil {
+		return Record{}, err
+	}
+	if tier == TierNotes {
+		if err := s.index.Upsert(ctx, record); err != nil {
+			return Record{}, err
+		}
+	}
+	s.rec.Review(action, age)
+	s.bus.publish(Event{Kind: EventRecordChanged, Records: []string{id}})
+
+	return record, nil
+}
+
 // Update writes a record a human edited. The base hash is what the client read:
 // when the file changed under it, the write is refused and the client shows the
 // diff instead of overwriting a change it never saw.
@@ -877,6 +1040,23 @@ func (s *Service) Update(ctx context.Context, r Record, baseHash string) (Record
 	s.bus.publish(Event{Kind: EventRecordChanged, Records: []string{r.ID}})
 
 	return r, nil, nil
+}
+
+// Rewrite is the human decision over a record that stopped being true: the text
+// changes, the identifier and the origin do not. The base hash is read with the
+// record, so a write the agent made while the human typed is refused and not
+// overwritten.
+func (s *Service) Rewrite(ctx context.Context, id string, edits Edits) (Record, []Violation, error) {
+	record, err := s.store.Get(id)
+	if err != nil {
+		return Record{}, nil, err
+	}
+	base, err := s.store.Hash(id)
+	if err != nil {
+		return Record{}, nil, err
+	}
+
+	return s.Update(ctx, edits.apply(record), base)
 }
 
 // Supersede marks an old record as replaced by a new one. The old file is not

@@ -157,8 +157,8 @@ func TestAppMemoryReviewServesTheBrowserAndTheState(t *testing.T) {
 	if stale.Items[0].ID != "convention-migrations" {
 		t.Fatalf("stale search = %+v, want the record with the missing source", stale.Items)
 	}
-	if stale.Items[0].Reason != memory.StaleSourceMissing {
-		t.Fatalf("stale reason = %q, want %q", stale.Items[0].Reason, memory.StaleSourceMissing)
+	if want := memory.StaleSourceMissing + ": db/migrations"; stale.Items[0].Reason != want {
+		t.Fatalf("stale reason = %q, want %q", stale.Items[0].Reason, want)
 	}
 
 	// A type filter keeps one type and nothing else.

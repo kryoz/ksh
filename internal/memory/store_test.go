@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -46,7 +47,13 @@ func TestRecordRoundTrip(t *testing.T) {
 	if got.Body != want.Body {
 		t.Errorf("body = %q, want %q", got.Body, want.Body)
 	}
-	if len(got.Sources) != 1 || got.Sources[0] != want.Sources[0] {
+	// A source carries a slice of witnesses, so the struct does not compare
+	// with ==: the fields do, the witnesses as a set.
+	if len(got.Sources) != 1 ||
+		got.Sources[0].Path != want.Sources[0].Path ||
+		got.Sources[0].Hash != want.Sources[0].Hash ||
+		got.Sources[0].Blob != want.Sources[0].Blob ||
+		!slices.Equal(got.Sources[0].Witness, want.Sources[0].Witness) {
 		t.Errorf("sources = %+v", got.Sources)
 	}
 	if !got.Created.Equal(want.Created) || !got.Updated.Equal(want.Updated) {

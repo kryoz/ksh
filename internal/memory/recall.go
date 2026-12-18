@@ -215,7 +215,7 @@ func cutBytes(s string, n int) string {
 func hitLine(hit Hit) string {
 	state := string(hit.Record.Status)
 	if hit.Stale != "" {
-		state = "possibly stale: " + hit.Stale
+		state = "possibly stale: " + staleLine(hit.Stale)
 	}
 
 	line := "- " + hit.Record.ID + " [" + state + "]"
@@ -227,6 +227,17 @@ func hitLine(hit Hit) string {
 	}
 
 	return line
+}
+
+// staleLine keeps the line of a recall short. A changed source is quiet: the
+// class is all a turn needs, the paths wait on the review screen. A source
+// that is gone or a witness that died is loud: the model acts on the name.
+func staleLine(reason string) string {
+	if StaleClass(reason) == StaleSourceChanged {
+		return StaleSourceChanged
+	}
+
+	return reason
 }
 
 // RelPath returns the file a record lives in, relative to the memory root. The

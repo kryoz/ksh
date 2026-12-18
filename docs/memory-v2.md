@@ -173,7 +173,7 @@ type Hooks interface {
 - `sources` обязательны для convention, gotcha, pointer. Пути должны существовать (`os.Stat`) на момент записи, hash считается сразу.
 - attempt требует problem и outcome.
 - Поиск секретов: регулярки для токенов, ключей, паролей в строках. Совпадение — отказ.
-- Лимит предложений на сессию (по умолчанию 10), чтобы агент не заливал inbox.
+- Лимит предложений на сессию (по умолчанию 20), чтобы агент не заливал inbox.
 - Лимит предложений одного прогона импорта wiki (`write.maxImportPerRun`, по умолчанию 40, `0` снимает); бюджет сессии импорт не расходует - это отдельный человеческий запуск вне сессии.
 - Происхождение: если содержимое получено из веб-инструмента, запись помечается `origin: agent-web` и без подтверждения человека не promote-ится.
 
@@ -257,7 +257,7 @@ type Hooks interface {
 
 Stale-запись не скрывается, а попадает в выдачу с пометкой, чтобы агент перепроверил её по коду. Результат кладётся в таблицу индекса, файл не меняется. Команда `mem stale` показывает весь список для ревью. Проверка идёт пакетом по уникальным путям, на 5000 записей укладывается в миллисекунды.
 
-Человек при ревью выбирает: подтвердить (обновить hash), переписать, перевести в `superseded` или `archived`.
+Человек при ревью выбирает: подтвердить (обновить hash), переписать, перевести в `superseded` или `archived`. Все четыре выбора — действия сервисного слоя и кнопки ревью: `confirm` обновляет хеши источников, `update` переписывает поля записи через Gate, `supersede` и `archive` уводят запись из recall. Подтвердить запись с пропавшим источником нельзя: хеш записывать не во что, такая запись только переписывается.
 
 ## 10. Консолидация
 
@@ -280,6 +280,8 @@ Stale-запись не скрывается, а попадает в выдач�
 | `mem promote <id>` | inbox -> notes через Gate |
 | `mem reject <id>` | удалить из inbox с причиной в лог |
 | `mem stale` | устаревшие записи |
+| `mem confirm <id>` | обновить хеши источников устаревшей записи |
+| `mem confirm --auto` | снять пометки, которые решает правило: тихая правка источника под коммит-базой, у которой все свидетели живы |
 | `mem supersede <old> <new>` | пометить старую |
 | `mem archive <id>` | убрать из recall, файл переезжает в `archive/` |
 | `mem delete <id> --yes` | стереть запись из notes и из индекса безвозвратно |
@@ -368,8 +370,8 @@ memory:
     timeout_ms: 200               # не блокировать ход и интерфейс; по таймауту инъекция пустая
   write:
     mode: inbox                   # inbox | direct
-    max_proposals_per_session: 10
-    max_capture_on_compaction: 5
+    max_proposals_per_session: 20
+    max_capture_on_compaction: 10
   gate:
     claim_max_chars: 500
     require_existing_source_path: true
@@ -434,7 +436,7 @@ type Stats struct { /* те же числа, что в метриках: счё�
 | `index_last_rebuild_timestamp_seconds` | gauge |  | когда пересобирали индекс |
 | `proposals_total` | counter | channel, result | предложения и их судьба: `accepted`, `gate_rejected`, `duplicate`, `rate_limited` |
 | `gate_violations_total` | counter | rule | какие правила Gate срабатывают чаще всего |
-| `review_decisions_total` | counter | action | решения человека: `promote`, `reject`, `merge`, `supersede`, `archive` |
+| `review_decisions_total` | counter | action | решения ревью: `promote`, `reject`, `merge`, `supersede`, `archive`, `confirm`, `auto-confirm` (снято правилом) |
 | `inbox_review_delay_seconds` | histogram |  | время от предложения до решения |
 | `consolidation_runs_total` | counter | result | запуски консолидатора |
 | `consolidation_suggestions_total` | counter | action | `discard`, `merge_into`, `supersede`, `promote` |

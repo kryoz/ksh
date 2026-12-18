@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/spf13/cobra"
+	"io"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -34,6 +35,7 @@ func (c *cli) memoryCommand() *cobra.Command {
 		c.memImportCommand(),
 		c.memReindexCommand(),
 		c.memStaleCommand(),
+		c.memConfirmCommand(),
 		c.memShowCommand(),
 		c.memSupersedeCommand(),
 		c.memArchiveCommand(),
@@ -402,23 +404,94 @@ func (c *cli) memStaleCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if len(stale) == 0 {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Устаревших записей нет.")
-
-				return nil
-			}
-
-			out := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			_, _ = fmt.Fprintln(out, "ID\tТИП\tПРИЧИНА\tОБНОВЛЕНА")
-			for _, item := range stale {
-				_, _ = fmt.Fprintf(out, "%s\t%s\t%s\t%s\n",
-					item.Record.ID, item.Record.Type, item.Reason,
-					memory.HumanAge(time.Since(item.Record.Updated)))
-			}
-
-			return out.Flush()
+			return printStale(cmd.OutOrStdout(), stale)
 		},
 	}
+}
+
+// memConfirmCommand is the human answer to a stale record: the code was read and
+// the record still holds, so the source hashes move to what the disk says now.
+// The --auto flag answers the marks a rule settles by itself and leaves the rest
+// of the list to the human.
+func (c *cli) memConfirmCommand() *cobra.Command {
+	var auto bool
+
+	cmd := &cobra.Command{
+		Use:   "confirm [<id>] [--auto]",
+		Short: "Refresh the source hashes of a stale record, or of every record a rule settles",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			service, err := c.openMemory(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = service.Close() }()
+
+			if auto {
+				return confirmAuto(cmd, service, args)
+			}
+			if len(args) == 0 {
+				return errors.New("нужен идентификатор записи или флаг --auto")
+			}
+
+			if _, err := service.Confirm(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Подтверждено: %s, хеши источников обновлены\n", args[0])
+
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&auto, "auto", false,
+		"снять пометки, которые решает правило: тихая правка с живыми свидетелями")
+
+	return cmd
+}
+
+// confirmAuto prints what the rule settled and what still waits for a human.
+func confirmAuto(cmd *cobra.Command, service *memory.Service, args []string) error {
+	if len(args) > 0 {
+		return errors.New("--auto снимает пометки списком: идентификатор не нужен")
+	}
+
+	confirmed, err := service.ConfirmAuto(cmd.Context())
+	if err != nil {
+		return err
+	}
+
+	out := cmd.OutOrStdout()
+	_, _ = fmt.Fprintf(out, "Снято правилом: %d\n", len(confirmed))
+	for _, id := range confirmed {
+		_, _ = fmt.Fprintln(out, id)
+	}
+
+	stale, err := service.Stale(cmd.Context())
+	if err != nil {
+		return err
+	}
+
+	return printStale(out, stale)
+}
+
+// printStale lists the records a check marked: the same table for the stale
+// command and for what a rule could not settle.
+func printStale(out io.Writer, stale []memory.StaleRecord) error {
+	if len(stale) == 0 {
+		_, _ = fmt.Fprintln(out, "Устаревших записей нет.")
+
+		return nil
+	}
+
+	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(table, "ID\tТИП\tПРИЧИНА\tОБНОВЛЕНА")
+	for _, item := range stale {
+		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\n",
+			item.Record.ID, item.Record.Type, item.Reason,
+			memory.HumanAge(time.Since(item.Record.Updated)))
+	}
+
+	return table.Flush()
 }
 
 func (c *cli) memSupersedeCommand() *cobra.Command {

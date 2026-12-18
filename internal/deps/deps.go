@@ -138,6 +138,11 @@ func Requirements(sys System, opts Options) []Requirement {
 			Note:     "the system shell: the platform ships it, and ksh has no shell of its own",
 		},
 		{
+			Name:     "git",
+			Consumer: "memory: the commit baseline of the stale check",
+			Note:     "optional: without it the memory compares sources against the working copy",
+		},
+		{
 			Name:     rtkBinary,
 			Consumer: "bash command rewrite and output compaction",
 			Note:     "the optimizer is optional: without it commands run unchanged",

@@ -156,8 +156,8 @@ func DefaultConfig() Config {
 		Gate: DefaultGateConfig(),
 		Write: WriteConfig{
 			Mode:                   WriteInbox,
-			MaxProposalsPerSession: 10,
-			MaxCaptureOnCompaction: 5,
+			MaxProposalsPerSession: 20,
+			MaxCaptureOnCompaction: 10,
 			MaxImportPerRun:        40,
 		},
 		Consolidate: ConsolidateConfig{
@@ -165,7 +165,7 @@ func DefaultConfig() Config {
 			Timeout:          30 * time.Second,
 		},
 		Embeddings: EmbeddingsConfig{
-			Enabled:  false,
+			Enabled:  true,
 			Endpoint: "http://127.0.0.1:8001",
 			Model:    "bge-m3",
 			Timeout:  2 * time.Second,

@@ -153,16 +153,21 @@ func TestUpsertDropsTheVectorOfTheOldText(t *testing.T) {
 
 func TestStaleCheckerTreatsAnEscapingSourceAsMissing(t *testing.T) {
 	// A hand-edited file may carry a path the Gate would have refused.
-	reasons, err := NewChecker(t.TempDir(), nil).hashSources([]Record{{
+	records := []Record{{
 		ID:      "gotcha-escape",
 		Type:    TypeGotcha,
 		Status:  StatusActive,
 		Sources: []Source{{Path: "../README.md", Hash: "x"}},
-	}})
+	}}
+	view, err := NewChecker(t.TempDir(), nil).viewer(context.Background(), BaselineDisk, nil, records)
 	if err != nil {
-		t.Fatalf("hashSources() error = %v", err)
+		t.Fatalf("viewer() error = %v", err)
 	}
-	if got := reasons["../README.md"]; got != StaleSourceMissing {
-		t.Fatalf("hashSources() = %q, want %q for a path outside the project", got, StaleSourceMissing)
+	reason, err := staleReason(records[0], BaselineDisk, view)
+	if err != nil {
+		t.Fatalf("staleReason() error = %v", err)
+	}
+	if want := StaleSourceMissing + ": ../README.md"; reason != want {
+		t.Fatalf("staleReason() = %q, want %q for a path outside the project", reason, want)
 	}
 }

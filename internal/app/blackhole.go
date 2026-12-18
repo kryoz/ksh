@@ -35,10 +35,19 @@ func (a *App) Compact(ctx context.Context) (json.RawMessage, error) {
 	}
 
 	// The knowledge the compaction folded away gets one chance to land in the
-	// inbox, on the small model and through the Gate. A capture that fails is
-	// a log line and not a failed compaction: the summary is already appended.
+	// inbox, on the model of the session and through the Gate. A capture that
+	// fails is a log line and not a failed compaction: the summary is already
+	// appended.
 	if memory := a.current().memory; memory != nil && (report.Folded != "" || report.Summary != "") {
-		if err := memory.OnCompaction(ctx, report.Folded, report.Summary); err != nil {
+		capture, captureErr := llmForModel(a.Model())
+		if captureErr != nil {
+			// The session model is the one the agent answers on, so a model that
+			// does not resolve here is a broken catalog entry: the capture falls
+			// back to the small model of the project.
+			log.Printf("memory: compaction capture model: %v", captureErr)
+			capture = nil
+		}
+		if err := memory.OnCompaction(ctx, report.Folded, report.Summary, capture); err != nil {
 			log.Printf("memory: compaction capture: %v", err)
 		}
 	}

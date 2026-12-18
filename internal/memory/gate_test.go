@@ -3,6 +3,7 @@ package memory
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -227,5 +228,48 @@ func TestProposalIDIsTheTypeAndTheKey(t *testing.T) {
 	proposal := goodProposal()
 	if got := proposal.ID(); got != "decision-migrations-immutable" {
 		t.Fatalf("ID() = %q", got)
+	}
+}
+
+// TestWitnessesLiveInTheContentOfTheSource pins the extraction: the
+// identifiers a record names in code spans and the content of the source
+// actually carries, sorted and deduplicated. Names too short to mean
+// anything, numbers and names the file never had are not witnesses.
+func TestWitnessesLiveInTheContentOfTheSource(t *testing.T) {
+	content := []byte("func replace(ctx) { reviewStale(); E_STALE_ANCHOR; anchor }\nfunc mem() {}")
+
+	tests := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{
+			name: "identifiers of code spans that live in the content",
+			text: "Правка через `replace` и `reviewStale`, идентификатор `E_STALE_ANCHOR`.",
+			want: []string{"E_STALE_ANCHOR", "replace", "reviewStale"},
+		},
+		{
+			name: "a name the file never carried is not a witness",
+			text: "Модуль `analysis` правит токены.",
+			want: nil,
+		},
+		{
+			name: "a short name and a number say nothing",
+			text: "Команда `mem`, версия `1.2`.",
+			want: nil,
+		},
+		{
+			name: "an unterminated span is punctuation",
+			text: "Правка через `replace и reviewStale",
+			want: nil,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := witnesses(test.text, content); !slices.Equal(got, test.want) {
+				t.Fatalf("witnesses() = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
