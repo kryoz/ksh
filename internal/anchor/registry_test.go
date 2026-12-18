@@ -1,6 +1,7 @@
 package anchor
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -552,5 +553,136 @@ func TestServedAnchorsSurviveReRead(t *testing.T) {
 		if got != anchors[index] {
 			t.Fatalf("anchor changed between reads: %q vs %q", got, anchors[index])
 		}
+	}
+}
+
+func TestStaleAnchorCarriesRelocatedRow(t *testing.T) {
+	path := newFile(t, "dup\nsolo\ndup\n")
+	registry := NewRegistry()
+	anchors := anchorsOf(t, registry, path, 3)
+
+	// Removing the first duplicate frees its base anchor, so the second
+	// duplicate's probed anchor goes stale while the content survives.
+	if err := os.WriteFile(path, []byte("solo\ndup\n"), 0o644); err != nil {
+		t.Fatalf("external edit: %v", err)
+	}
+
+	_, err := registry.Insert(path, anchors[2], "after", "x\n")
+	if err == nil || !strings.Contains(err.Error(), "E_STALE_ANCHOR") {
+		t.Fatalf("error = %v, want E_STALE_ANCHOR", err)
+	}
+	if got := readBack(t, path); got != "solo\ndup\n" {
+		t.Fatalf("content = %q, want the refusal to write nothing", got)
+	}
+
+	rows := strings.Split(err.Error(), "\n\n")
+	fresh, ok := AnchorOf(rows[len(rows)-1])
+	if !ok {
+		t.Fatalf("refusal carries no relocated row: %v", err)
+	}
+	if fresh == anchors[2] {
+		t.Fatal("the relocated row must carry a fresh anchor")
+	}
+
+	if _, err := registry.Insert(path, fresh, "after", "x\n"); err != nil {
+		t.Fatalf("retry with the relocated anchor: %v", err)
+	}
+	if got := readBack(t, path); got != "solo\ndup\nx\n" {
+		t.Fatalf("content = %q, want the retry to succeed without a read", got)
+	}
+}
+
+func TestStaleAnchorWithAmbiguousMatches(t *testing.T) {
+	path := newFile(t, "dup\ndup\ndup\ndup\ndup\nsolo\n")
+	registry := NewRegistry()
+	anchors := anchorsOf(t, registry, path, 6)
+
+	// Removing the first duplicate makes the last duplicate's anchor stale,
+	// and its content stays ambiguous: more matches than MaxStaleMatches.
+	if err := os.WriteFile(path, []byte("dup\ndup\ndup\ndup\nsolo\n"), 0o644); err != nil {
+		t.Fatalf("external edit: %v", err)
+	}
+
+	_, err := registry.Insert(path, anchors[4], "after", "x\n")
+	if err == nil || !strings.Contains(err.Error(), "E_STALE_ANCHOR") {
+		t.Fatalf("error = %v, want E_STALE_ANCHOR", err)
+	}
+	if strings.Contains(err.Error(), "retry with the fresh anchor") {
+		t.Fatalf("error = %v, want no relocated rows for ambiguous content", err)
+	}
+	if got := readBack(t, path); got != "dup\ndup\ndup\ndup\nsolo\n" {
+		t.Fatalf("content = %q, want the refusal to write nothing", got)
+	}
+}
+
+func TestStaleAnchorNeverServed(t *testing.T) {
+	path := newFile(t, "one\ntwo\n")
+	registry := NewRegistry()
+	anchorsOf(t, registry, path, 2)
+
+	_, err := registry.Insert(path, "zzzzz", "after", "x\n")
+	if err == nil || !strings.Contains(err.Error(), "E_STALE_ANCHOR") {
+		t.Fatalf("error = %v, want E_STALE_ANCHOR", err)
+	}
+	if !strings.Contains(err.Error(), "never served") {
+		t.Fatalf("error = %v, want the never-served wording", err)
+	}
+}
+
+func TestRangeStaleRefusalServesItsRows(t *testing.T) {
+	path := newFile(t, "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\n")
+	registry := NewRegistry()
+
+	view, err := registry.FileView(path, nil)
+	if err != nil {
+		t.Fatalf("FileView: %v", err)
+	}
+	anchors := view.Anchors
+	if _, err := registry.Serve(path, 1, 3); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+
+	_, err = registry.Replace(path, anchors[0], anchors[5], "single\n")
+	if err == nil || !strings.Contains(err.Error(), "E_RANGE_STALE") {
+		t.Fatalf("error = %v, want E_RANGE_STALE", err)
+	}
+	if !strings.Contains(err.Error(), "Current rows with fresh anchors") {
+		t.Fatalf("error = %v, want the fresh rows in the refusal", err)
+	}
+	if got := readBack(t, path); got != "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\n" {
+		t.Fatalf("content = %q, want the refusal to write nothing", got)
+	}
+
+	if _, err := registry.Replace(path, anchors[0], anchors[5], "single\n"); err != nil {
+		t.Fatalf("retry with the served anchors: %v", err)
+	}
+	if got := readBack(t, path); got != "single\n" {
+		t.Fatalf("content = %q, want the retry to succeed without a read", got)
+	}
+}
+
+func TestRangeStaleRefusalNamesTheUnshownTail(t *testing.T) {
+	var lines []string
+	for index := 1; index <= MaxRangeStaleLines+10; index++ {
+		lines = append(lines, fmt.Sprintf("line%03d", index))
+	}
+	path := newFile(t, strings.Join(lines, "\n")+"\n")
+	registry := NewRegistry()
+
+	view, err := registry.FileView(path, nil)
+	if err != nil {
+		t.Fatalf("FileView: %v", err)
+	}
+	anchors := view.Anchors
+	if _, err := registry.Serve(path, 1, 1); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+
+	_, err = registry.Replace(path, anchors[0], anchors[len(anchors)-1], "single\n")
+	if err == nil || !strings.Contains(err.Error(), "E_RANGE_STALE") {
+		t.Fatalf("error = %v, want E_RANGE_STALE", err)
+	}
+	if !strings.Contains(err.Error(), fmt.Sprintf("%d stale line(s) beyond line %d", 9, MaxRangeStaleLines+1)) {
+		t.Fatalf("error = %v, want the unshown-tail note", err)
 	}
 }

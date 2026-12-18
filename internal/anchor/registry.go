@@ -235,10 +235,48 @@ func (r *Registry) Resolve(current *state, reference string) (int, error) {
 	if ok {
 		return line, nil
 	}
-	// No context rows here: the allocation that knew the anchor's line is
-	// gone, and rows from another spot of the file would read as its
-	// surroundings.
-	return 0, &StaleError{Anchors: []string{anchor}}
+	// The allocation that knew the anchor is gone. When the anchor was served
+	// before, its exact line content is searched in the current allocation: a
+	// hit is the same line at its fresh address, shown and served right away,
+	// so the retry needs no read. Exact match only: an ambiguous or changed
+	// line falls back to the plain refusal.
+	return 0, staleAnchor(current, anchor)
+}
+
+// staleAnchor builds the refusal for an anchor that no longer resolves.
+func staleAnchor(current *state, anchor string) *StaleError {
+	err := &StaleError{Anchors: []string{anchor}}
+
+	want, shown := current.served[anchor]
+	if !shown {
+		return err
+	}
+	err.Served = true
+
+	lines := current.alloc.Lines()
+	anchors := current.alloc.Anchors()
+
+	var matches []int
+	for index, content := range lines {
+		if LineChecksum(content) == want {
+			matches = append(matches, index+1)
+			if len(matches) > MaxStaleMatches {
+				return err
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return err
+	}
+
+	rows := make([]string, 0, len(matches))
+	for _, line := range matches {
+		current.served[anchors[line-1]] = LineChecksum(lines[line-1])
+		rows = append(rows, Row(line, anchors[line-1], lines[line-1]))
+	}
+	err.Context = rows
+
+	return err
 }
 
 // StripRowPrefix tolerates the ways a model echoes a row back: a bare

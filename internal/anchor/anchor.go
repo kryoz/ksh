@@ -45,6 +45,10 @@ const (
 
 	// MaxRangeStaleLines caps the rows shown for a stale range.
 	MaxRangeStaleLines = 100
+
+	// MaxStaleMatches caps the relocated rows shown for one stale anchor;
+	// more matches cannot tell which line the anchor meant.
+	MaxStaleMatches = 3
 )
 
 // Space is the anchor index space: every index maps to one five-letter word,

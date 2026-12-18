@@ -24,10 +24,12 @@ Editing:
 - grep rows are already served: a hit can be edited without a separate read.
 
 Refusals carry a code. E_STALE_ANCHOR and E_RANGE_STALE mean the file changed:
-read it again and retry with the fresh anchors. E_MATCH_NOT_ISOLATED means the
-fragment touches identifier characters: widen it to whole lines, or pass
-allowEmbeddedMatch when that is what you intend. Never guess an anchor, and
-never fuzzy-match content instead of fixing the anchor.
+the refusal carries the fresh rows when it can, and a retry with those anchors
+needs no read; when it cannot, read the file again and retry with the fresh
+anchors. E_MATCH_NOT_ISOLATED means the fragment touches identifier characters:
+widen it to whole lines, or pass allowEmbeddedMatch when that is what you
+intend. Never guess an anchor, and never fuzzy-match content instead of fixing
+the anchor.
 
 Anchors are the point of the read and grep tools: a served row is the only
 thing you may edit, and shell output has no anchors at all. So the choice of

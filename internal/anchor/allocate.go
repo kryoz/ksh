@@ -99,6 +99,9 @@ func (a *Allocation) Rows(from, to int) []string {
 type StaleError struct {
 	Anchors []string
 	Path    string
+	// Served reports that the anchor was shown earlier, so the refusal may
+	// carry its relocated row; a never-served anchor has nothing to show.
+	Served  bool
 	Context []string
 }
 
@@ -123,12 +126,17 @@ func (e *StaleError) Error() string {
 		target = "read() on " + e.Path
 	}
 
-	message := fmt.Sprintf("[E_STALE_ANCHOR] %d stale anchor%s%s: %s. The file changed since read. Call %s for fresh anchors.",
-		len(e.Anchors), plural, location, joinComma(quoted), target)
-	if len(e.Context) > 0 {
-		message += "\n\nCurrent context:\n" + joinNewlines(e.Context)
+	head := fmt.Sprintf("[E_STALE_ANCHOR] %d stale anchor%s%s: %s.",
+		len(e.Anchors), plural, location, joinComma(quoted))
+
+	switch {
+	case len(e.Context) > 0:
+		return head + " The file changed since read. The served content still matches the rows below; retry with the fresh anchor of the right row without a read.\n\n" + joinNewlines(e.Context)
+	case e.Served:
+		return head + " The file changed since read. Call " + target + " for fresh anchors."
+	default:
+		return head + " The anchor was never served to this session; anchors come from read, grep and edit rows only. Call " + target + " for fresh anchors."
 	}
-	return message
 }
 
 func joinComma(items []string) string {

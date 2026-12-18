@@ -111,7 +111,7 @@ func (r *Registry) Insert(path, anchor, direction, text string) (*Result, error)
 
 	line, err := r.Resolve(current, anchor)
 	if err != nil {
-		return nil, err
+		return nil, withPath(err, path)
 	}
 
 	if direction != "before" && direction != "after" {
@@ -335,8 +335,23 @@ func (r *Registry) checkServed(current *state, path string, start, end int, dele
 		return nil
 	}
 
-	shown := min(end-start+1, MaxRangeStaleLines)
-	rows := current.alloc.Rows(start, start+shown-1)
+	// The refusal shows the stale region and serves it, so a retry with those
+	// anchors needs no read; stale lines beyond the window are named for a
+	// read instead.
+	first := mismatched[0]
+	last := min(end, first+MaxRangeStaleLines-1)
+	rows := r.serveLocked(current, first, last)
+
+	trailing := 0
+	for _, line := range mismatched {
+		if line > last {
+			trailing++
+		}
+	}
+	tail := ""
+	if trailing > 0 {
+		tail = fmt.Sprintf("\n\n%d stale line(s) beyond line %d are not shown; read that range for their fresh anchors.", trailing, last)
+	}
 
 	location := ""
 	if path != "" {
@@ -345,8 +360,8 @@ func (r *Registry) checkServed(current *state, path string, start, end int, dele
 
 	return &KindError{
 		Code: "E_RANGE_STALE",
-		Message: fmt.Sprintf("%s of the replaced range (lines %d-%d)%s was never shown or changed on disk. Current range with fresh anchors:\n\n%s\n\nRetry with the fresh anchors above without a read.",
-			staleCount(mismatched, end-start+1), start, end, location, joinNewlines(rows)),
+		Message: fmt.Sprintf("%s of the replaced range (lines %d-%d)%s was never shown or changed on disk. Current rows with fresh anchors:\n\n%s\n\nRetry with the fresh anchors above without a read.%s",
+			staleCount(mismatched, end-start+1), start, end, location, joinNewlines(rows), tail),
 	}
 }
 
