@@ -207,7 +207,10 @@ The key-by-key reference - where a key is read, its default, its env switch - is
   session format), update that doc in the same change and say so.
 - `docs/CONFIG.md` is the index of config keys: a new key, a default, an env switch
   goes there, not back into this file. Reference material in this file is a drift bug.
-- Extensions (`internal/ext`, `extensions/`) are stage M3 and not implemented yet;
-  do not invent an extension API shape beyond what the design doc fixes.
+- Extensions are dropped with stage M3: there is no `internal/ext`, no `extensions/`
+  registry and no event bus, and the design doc no longer fixes an API shape for them.
+  A feature that changes what a tool returns is a built-in gated by config (rtk,
+  blackhole, skills); a project integration is an MCP server. Do not build an
+  extension API.
 - No DB, no migrations, no public API contracts here: the only public contract is the
   JSONL protocol, and changing its records is a breaking change.
