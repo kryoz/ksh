@@ -1,0 +1,126 @@
+// The skills of the project: the catalog the prompt lists, one card per skill, and
+// the file behind a card. The panel is a thin client over the skills command, so a
+// terminal and a browser read the same catalog.
+function showSkills() {
+  openPanel("Навыки проекта", (body) => {
+    const list = document.createElement("div");
+    list.textContent = "Читаю каталог...";
+    body.appendChild(list);
+    command("skills").then((r) => {
+      if (!r.success) {
+        list.textContent = r.error.code + ": " + r.error.message;
+        return;
+      }
+      drawSkills(body, r.data);
+    });
+  });
+}
+
+// drawSkills fills the panel: the cards of the catalog and, under them, the report
+// the terminal prints - the roots and the files discovery skipped are facts the
+// panel must not swallow. A catalog with no cards is that report alone: it says
+// why no skill is there.
+function drawSkills(body, data) {
+  body.textContent = "";
+  const items = data.items || [];
+  if (!items.length) {
+    body.appendChild(plainBlock(data.text));
+    return;
+  }
+
+  for (const item of items) body.appendChild(skillCard(item));
+  const folded = document.createElement("details");
+  folded.className = "skills-report";
+  const head = document.createElement("summary");
+  head.textContent = "отчёт целиком";
+  folded.appendChild(head);
+  folded.appendChild(plainBlock(data.text));
+  body.appendChild(folded);
+}
+
+// skillCard is one skill: the name, the side it came from, the description the
+// prompt shows and the file the model reads. The title opens the file under the
+// card, the way a memory record opens.
+function skillCard(item) {
+  const card = document.createElement("div");
+  card.className = "skills-card";
+
+  const title = document.createElement("div");
+  title.className = "skills-title";
+  title.setAttribute("role", "button");
+  title.setAttribute("aria-expanded", "false");
+  title.tabIndex = 0;
+  title.title = "показать файл навыка";
+  const name = document.createElement("span");
+  name.className = "skills-name";
+  name.textContent = item.name;
+  const scope = document.createElement("span");
+  scope.className = "skills-scope";
+  scope.textContent = item.scope;
+  title.appendChild(name);
+  title.appendChild(scope);
+  card.appendChild(title);
+
+  const description = document.createElement("div");
+  description.className = "skills-desc";
+  description.textContent = item.description;
+  card.appendChild(description);
+
+  const path = document.createElement("div");
+  path.className = "skills-path";
+  path.textContent = item.path;
+  card.appendChild(path);
+
+  let open = null;
+  let inflight = null;
+  // One read per card: a close and a fast reopen reuse the answer in flight.
+  const toggle = () => {
+    if (open) {
+      open.remove();
+      open = null;
+      title.classList.remove("open");
+      title.setAttribute("aria-expanded", "false");
+      return;
+    }
+
+    open = document.createElement("div");
+    open.className = "skills-body";
+    open.textContent = "Читаю файл...";
+    card.appendChild(open);
+    title.classList.add("open");
+    title.setAttribute("aria-expanded", "true");
+
+    if (!inflight) {
+      inflight = command("skills", { name: item.name }).then((r) => {
+        inflight = null;
+        // A card closed while the answer was in flight has nothing left to fill.
+        if (!open) return;
+        if (!r.success) {
+          open.textContent = r.error.code + ": " + r.error.message;
+          return;
+        }
+        open.textContent = "";
+        open.appendChild(plainBlock(r.data.text));
+      });
+    }
+  };
+  title.onclick = toggle;
+  title.onkeydown = (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      toggle();
+    }
+  };
+
+  return card;
+}
+
+// plainBlock is pre-formatted text in the dialog: a report the server rendered and
+// a skill file are text the page shows as it arrived.
+function plainBlock(text) {
+  const box = document.createElement("pre");
+  box.className = "plain";
+  box.textContent = text || "";
+
+  return box;
+}

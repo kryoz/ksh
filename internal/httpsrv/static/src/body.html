@@ -1,0 +1,78 @@
+<!-- The header is a bar on a narrow window and a rail on the left of a wide one.
+     The groups are the order of the rail - who the window is on, the tools, the
+     numbers - and on a narrow window they fold back into one wrapping bar. -->
+<header>
+  <!-- The first block of the rail is the session: the line of where it runs, and
+       under it the three acts upon it - a new one, the list of the ones that
+       were, a second window. On a narrow window both lines fold back into the bar. -->
+  <div class="brand">
+    <span class="brand-title">
+      <span class="dot" id="runstate"></span>
+      <button id="projects">Project</button>
+    </span>
+    <span class="brand-marks">
+      <button id="railToggle" class="icon" title="collapse the project rail" aria-label="collapse the project rail"></button>
+      <button id="new" class="icon" title="new session" aria-label="new session"></button>
+      <button id="sessions" class="icon" title="session history" aria-label="session history"></button>
+      <button id="tab" class="icon" title="open a second window on this agent" aria-label="open a second window on this agent"></button>
+    </span>
+  </div>
+  <!-- The tools are two lines of the rail: the sheets the window opens, and under
+       them the pair that looks at the agent itself - the request and the sheet. -->
+  <div class="tools">
+    <span class="tools-main">
+      <button id="menu" class="icon" title="menu" aria-label="menu"></button>
+      <button id="memoryBtn" class="icon" title="project memory inbox" aria-label="project memory inbox"></button>
+      <button id="skillsBtn" class="icon" title="skills of the project" aria-label="skills of the project"></button>
+    </span>
+    <span class="tools-aux">
+      <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"></button>
+      <button id="theme" class="icon" title="theme" aria-label="theme"></button>
+    </span>
+  </div>
+  <span class="grow"></span>
+  <div class="readout">
+    <span class="state" id="memory" title="project memory inbox"></span>
+    <span class="state" id="speed" title="token rates"></span>
+    <span class="state" id="ctx" title="context window"></span>
+    <span class="state" id="status">connecting</span>
+  </div>
+</header>
+<main>
+  <div id="transcript"></div>
+  <div id="splitDock" class="split v" role="separator" aria-orientation="vertical"
+       aria-label="todo rail" tabindex="0"
+       title="Drag to size the todo rail, double-click to reset"></div>
+  <aside id="dock">
+    <!-- The handle of the plan: on a narrow window the strip under the header
+         opens the list from it, so the handle is a button; on the desktop the
+         rail is always open and the handle wears the heading. The painting of
+         the plan writes the text of the title into the span. -->
+    <h3>
+      <button id="planToggle" type="button" aria-expanded="false" aria-controls="todo"
+              title="show the plan"><span id="todoTitle">Todo</span></button>
+    </h3>
+    <div id="todo">no plan</div>
+  </aside>
+</main>
+<div id="splitFoot" class="split h" role="separator" aria-orientation="horizontal"
+     aria-label="input height" tabindex="0"
+     title="Drag to size the input, double-click to reset"></div>
+<footer>
+  <textarea id="input" placeholder="message, @ files, or /help for commands (Enter sends, Shift+Enter newline)"
+            aria-controls="mentions" aria-expanded="false" aria-autocomplete="list"></textarea>
+  <div id="mentions" role="listbox" aria-label="project files" hidden></div>
+  <button id="attach" title="attach an image" aria-label="attach an image"></button>
+  <button id="abort" title="stop the running turn" aria-label="stop" hidden></button>
+  <button id="send" title="send" aria-label="send"></button>
+  <input type="file" id="image" accept="image/*" multiple hidden>
+</footer>
+<dialog id="modal">
+  <div class="head">
+    <span id="modalTitle"></span>
+    <button id="sessionsDeleteAll" class="danger" title="delete every session of this project"
+            aria-label="delete all sessions" hidden></button>
+    <button id="modalClose" title="close" aria-label="close"></button>
+  </div>
+  <div class="body" id="modalBody"></div>
+</dialog>

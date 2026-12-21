@@ -1,0 +1,71 @@
+{
+  "lsp": {
+    "enabled": true,
+    "maxPerFile": 40,
+    "servers": {
+      "go": {
+        "name": "gopls",
+        "language": "go",
+        "command": "gopls",
+        "args": [],
+        "extensions": [".go"],
+        "rootMarkers": ["go.mod", "go.work"]
+      },
+      "typescript": {
+        "name": "typescript-language-server",
+        "language": "typescript",
+        "command": "typescript-language-server",
+        "args": ["--stdio"],
+        "extensions": [".ts", ".tsx", ".mts", ".cts"],
+        "rootMarkers": ["package.json", "tsconfig.json", "jsconfig.json"]
+      },
+      "javascript": {
+        "name": "typescript-language-server",
+        "language": "javascript",
+        "command": "typescript-language-server",
+        "args": ["--stdio"],
+        "extensions": [".js", ".jsx", ".mjs", ".cjs"],
+        "rootMarkers": ["package.json", "jsconfig.json", "tsconfig.json"]
+      },
+      "python": {
+        "name": "pyright",
+        "language": "python",
+        "command": "pyright-langserver",
+        "args": ["--stdio"],
+        "extensions": [".py", ".pyi"],
+        "rootMarkers": ["pyproject.toml", "setup.py", "requirements.txt"]
+      },
+      "rust": {
+        "name": "rust-analyzer",
+        "language": "rust",
+        "command": "rust-analyzer",
+        "args": [],
+        "extensions": [".rs"],
+        "rootMarkers": ["Cargo.toml", "Cargo.lock"]
+      }
+    }
+  },
+  "research": {
+    "enabled": true,
+    "mode": "fresh",
+    "budgetRequests": 100,
+    "reportMaxChars": 32000
+  },
+  "web": {
+    "enabled": true,
+    "provider": "searxng",
+    "maxResults": 5,
+    "timeoutMs": 20000,
+    "maxFetchLines": 2000,
+    "maxFetchBytes": 51200
+  },
+  "memory": {
+    "embeddings": {
+      "enabled": true,
+      "endpoint": "http://127.0.0.1:8001",
+      "model": "BAAI/bge-m3",
+      "timeoutMs": 2000,
+      "batch": 32
+    }
+  }
+}

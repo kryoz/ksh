@@ -1,0 +1,141 @@
+package app_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kryoz/ksh/internal/app"
+	"github.com/kryoz/ksh/internal/protocol"
+)
+
+// TestUsageCarriesGLMQuota pins the live quota section of the /usage report: a
+// zai model appends the account's coding-plan windows, a failure of the quota
+// endpoint stays one line, and any other provider gets no section at all.
+func TestUsageCarriesGLMQuota(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	quota := `{"success":true,"code":0,"data":{"level":"pro","limits":[
+		{"type":"CREDIT_LIMIT","usage":12000,"currentValue":1438,"percentage":11,"unit":3,"number":5,"nextResetTime":1766080800000}]}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if key := r.Header.Get("Authorization"); key != "test-key" {
+			t.Errorf("Authorization = %q, want the catalog key", key)
+		}
+		_, _ = w.Write([]byte(quota))
+	}))
+	defer srv.Close()
+
+	writeZaiCatalog(t, root, srv.URL)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	raw, err := application.Usage(context.Background())
+	if err != nil {
+		t.Fatalf("Usage() error = %v", err)
+	}
+
+	var report protocol.UsageReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+
+	for _, want := range []string{
+		"quota (GLM Coding Plan pro)",
+		"credits 5h: 1438/12000 (12%)",
+		", resets ",
+	} {
+		if !strings.Contains(report.Text, want) {
+			t.Fatalf("Usage() text misses %q:\n%s", want, report.Text)
+		}
+	}
+}
+
+// TestUsageQuotaFailureStaysOneLine keeps the session totals usable when the
+// quota endpoint breaks: the failure renders as one line, not a command error.
+func TestUsageQuotaFailureStaysOneLine(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	writeZaiCatalog(t, root, srv.URL)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	raw, err := application.Usage(context.Background())
+	if err != nil {
+		t.Fatalf("Usage() error = %v", err)
+	}
+
+	var report protocol.UsageReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if !strings.Contains(report.Text, "quota: unavailable") {
+		t.Fatalf("Usage() text = %q, want the quota failure line", report.Text)
+	}
+	if !strings.Contains(report.Text, "no requests recorded yet") {
+		t.Fatalf("Usage() text = %q, want the session totals section", report.Text)
+	}
+}
+
+// TestUsageOfOtherProviderHasNoQuota keeps the report of a non-GLM model free
+// of a quota section: the fetch is a provider-specific dialect.
+func TestUsageOfOtherProviderHasNoQuota(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	raw, err := application.Usage(context.Background())
+	if err != nil {
+		t.Fatalf("Usage() error = %v", err)
+	}
+
+	var report protocol.UsageReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if strings.Contains(report.Text, "quota") {
+		t.Fatalf("Usage() text = %q, want no quota section", report.Text)
+	}
+}
+
+// writeZaiCatalog replaces the fixture catalog with one zai model whose
+// endpoint is the test server.
+func writeZaiCatalog(t *testing.T, root, baseURL string) {
+	t.Helper()
+
+	catalog := fmt.Sprintf(`{"default":"glm","models":[{"id":"glm","provider":"zai","baseURL":%q,"apiKey":"test-key","contextWindow":4096,"maxOutput":64}]}`, baseURL)
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "models.json"), []byte(catalog), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+}

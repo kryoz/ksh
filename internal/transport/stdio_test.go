@@ -1,0 +1,922 @@
+package transport_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/prompt"
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/session"
+	"github.com/kryoz/ksh/internal/tools"
+	"github.com/kryoz/ksh/internal/transport"
+)
+
+// TestServeCommandsAdvertisesSlashCommands drives get_commands: a web client
+// builds its command menu from the answer, so the table has to travel.
+func TestServeCommandsAdvertisesSlashCommands(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
+
+	response := awaitResponse(t, records, "1")
+	var data struct {
+		Commands []string                    `json:"commands"`
+		Slash    []protocol.SlashCommandSpec `json:"slash"`
+	}
+	if err := json.Unmarshal(response.Data, &data); err != nil {
+		t.Fatalf("get_commands data = %s: %v", response.Data, err)
+	}
+
+	if len(data.Slash) == 0 {
+		t.Fatal("slash commands = none, want the table every client lists")
+	}
+	for _, want := range []string{protocol.CmdListFiles, protocol.CmdGetMessages} {
+		if !slices.Contains(data.Commands, want) {
+			t.Fatalf("commands = %v, want %s advertised", data.Commands, want)
+		}
+	}
+}
+
+// TestServeListFilesNeedsALister keeps the command honest when the app gives no
+// file index: the client is told, and nothing is invented.
+func TestServeListFilesNeedsALister(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+	send(t, clientIn, `{"id":"1","type":"list_files"}`)
+
+	response := awaitResponse(t, records, "1")
+	if response.Success {
+		t.Fatalf("list_files without a lister = %+v, want a refusal", response)
+	}
+	if response.Error == nil || response.Error.Code != "unsupported" {
+		t.Fatalf("error = %+v, want unsupported", response.Error)
+	}
+}
+
+// TestServeMessagesPage bounds the snapshot: a client that asks for the tail gets
+// it, and the total tells it how much sits above. The bound cases are what a
+// hostile client sends: a limit at the integer ceiling must answer with a page,
+// not with the server dying on a slice bound.
+func TestServeMessagesPage(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, sessions := startServer(t, []([]provider.Event){
+		provider.TextTurn("hello", provider.Usage{}),
+	})
+	send(t, clientIn, `{"id":"1","type":"prompt","params":{"message":"hi"}}`)
+	for ev := range records {
+		if ev.Event != nil && ev.Event.Type == protocol.EventAgentSettled {
+			break
+		}
+	}
+
+	total := len(sessions.agent.Messages())
+	if total < 2 {
+		t.Fatalf("messages = %d, want a user message and an answer", total)
+	}
+
+	tests := []struct {
+		name       string
+		params     string
+		wantOffset int
+		wantCount  int
+		wantRole   string
+		wantFailed bool
+	}{
+		{name: "whole history", wantCount: total},
+		{name: "one message of the tail", params: `{"offset":1,"limit":1}`, wantOffset: 1, wantCount: 1, wantRole: provider.RoleAssistant},
+		{name: "limit past the end", params: `{"offset":1,"limit":99}`, wantOffset: 1, wantCount: total - 1},
+		{name: "offset past the end", params: `{"offset":99,"limit":1}`, wantOffset: 99},
+		{name: "limit at the integer ceiling", params: `{"offset":1,"limit":9223372036854775807}`, wantOffset: 1, wantCount: total - 1},
+		{name: "no limit reads the rest", params: `{"offset":1}`, wantOffset: 1, wantCount: total - 1},
+		{name: "negative offset", params: `{"offset":-1}`, wantFailed: true},
+	}
+
+	for _, tc := range tests {
+		id := "page-" + tc.name
+		record := `{"id":"` + id + `","type":"get_messages"}`
+		if tc.params != "" {
+			record = `{"id":"` + id + `","type":"get_messages","params":` + tc.params + `}`
+		}
+		send(t, clientIn, record)
+		response := awaitResponse(t, records, id)
+
+		if tc.wantFailed {
+			if response.Success {
+				t.Fatalf("%s: page = %+v, want the bounds refused", tc.name, response)
+			}
+
+			continue
+		}
+		if !response.Success {
+			t.Fatalf("%s: response = %+v, want a page", tc.name, response)
+		}
+
+		var page protocol.MessagesPage
+		if err := json.Unmarshal(response.Data, &page); err != nil {
+			t.Fatalf("%s: get_messages data = %s: %v", tc.name, response.Data, err)
+		}
+		if page.Total != total || page.Offset != tc.wantOffset || len(page.Messages) != tc.wantCount {
+			t.Fatalf("%s: page = %+v, want %d messages of %d at offset %d", tc.name, page, tc.wantCount, total, tc.wantOffset)
+		}
+		if tc.wantRole != "" && page.Messages[0].Role != tc.wantRole {
+			t.Fatalf("%s: role = %q, want the answer the model wrote", tc.name, page.Messages[0].Role)
+		}
+	}
+}
+
+// awaitResponse returns the response of one command id, failing on the stream end.
+func awaitResponse(t *testing.T, records chan decoded, id string) *protocol.Response {
+	t.Helper()
+
+	for ev := range records {
+		if ev.Response != nil && ev.Response.ID == id {
+			return ev.Response
+		}
+	}
+	t.Fatalf("no response to command %s", id)
+
+	return nil
+}
+
+func TestServePromptStream(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, []([]provider.Event){
+		provider.TextTurn("hello", provider.Usage{PromptTokens: 5, CompletionTokens: 1}),
+	})
+
+	send(t, clientIn, `{"id":"1","type":"prompt","params":{"message":"hi"}}`)
+
+	seen := map[string]bool{}
+	var response *protocol.Response
+	for ev := range records {
+		if ev.Response != nil && ev.Response.ID == "1" {
+			response = ev.Response
+		}
+		if ev.Event != nil {
+			seen[ev.Event.Type] = true
+			if ev.Event.Type == protocol.EventAgentSettled {
+				break
+			}
+		}
+	}
+
+	if response == nil {
+		t.Fatal("no response for prompt command")
+	}
+	if !response.Success {
+		t.Fatalf("response = %+v, want success", response)
+	}
+	for _, typ := range []string{protocol.EventAgentStart, protocol.EventTextDelta, protocol.EventAgentEnd, protocol.EventAgentSettled} {
+		if !seen[typ] {
+			t.Fatalf("missing event %q, seen %v", typ, seen)
+		}
+	}
+}
+
+func TestServeCommands(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"list_models"}`)
+	send(t, clientIn, `{"id":"2","type":"get_state"}`)
+	send(t, clientIn, `{"id":"3","type":"analyze_request"}`)
+	send(t, clientIn, `{"id":"4","type":"set_model","params":{"model":"missing"}}`)
+	send(t, clientIn, `{"id":"5","type":"nope"}`)
+
+	got := map[string]*protocol.Response{}
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		got[ev.Response.ID] = ev.Response
+		if len(got) == 5 {
+			break
+		}
+	}
+
+	if resp := got["1"]; resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "test-model") {
+		t.Fatalf("list_models response = %+v", resp)
+	}
+	if resp := got["2"]; resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "session_path") {
+		t.Fatalf("get_state response = %+v", resp)
+	}
+	if resp := got["3"]; resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "verdict") {
+		t.Fatalf("analyze_request response = %+v", resp)
+	}
+	if resp := got["4"]; resp == nil || resp.Success || resp.Error == nil || resp.Error.Code != "unknown_model" {
+		t.Fatalf("set_model response = %+v", resp)
+	}
+	if resp := got["5"]; resp == nil || resp.Success || resp.Error == nil || resp.Error.Code != "unknown_command" {
+		t.Fatalf("unknown command response = %+v", resp)
+	}
+}
+
+// TestServeStateCarriesBranch drives the project fact a header shows: the state a
+// client polls names the branch of the working tree, and the field is there with no
+// reader wired, so a client never reads a missing key as a moved branch.
+func TestServeStateCarriesBranch(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		wire func(*transport.Deps)
+		want string
+	}{
+		{name: "no git wiring answers an empty branch", wire: nil, want: ""},
+		{
+			name: "the working tree answers its branch",
+			wire: func(d *transport.Deps) { d.Git = stubBranch("feature/state") },
+			want: "feature/state",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			clientIn, records, _ := startServerWith(t, nil, test.wire)
+			send(t, clientIn, `{"id":"1","type":"get_state"}`)
+
+			var state struct {
+				Project string `json:"project"`
+				Branch  string `json:"branch"`
+			}
+			response := awaitResponse(t, records, "1")
+			if !response.Success {
+				t.Fatalf("get_state response = %+v, want success", response)
+			}
+			if err := json.Unmarshal(response.Data, &state); err != nil {
+				t.Fatalf("get_state data = %s: %v", response.Data, err)
+			}
+			if state.Branch != test.want {
+				t.Fatalf("branch = %q, want %q", state.Branch, test.want)
+			}
+		})
+	}
+}
+
+// stubBranch is a BranchReader fixed on one answer.
+type stubBranch string
+
+func (b stubBranch) Branch(context.Context) string { return string(b) }
+
+// TestServeFollowUpOnIdleAgent pins the fallback: a follow-up has no run to
+// queue behind while the agent is idle, so the message starts a run instead of
+// sitting in the queue forever.
+func TestServeFollowUpOnIdleAgent(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, []([]provider.Event){
+		provider.TextTurn("queued answer", provider.Usage{}),
+	})
+
+	send(t, clientIn, `{"id":"1","type":"prompt","params":{"message":"later","mode":"follow_up"}}`)
+
+	seen := map[string]bool{}
+	for ev := range records {
+		if ev.Event != nil {
+			seen[ev.Event.Type] = true
+			if ev.Event.Type == protocol.EventAgentSettled {
+				break
+			}
+		}
+	}
+
+	if !seen[protocol.EventTextDelta] {
+		t.Fatalf("events = %v, want the follow-up to run on an idle agent", seen)
+	}
+}
+
+func TestServeBash(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"bash","params":{"command":"echo from-bash"}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !ev.Response.Success {
+			t.Fatalf("bash response = %+v", ev.Response)
+		}
+		if !strings.Contains(string(ev.Response.Data), "from-bash") {
+			t.Fatalf("bash data = %s", ev.Response.Data)
+		}
+		break
+	}
+}
+
+// TestServeResearch covers the command on a server that has no researcher wired:
+// the answer is a refusal in words, not a clean result.
+func TestServeResearchUnsupported(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"research","params":{"goal":"why"}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
+			t.Fatalf("research response = %+v, want an unsupported refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
+// TestServeDoctorUnsupported covers the command on a server with no doctor wired
+// in: a client must hear that the report is unavailable, not read an empty one.
+func TestServeDoctorUnsupported(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"doctor","params":{"action":"show"}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
+			t.Fatalf("doctor response = %+v, want an unsupported refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
+// TestServeDetectLangUnsupported covers the command on a server with no
+// detector wired in: the refusal is a protocol error, not a silent no-op.
+func TestServeDetectLangUnsupported(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"detect_lang"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
+			t.Fatalf("detect_lang response = %+v, want an unsupported refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
+// TestServeAdvertisesDetectLang pins the protocol surface: a command clients
+// can send is the one get_commands lists.
+func TestServeAdvertisesDetectLang(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !strings.Contains(string(ev.Response.Data), protocol.CmdDetectLang) {
+			t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, protocol.CmdDetectLang)
+		}
+
+		break
+	}
+}
+
+// TestServeCompactUnsupported covers the command on a server with no compaction
+// wired in: the refusal is a protocol error, not a silent no-op.
+func TestServeCompactUnsupported(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"compact"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
+			t.Fatalf("compact response = %+v, want an unsupported refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
+// TestServeAdvertisesCompact pins the protocol surface: a command clients can
+// send is the one get_commands lists.
+func TestServeAdvertisesCompact(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !strings.Contains(string(ev.Response.Data), protocol.CmdCompact) {
+			t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, protocol.CmdCompact)
+		}
+
+		break
+	}
+}
+
+// TestServeCompactReports drives the command with a compactor wired in: the
+// report the feature rendered reaches the client as the response data.
+func TestServeCompactReports(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServerWith(t, nil, func(d *transport.Deps) {
+		d.Compact = &stubCompactor{text: "compacted 12 entries"}
+	})
+
+	send(t, clientIn, `{"id":"1","type":"compact"}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !ev.Response.Success {
+			t.Fatalf("compact response = %+v, want success", ev.Response)
+		}
+		if !strings.Contains(string(ev.Response.Data), "compacted 12 entries") {
+			t.Fatalf("compact data = %s, want the report the feature rendered", ev.Response.Data)
+		}
+
+		break
+	}
+}
+
+// stubCompactor is a compactor that answers with a fixed report.
+type stubCompactor struct {
+	text string
+}
+
+// Compact implements transport.Compactor.
+func (s *stubCompactor) Compact(_ context.Context) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{"text": s.text, "messages": 12})
+}
+
+// TestServeResearchRequiresGoal pins the argument check: a command without a
+// goal never reaches the runner.
+func TestServeResearchRequiresGoal(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServerWith(t, nil, func(d *transport.Deps) { d.Research = &stubResearcher{} })
+
+	send(t, clientIn, `{"id":"1","type":"research","params":{}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "bad_params" {
+			t.Fatalf("research response = %+v, want a bad_params refusal", ev.Response)
+		}
+
+		break
+	}
+}
+
+// TestServeResearchReports covers the command with a researcher wired in: the
+// report is text the server renders.
+func TestServeResearchReports(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServerWith(t, nil, func(d *transport.Deps) { d.Research = &stubResearcher{} })
+
+	send(t, clientIn, `{"id":"1","type":"research","params":{"goal":"how is x built"}}`)
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		if !ev.Response.Success {
+			t.Fatalf("research response = %+v", ev.Response)
+		}
+		if !strings.Contains(string(ev.Response.Data), "child report") {
+			t.Fatalf("research data = %s", ev.Response.Data)
+		}
+
+		break
+	}
+}
+
+// stubResearcher is the app's research method for the transport tests.
+type stubResearcher struct{}
+
+func (s *stubResearcher) Research(ctx context.Context, goal, scope, report string, emit func(string)) (json.RawMessage, error) {
+	if emit != nil {
+		emit(`{"kind":"head","role":"research","mode":"fresh"}` + "\n")
+	}
+
+	return json.Marshal(map[string]string{"mode": "fresh", "text": "child report for " + goal})
+}
+
+// TestServeBashStreamsProgress covers a long command from the client: its newest
+// output line arrives as tool_update keyed by the command id, so a client can
+// show movement while the command still runs.
+func TestServeBashStreamsProgress(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, _ := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"7","type":"bash","params":{"command":"for i in 1 2 3; do echo step-$i; sleep 0.4; done"}}`)
+
+	progress := 0
+	for ev := range records {
+		if ev.Event != nil && ev.Event.Type == protocol.EventToolUpdate {
+			var data protocol.ToolUpdateData
+			if err := json.Unmarshal(ev.Event.Data, &data); err != nil {
+				t.Fatalf("decoding tool_update: %v", err)
+			}
+			if data.ID != "7" {
+				t.Fatalf("tool_update id = %q, want the command id", data.ID)
+			}
+			progress++
+			continue
+		}
+		if ev.Response == nil {
+			continue
+		}
+		if progress == 0 {
+			t.Fatal("bash response arrived with no progress event")
+		}
+		break
+	}
+}
+
+func TestServeNewSession(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, sessions := startServer(t, nil)
+
+	send(t, clientIn, `{"id":"1","type":"new_session"}`)
+	send(t, clientIn, `{"id":"2","type":"get_state"}`)
+
+	got := map[string]*protocol.Response{}
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		got[ev.Response.ID] = ev.Response
+		if len(got) == 2 {
+			break
+		}
+	}
+
+	resp := got["1"]
+	if resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "session-1.jsonl") {
+		t.Fatalf("new_session response = %+v", resp)
+	}
+	if sessions.count != 1 {
+		t.Fatalf("rotator calls = %d, want one", sessions.count)
+	}
+	state := got["2"]
+	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session-1.jsonl") {
+		t.Fatalf("get_state after new_session = %+v, want the new file reported", state)
+	}
+}
+
+// TestServeListAndResumeSessions drives the picker round trip: rotate to a new
+// file, list the family with the active one marked, move the agent back to the
+// first file, and reject a resume with no path. Both files carry one entry: a
+// session that was never written to is a name and not a file on disk.
+func TestServeListAndResumeSessions(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, sessions := startServer(t, nil)
+	first := filepath.Join(sessions.dir, "session.jsonl")
+	writeSessionFile(t, first, "kept")
+	writeSessionFile(t, filepath.Join(sessions.dir, "session-1.jsonl"), "fresh")
+	send(t, clientIn, `{"id":"1","type":"new_session"}`)
+	send(t, clientIn, `{"id":"2","type":"list_sessions"}`)
+	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"resume_session","params":{"path":%q}}`, first))
+	send(t, clientIn, `{"id":"4","type":"resume_session","params":{}}`)
+	send(t, clientIn, `{"id":"5","type":"get_state"}`)
+
+	got := map[string]*protocol.Response{}
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		got[ev.Response.ID] = ev.Response
+		if len(got) == 5 {
+			break
+		}
+	}
+
+	list := got["2"]
+	if list == nil || !list.Success {
+		t.Fatalf("list_sessions response = %+v", list)
+	}
+	var data struct {
+		Sessions []session.Summary `json:"sessions"`
+	}
+	if err := json.Unmarshal(list.Data, &data); err != nil {
+		t.Fatalf("list_sessions data = %s: %v", list.Data, err)
+	}
+	if len(data.Sessions) != 2 {
+		t.Fatalf("sessions = %+v, want the first file and the rotated one", data.Sessions)
+	}
+	if newest := data.Sessions[0]; !newest.Active || filepath.Base(newest.Path) != "session-1.jsonl" {
+		t.Fatalf("newest session = %+v, want session-1.jsonl marked active", newest)
+	}
+
+	resumed := got["3"]
+	if resumed == nil || !resumed.Success || !strings.Contains(string(resumed.Data), "session.jsonl") {
+		t.Fatalf("resume_session response = %+v", resumed)
+	}
+	if path := sessions.agent.Session().Path(); path != first {
+		t.Fatalf("agent session = %s, want %s", path, first)
+	}
+
+	bad := got["4"]
+	if bad == nil || bad.Success || bad.Error == nil || bad.Error.Code != "bad_params" {
+		t.Fatalf("resume_session with no path = %+v, want bad_params", bad)
+	}
+
+	state := got["5"]
+	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session.jsonl") {
+		t.Fatalf("get_state after resume = %+v, want the resumed file reported", state)
+	}
+}
+
+// TestServeDeleteSessions drives the removal round trip: one row of the picker
+// goes, the open session is refused, and delete_all leaves the open file alone.
+func TestServeDeleteSessions(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, sessions := startServer(t, nil)
+	active := filepath.Join(sessions.dir, "session.jsonl")
+	writeSessionFile(t, active, "kept")
+	picked := filepath.Join(sessions.dir, "session-9.jsonl")
+	writeSessionFile(t, picked, "gone")
+
+	send(t, clientIn, fmt.Sprintf(`{"id":"1","type":"delete_session","params":{"path":%q}}`, picked))
+	send(t, clientIn, `{"id":"2","type":"delete_session","params":{}}`)
+	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"delete_session","params":{"path":%q}}`, active))
+	send(t, clientIn, `{"id":"4","type":"delete_all_sessions"}`)
+	send(t, clientIn, `{"id":"5","type":"list_sessions"}`)
+
+	got := map[string]*protocol.Response{}
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		got[ev.Response.ID] = ev.Response
+		if len(got) == 5 {
+			break
+		}
+	}
+
+	deleted := got["1"]
+	if deleted == nil || !deleted.Success || !strings.Contains(string(deleted.Data), "session-9.jsonl") {
+		t.Fatalf("delete_session response = %+v", deleted)
+	}
+	if _, err := os.Stat(picked); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want the file deleted", picked, err)
+	}
+
+	noPath := got["2"]
+	if noPath == nil || noPath.Success || noPath.Error == nil || noPath.Error.Code != "bad_params" {
+		t.Fatalf("delete_session with no path = %+v, want bad_params", noPath)
+	}
+
+	open := got["3"]
+	if open == nil || open.Success || open.Error == nil || open.Error.Code != "delete_session_failed" {
+		t.Fatalf("delete_session of the open session = %+v, want it refused", open)
+	}
+	if _, err := os.Stat(active); err != nil {
+		t.Fatalf("Stat(%s) = %v, want the open session kept", active, err)
+	}
+
+	all := got["4"]
+	if all == nil || !all.Success || !strings.Contains(string(all.Data), `"removed":0`) {
+		t.Fatalf("delete_all_sessions response = %+v, want nothing removed", all)
+	}
+
+	list := got["5"]
+	if list == nil || !list.Success || !strings.Contains(string(list.Data), "session.jsonl") {
+		t.Fatalf("list_sessions after the removals = %+v, want the open session listed", list)
+	}
+}
+
+// decoded is one protocol record from the server.
+type decoded struct {
+	Event    *protocol.Event
+	Response *protocol.Response
+}
+
+// rotator is a SessionRotator that opens fresh files in the test directory, so
+// a test can watch new_session move the agent to a new file.
+type rotator struct {
+	agent *core.Agent
+	dir   string
+	count int
+}
+
+// NewSession implements transport.SessionRotator.
+func (r *rotator) NewSession() (string, error) {
+	r.count++
+	sess, err := session.Open(filepath.Join(r.dir, fmt.Sprintf("session-%d.jsonl", r.count)))
+	if err != nil {
+		return "", err
+	}
+	previous, ok := r.agent.TrySetSession(sess)
+	if !ok {
+		_ = sess.Close()
+
+		return "", errors.New("a turn is running")
+	}
+	if previous != nil {
+		_ = previous.Close()
+	}
+
+	return sess.Path(), nil
+}
+
+// ListSessions implements transport.SessionRotator: it reports the files of the
+// test directory, so a test can pick one of them for resume_session.
+func (r *rotator) ListSessions() ([]session.Summary, error) {
+	return session.List(r.dir, "session", r.activePath())
+}
+
+// ResumeSession implements transport.SessionRotator: it moves the agent to an
+// existing session file.
+func (r *rotator) ResumeSession(path string) (string, error) {
+	sess, err := session.Open(path)
+	if err != nil {
+		return "", err
+	}
+	previous, ok := r.agent.TrySetSession(sess)
+	if !ok {
+		_ = sess.Close()
+
+		return "", errors.New("a turn is running")
+	}
+	if previous != nil {
+		_ = previous.Close()
+	}
+
+	return sess.Path(), nil
+}
+
+// DeleteSession implements transport.SessionRotator: it removes one file of the
+// test directory, the open one refused.
+func (r *rotator) DeleteSession(path string) (string, error) {
+	return session.Delete(r.dir, "session", path, r.activePath())
+}
+
+// DeleteSessions implements transport.SessionRotator: it removes every file of
+// the test directory except the open one.
+func (r *rotator) DeleteSessions() (int, error) {
+	return session.DeleteAll(r.dir, "session", r.activePath())
+}
+
+// activePath is the file the agent writes to, which List marks as active.
+func (r *rotator) activePath() string {
+	if sess := r.agent.Session(); sess != nil {
+		return sess.Path()
+	}
+
+	return ""
+}
+
+// writeSessionFile gives one session path its first entry, which is the moment
+// the file of a session comes to life: an empty session is a name, not a file.
+func writeSessionFile(t *testing.T, path, text string) {
+	t.Helper()
+
+	sess, err := session.Open(path)
+	if err != nil {
+		t.Fatalf("Open(%s) error = %v", path, err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	msg := provider.Message{Role: provider.RoleUser, Content: text}
+	if _, err := sess.AppendMessage(msg); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+}
+
+func startServer(t *testing.T, turns []([]provider.Event)) (io.Writer, chan decoded, *rotator) {
+	t.Helper()
+
+	return startServerWith(t, turns, nil)
+}
+
+// startServerWith wires a server and lets the caller fill the optional
+// dependencies, so a feature command can be driven with and without its feature.
+func startServerWith(t *testing.T, turns []([]provider.Event), wire func(*transport.Deps)) (io.Writer, chan decoded, *rotator) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "SYSTEM.md"), []byte("system"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	catalogPath := filepath.Join(dir, "models.json")
+	catalogJSON := `{"default":"test-model","models":[{"id":"test-model","provider":"fake","contextWindow":4096,"maxOutput":128}]}`
+	if err := os.WriteFile(catalogPath, []byte(catalogJSON), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	catalog, err := config.LoadCatalog(catalogPath)
+	if err != nil {
+		t.Fatalf("LoadCatalog() error = %v", err)
+	}
+	model, ok := catalog.Default()
+	if !ok {
+		t.Fatal("catalog.Default() not found")
+	}
+
+	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
+	if err != nil {
+		t.Fatalf("session.Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+
+	compiler := prompt.New(prompt.Options{ProjectDir: dir, ContextFiles: []string{}, Model: model})
+	agent := core.New(core.Config{
+		Model:    model,
+		Provider: provider.NewFake(turns...),
+		Session:  sess,
+		Tools:    tools.NewRegistry(tools.NewBash(dir, "/bin/sh", 5*time.Second)),
+		Compiler: compiler,
+	})
+
+	serverIn, clientToServer := io.Pipe()
+	clientOut, serverToClient := io.Pipe()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = clientToServer.Close()
+		_ = serverIn.Close()
+		_ = serverToClient.Close()
+		_ = clientOut.Close()
+	})
+
+	sessions := &rotator{agent: agent, dir: dir}
+	deps := transport.Deps{Agent: agent, Catalog: catalog, Sessions: sessions}
+	if wire != nil {
+		wire(&deps)
+	}
+	hub := transport.NewHub(ctx, agent.Events())
+	server := transport.NewServer(deps, hub, serverIn, serverToClient)
+	go func() { _ = server.Serve(ctx) }()
+
+	records := make(chan decoded, 64)
+	go func() {
+		defer close(records)
+		reader := protocol.NewReader(clientOut)
+		for {
+			record, err := reader.Read()
+			if err != nil {
+				return
+			}
+			var item decoded
+			var event protocol.Event
+			if json.Unmarshal(record, &event) == nil && event.Type != "" && event.Type != protocol.ResponseType {
+				item.Event = &event
+			}
+			var response protocol.Response
+			if json.Unmarshal(record, &response) == nil && response.Type == protocol.ResponseType {
+				item.Response = &response
+			}
+			select {
+			case records <- item:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	return clientToServer, records, sessions
+}
+
+func send(t *testing.T, w io.Writer, line string) {
+	t.Helper()
+
+	if _, err := fmt.Fprintln(w, line); err != nil {
+		t.Fatalf("send() error = %v", err)
+	}
+}

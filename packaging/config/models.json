@@ -1,0 +1,12 @@
+{
+  "default": "local",
+  "models": [
+    {
+      "id": "local",
+      "provider": "llama.cpp",
+      "baseURL": "http://127.0.0.1:8080/v1",
+      "contextWindow": 32768,
+      "maxOutput": 4096
+    }
+  ]
+}

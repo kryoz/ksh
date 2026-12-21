@@ -1,0 +1,94 @@
+// Package child runs a child agent on the parent's prompt prefix, on an empty
+// history, with a bounded report. The child shares the parent's system prompt
+// byte for byte, so the provider reads the shared prefix once. A role decides
+// what the run may do: research investigates read-only, todoist executes one
+// task of the parent's todo list.
+package child
+
+// Modes of a child run.
+const (
+	// ModeFresh starts the child on an empty history: the goal and the project
+	// instructions are already in the shared prefix.
+	ModeFresh = "fresh"
+	// ModeClone would hand the child the parent's history. It is declared, not
+	// implemented: no request needs the parent's reasoning yet.
+	ModeClone = "clone"
+)
+
+// Bounds of the tunables. A configured value outside its range is clamped, not
+// rejected: a typo in config.json must not disable the harness.
+const (
+	minBudgetRequests = 1
+	maxBudgetRequests = 64
+	minReportChars    = 500
+	maxReportChars    = 100000
+)
+
+// Config is the runtime configuration of one child-run role.
+type Config struct {
+	// Enabled is the master switch: off, the role is not reachable.
+	Enabled bool
+	// Mode is ModeFresh or ModeClone.
+	Mode string
+	// BudgetRequests bounds the model calls of one run.
+	BudgetRequests int
+	// ReportMaxChars bounds the report the parent session keeps.
+	ReportMaxChars int
+	// PrefixSupportMs bounds the capability check of the shared-prefix pin.
+	PrefixSupportMs int
+}
+
+// DefaultConfig returns the built-in configuration of the research role: the
+// feature is off, so a plain run never spawns a child agent.
+func DefaultConfig() Config {
+	return defaults(12)
+}
+
+// DefaultTodoistConfig returns the built-in configuration of the todoist role:
+// the role ships on, so a session that keeps a todo list can delegate a task
+// without editing configuration. The budget is higher than research because a
+// task edits and runs checks instead of only reading. The switches back off are
+// the todoist section of config.json and KSH_TODOIST_ENABLED=0.
+func DefaultTodoistConfig() Config {
+	out := defaults(16)
+	out.Enabled = true
+
+	return out
+}
+
+func defaults(budgetRequests int) Config {
+	return Config{
+		Enabled:         false,
+		Mode:            ModeFresh,
+		BudgetRequests:  budgetRequests,
+		ReportMaxChars:  12000,
+		PrefixSupportMs: 1500,
+	}
+}
+
+// Normalized returns a copy with the mode checked against its allow-list and
+// the numbers clamped to their ranges.
+func (c Config) Normalized() Config {
+	out := c
+	if out.Mode != ModeFresh && out.Mode != ModeClone {
+		out.Mode = ModeFresh
+	}
+	out.BudgetRequests = clamp(out.BudgetRequests, minBudgetRequests, maxBudgetRequests)
+	out.ReportMaxChars = clamp(out.ReportMaxChars, minReportChars, maxReportChars)
+	if out.PrefixSupportMs <= 0 {
+		out.PrefixSupportMs = DefaultConfig().PrefixSupportMs
+	}
+
+	return out
+}
+
+func clamp(value, low, high int) int {
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+
+	return value
+}

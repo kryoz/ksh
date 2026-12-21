@@ -1,0 +1,271 @@
+{
+  "title": "Agent memory",
+  "uid": "agentmem",
+  "schemaVersion": 39,
+  "editable": true,
+  "time": { "from": "now-7d", "to": "now" },
+  "refresh": "1m",
+  "tags": ["ksh"],
+  "templating": {
+    "list": [
+      {
+        "name": "project",
+        "label": "Project",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+        "query": "label_values(agentmem_records, project)",
+        "refresh": 2,
+        "includeAll": true,
+        "current": { "text": "All", "value": "$__all" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Records by tier, type and status",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 0, "y": 0, "w": 16, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum by (tier, type, status) (agentmem_records{project=~\"$project\"})",
+          "legendFormat": "{{tier}}/{{type}}/{{status}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Stale share",
+      "description": "sum(records_stale) / sum(records{tier=notes,status=active})",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 4 },
+      "targets": [
+        {
+          "expr": "sum(agentmem_records_stale{project=~\"$project\"}) / sum(agentmem_records{project=~\"$project\",tier=\"notes\",status=\"active\"})",
+          "legendFormat": "stale"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "thresholds": { "steps": [
+        { "color": "green", "value": null },
+        { "color": "yellow", "value": 0.1 },
+        { "color": "red", "value": 0.2 }
+      ] } } }
+    },
+    {
+      "id": 3,
+      "title": "Core size (limit 2 KiB)",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 16, "y": 4, "w": 4, "h": 4 },
+      "targets": [
+        { "expr": "agentmem_core_size_bytes{project=~\"$project\"}", "legendFormat": "bytes" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes", "thresholds": { "steps": [
+        { "color": "green", "value": null },
+        { "color": "red", "value": 2048 }
+      ] } } }
+    },
+    {
+      "id": 4,
+      "title": "Oldest inbox proposal",
+      "description": "Alert above 14 days: the inbox is not being reviewed.",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 20, "y": 4, "w": 4, "h": 4 },
+      "targets": [
+        { "expr": "agentmem_inbox_oldest_age_seconds{project=~\"$project\"}", "legendFormat": "age" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "thresholds": { "steps": [
+        { "color": "green", "value": null },
+        { "color": "yellow", "value": 604800 },
+        { "color": "red", "value": 1209600 }
+      ] } } }
+    },
+    {
+      "id": 5,
+      "title": "Proposals by result",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum by (result) (rate(agentmem_proposals_total{project=~\"$project\"}[7d]))",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Gate violations by rule",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum by (rule) (rate(agentmem_gate_violations_total{project=~\"$project\"}[7d]))",
+          "legendFormat": "{{rule}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Promote share",
+      "description": "The noise indicator: review decisions over accepted proposals.",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 0, "y": 16, "w": 6, "h": 4 },
+      "targets": [
+        {
+          "expr": "sum(rate(agentmem_review_decisions_total{project=~\"$project\",action=\"promote\"}[7d])) / sum(rate(agentmem_proposals_total{project=~\"$project\",result=\"accepted\"}[7d]))",
+          "legendFormat": "promote"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit" } }
+    },
+    {
+      "id": 8,
+      "title": "Gate refusal share",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 6, "y": 16, "w": 6, "h": 4 },
+      "targets": [
+        {
+          "expr": "sum(rate(agentmem_proposals_total{project=~\"$project\",result=\"gate_rejected\"}[7d])) / sum(rate(agentmem_proposals_total{project=~\"$project\"}[7d]))",
+          "legendFormat": "rejected"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit" } }
+    },
+    {
+      "id": 9,
+      "title": "Review decisions",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 4 },
+      "targets": [
+        {
+          "expr": "sum by (action) (rate(agentmem_review_decisions_total{project=~\"$project\"}[7d]))",
+          "legendFormat": "{{action}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Recall reads by result",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum by (result) (rate(agentmem_recall_total{project=~\"$project\"}[1h]))",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "p95 recall latency",
+      "description": "Target under 50 ms; alert above 5% timeouts, not latency.",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 12, "y": 20, "w": 6, "h": 4 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(agentmem_recall_duration_seconds_bucket{project=~\"$project\"}[1h])))",
+          "legendFormat": "p95"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 12,
+      "title": "Recall timeout share",
+      "description": "Alert above 5%.",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 18, "y": 20, "w": 6, "h": 4 },
+      "targets": [
+        {
+          "expr": "sum(rate(agentmem_recall_total{project=~\"$project\",result=\"timeout\"}[1h])) / sum(rate(agentmem_recall_total{project=~\"$project\"}[1h]))",
+          "legendFormat": "timeouts"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "thresholds": { "steps": [
+        { "color": "green", "value": null },
+        { "color": "red", "value": 0.05 }
+      ] } } }
+    },
+    {
+      "id": 13,
+      "title": "Injected tokens",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 0, "y": 28, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum(rate(agentmem_recall_injected_tokens_sum{project=~\"$project\"}[1h])) / sum(rate(agentmem_recall_injected_tokens_count{project=~\"$project\"}[1h]))",
+          "legendFormat": "mean"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" } }
+    },
+    {
+      "id": 14,
+      "title": "Records used per injected record",
+      "description": "records_used / recall_hits: how much of what was injected reached the model again.",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 12, "y": 28, "w": 6, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum(rate(agentmem_records_used_total{project=~\"$project\"}[7d])) / sum(rate(agentmem_recall_hits_sum{project=~\"$project\"}[7d]))",
+          "legendFormat": "used"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit" } }
+    },
+    {
+      "id": 15,
+      "title": "Feedback: useful share",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 18, "y": 28, "w": 6, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum(rate(agentmem_feedback_total{project=~\"$project\",verdict=\"useful\"}[7d])) / sum(rate(agentmem_feedback_total{project=~\"$project\"}[7d]))",
+          "legendFormat": "useful"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit" } }
+    },
+    {
+      "id": 16,
+      "title": "Stale hits injected",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 0, "y": 36, "w": 12, "h": 6 },
+      "targets": [
+        {
+          "expr": "sum(rate(agentmem_recall_stale_hits_total{project=~\"$project\"}[1h]))",
+          "legendFormat": "stale hits"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Index rebuilds",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "x": 12, "y": 36, "w": 12, "h": 6 },
+      "targets": [
+        {
+          "expr": "(time() - agentmem_index_last_rebuild_timestamp_seconds{project=~\"$project\"}) > 0",
+          "legendFormat": "seconds since rebuild"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    }
+  ]
+}
