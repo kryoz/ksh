@@ -65,7 +65,7 @@ func (l Loader) Load(ctx context.Context) ([]string, error) {
 		return nil, errors.New("the project root is not set")
 	}
 	if _, err := exec.LookPath(l.binary); err == nil {
-		paths, err := l.listWithRipgrep(ctx)
+		paths, err := l.listWithRipgrep(ctx, true)
 		if err == nil {
 			return paths, nil
 		}
@@ -73,6 +73,18 @@ func (l Loader) Load(ctx context.Context) ([]string, error) {
 		// would do the very work they asked to stop.
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		// A ripgrep older than the flag opting out of git's machine-level excludes
+		// file refuses to run it, and the walk behind it knows no .gitignore at all:
+		// such a binary gets one listing asked without the flag.
+		if unknownFlag(err) {
+			paths, err := l.listWithRipgrep(ctx, false)
+			if err == nil {
+				return paths, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 		}
 	}
 
@@ -82,9 +94,19 @@ func (l Loader) Load(ctx context.Context) ([]string, error) {
 // listWithRipgrep asks ripgrep for the tracked-and-unignored files. The scan of
 // a large tree is the slow part of the listing, so the caller's context is what
 // cancels it: a client that hangs up stops the child process.
-func (l Loader) listWithRipgrep(ctx context.Context) ([]string, error) {
-	cmd := exec.CommandContext(ctx, l.binary,
-		"--files", "--hidden", "--no-config", "--sort=path", "--glob", "!.git", l.root)
+//
+// --no-ignore-global keeps git's machine-level excludes file out of the listing:
+// it is one developer's personal choice and not a project rule, and it hides
+// files a mention has to reach - AGENTS.md is a common victim of it.
+//
+// noIgnoreGlobal is the flag that opts out of it, and an old ripgrep has none.
+func (l Loader) listWithRipgrep(ctx context.Context, noIgnoreGlobal bool) ([]string, error) {
+	args := []string{"--files", "--hidden", "--no-config", "--sort=path", "--glob", "!.git"}
+	if noIgnoreGlobal {
+		args = append(args, "--no-ignore-global")
+	}
+
+	cmd := exec.CommandContext(ctx, l.binary, append(args, l.root)...)
 	cmd.Dir = l.root
 	if len(l.env) > 0 {
 		cmd.Env = append(os.Environ(), l.env...)
@@ -287,4 +309,15 @@ func noFileMatches(err error) bool {
 	var exit *exec.ExitError
 
 	return errors.As(err, &exit) && exit.ExitCode() == 1
+}
+
+// unknownFlag reports ripgrep's refusal of a flag it does not know: exit code 2
+// with that phrase on stderr, which is how a binary older than the flag says so.
+func unknownFlag(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+		return false
+	}
+
+	return strings.Contains(string(exit.Stderr), "unrecognized flag")
 }

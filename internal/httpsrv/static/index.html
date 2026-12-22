@@ -3944,8 +3944,7 @@ function runSlash(line) {
 
 // The mention popup completes an @ token of the draft against the file system,
 // the way the terminal does: the same list_files command feeds both, so the same
-// project offers the same candidates on both. A prefix that stays inside the
-// project matches the project file list, read once per project; a prefix that
+// project matches the project file list, kept fresh for MENTION_TTL; a prefix that
 // names a place outside it ("~", "/", "..") asks the server for that one
 // directory. A keystroke must not start a walk of the tree.
 const MENTION_ROWS = 8;
@@ -3955,15 +3954,22 @@ const MENTION_MARK = "@";
 // MENTION_DIRS bounds the directory listings kept between keystrokes: browsing a
 // tree is a handful of directories, and a page that never forgets is a leak.
 const MENTION_DIRS = 64;
+// MENTION_TTL is how long a listing is served from the cache before the file
+// system is asked again: the tree moves under a running agent - a tool writes a
+// file - and a list read once per session never learns of it. The window bounds
+// the walk of the tree a keystroke can start, not the freshness of the popup.
+const MENTION_TTL = 5000;
 
 // mentionFiles is the project candidate list: the files of list_files and the
 // folders they go through, a folder ending in a slash. mentionRoot is the project
-// it was read for, so a switch drops it. mentionRead is that read in flight, so a
-// burst of keys asks once, and mentionDirs holds the listings of the directories
-// a prefix named outside the project.
+// it was read for, so a switch drops it, and mentionReadAt when it was read, so an
+// aged listing is asked again. mentionRead is that read in flight, so a burst of
+// keys asks once, and mentionDirs holds the listings of the directories a prefix
+// named outside the project.
 let mentionFiles = null;
 let mentionRoot = "";
 let mentionRead = null;
+let mentionReadAt = 0;
 const mentionDirs = new Map();
 // mentionSeq counts the refreshes, so a reply that lands after the caret moved on
 // is dropped instead of painting rows over a token the user has left behind.
@@ -4064,13 +4070,30 @@ function mentionUp(dir) {
   return cut < 0 ? "" : dir.slice(0, cut + 1);
 }
 
-// mentionProject reads the project file list, once per project. A reply that
-// lands after a project switch is refused: the paths of the project that is gone
-// would be offered in the one that arrived.
+// mentionProject reads the project file list, asking the file system again once
+// the cached listing has aged out. A reply that lands after a project switch is
+// refused: the paths of the project that is gone would be offered in the one that
+// arrived.
 function mentionProject() {
-  if (mentionFiles && mentionRoot === projectRoot) return Promise.resolve(mentionFiles);
+  const cached = mentionFiles && mentionRoot === projectRoot;
+  if (cached && Date.now() - mentionReadAt < MENTION_TTL) return Promise.resolve(mentionFiles);
+
+  const read = projectListing();
+  if (!cached) return read;
+
+  // An aged listing answers the keystroke now and the fresh rows take over on the
+  // next one: the popup does not wait on a walk of the tree to say what it knows.
+  read.catch(() => {});
+  return Promise.resolve(mentionFiles);
+}
+
+// projectListing is the read in flight, starting one when none runs. The moment it
+// is asked is stamped, not the moment it lands, so a listing that keeps failing
+// costs the file system one scan per window and not one per keystroke.
+function projectListing() {
   if (mentionRead) return mentionRead;
 
+  mentionReadAt = Date.now();
   const asked = projectRoot;
   mentionRead = command("list_files").then((r) => {
     mentionRead = null;
@@ -4086,17 +4109,18 @@ function mentionProject() {
 }
 
 // mentionDirectory lists one directory of the file system, kept between the
-// keystrokes that browse into it and out of it.
+// keystrokes that browse into it and out of it for as long as a listing is fresh.
 function mentionDirectory(dir) {
   const key = projectRoot + "\n" + dir;
-  if (mentionDirs.has(key)) return Promise.resolve(mentionDirs.get(key));
+  const hit = mentionDirs.get(key);
+  if (hit && Date.now() - hit.at < MENTION_TTL) return Promise.resolve(hit.files);
 
   return command("list_files", { path: dir }).then((r) => {
     if (!r.success) throw new Error(r.error.code + ": " + r.error.message);
 
     const files = r.data.files || [];
     if (mentionDirs.size >= MENTION_DIRS) mentionDirs.clear();
-    mentionDirs.set(key, files);
+    mentionDirs.set(key, { files: files, at: Date.now() });
     return files;
   });
 }

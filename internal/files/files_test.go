@@ -175,3 +175,74 @@ func TestDirSpellsTheDiskRootOnce(t *testing.T) {
 		}
 	}
 }
+
+// TestLoaderAsksAnOldRipgrepWithoutTheFlag pins the listing in front of a ripgrep
+// older than --no-ignore-global: it refuses the flag, and the loader must ask it
+// once more without the flag, because the walk behind it knows no .gitignore. The
+// stub binary is a shell script that logs the arguments of every call it gets.
+func TestLoaderAsksAnOldRipgrepWithoutTheFlag(t *testing.T) {
+	root := t.TempDir()
+	bin := t.TempDir()
+
+	stub := filepath.Join(bin, "rg-stub")
+	script := "#!/bin/sh\n" +
+		"line=\"\"\n" +
+		"for arg in \"$@\"; do line=\"$line $arg\"; done\n" +
+		"printf '%s\\n' \"$line\" >> \"$ARGS_LOG\"\n" +
+		"for arg in \"$@\"; do\n" +
+		"  if [ \"$arg\" = \"$REJECT\" ]; then\n" +
+		"    echo \"rg: unrecognized flag $arg\" >&2\n" +
+		"    exit 2\n" +
+		"  fi\n" +
+		"done\n" +
+		"echo \"$PWD/a.txt\"\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatalf("write the stub: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write a.txt: %v", err)
+	}
+
+	argsLog := filepath.Join(bin, "args.log")
+	t.Setenv("ARGS_LOG", argsLog)
+
+	tests := []struct {
+		name   string
+		reject string
+		asks   int
+	}{
+		{name: "ripgrep of today", reject: "no-such-flag", asks: 1},
+		{name: "ripgrep before the flag", reject: "--no-ignore-global", asks: 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("REJECT", tc.reject)
+			if err := os.Remove(argsLog); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("clear the log: %v", err)
+			}
+
+			paths, err := files.New(root, stub).Load(context.Background())
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if !slices.Equal(paths, []string{"a.txt"}) {
+				t.Fatalf("paths = %v, want the ripgrep listing", paths)
+			}
+
+			data, err := os.ReadFile(argsLog)
+			if err != nil {
+				t.Fatalf("read the log: %v", err)
+			}
+			calls := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if len(calls) != tc.asks {
+				t.Fatalf("calls = %d, want %d: %q", len(calls), tc.asks, calls)
+			}
+			if !strings.Contains(calls[0], "--no-ignore-global") {
+				t.Fatalf("calls[0] = %q, want the opt-out flag asked for first", calls[0])
+			}
+			if len(calls) > 1 && strings.Contains(calls[len(calls)-1], "--no-ignore-global") {
+				t.Fatalf("the last call = %q, want the refused flag dropped", calls[len(calls)-1])
+			}
+		})
+	}
+}
