@@ -637,6 +637,12 @@ header button.icon:hover svg { color: var(--accent); }
 /* The attachment mark is a square like its neighbours of the footer, and its
    badge counts the pictures the draft carries. */
 #attach { position: relative; }
+#memoryBtn { position: relative; }
+#memoryBtn .count {
+  position: absolute; top: -6px; right: -6px; min-width: 15px; padding: 0 3px;
+  border-radius: 999px; background: var(--warn); color: var(--bg);
+  font: 600 10px/15px var(--sans); text-align: center;
+}
 #attach svg { color: var(--dim); }
 #attach.has { border-color: var(--accent); }
 #attach.has svg { color: var(--accent); }

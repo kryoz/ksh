@@ -533,20 +533,31 @@ let memoryBadgeOff = false;
 function refreshMemoryBadge() {
   if (memoryBadgeOff) return;
   command("memory_review", { action: "inbox" }).then((r) => {
-    const el = $("memory");
+    const el = $("memoryBtn");
     if (!r.success) {
       memoryBadgeOff = true;
-      if (el) { el.textContent = ""; el.title = ""; }
+      if (el) {
+        const badge = el.querySelector(".count");
+        if (badge) badge.remove();
+        el.title = "project memory inbox";
+        el.setAttribute("aria-label", "project memory inbox");
+      }
       return;
     }
     if (!el) return;
+    let badge = el.querySelector(".count");
     if (!r.data.count) {
-      el.textContent = "";
-      el.title = "";
+      if (badge) badge.remove();
+      el.title = "project memory inbox";
+      el.setAttribute("aria-label", "project memory inbox");
       return;
     }
-    el.textContent = "memory " + r.data.count;
+    if (!badge) {
+      badge = mk("span", "count");
+      el.appendChild(badge);
+    }
+    badge.textContent = String(r.data.count);
     el.title = "самая старая ждёт " + r.data.oldest;
-    el.className = "state warn";
+    el.setAttribute("aria-label", "project memory inbox: " + r.data.count);
   });
 }

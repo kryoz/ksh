@@ -202,6 +202,26 @@ func TestGateLanguageIgnoresCodeSpans(t *testing.T) {
 	}
 }
 
+func TestGateLanguageDoesNotCheckTitle(t *testing.T) {
+	gate := NewGate(DefaultGateConfig(), gateRoot(t))
+	tests := []struct {
+		name  string
+		title string
+	}{
+		{name: "technical terms", title: "Кеш Redis"},
+		{name: "no Cyrillic", title: "Fix memory title validator"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proposal := goodProposal()
+			proposal.Title = test.title
+			if violations := gate.Check(proposal); len(violations) != 0 {
+				t.Fatalf("Check = %+v, want no violation", violations)
+			}
+		})
+	}
+}
+
 // TestGateHashesFillsTheSourceHash pins what makes a record detectably stale:
 // the hash of the file as it is at the moment of writing.
 func TestGateHashesFillsTheSourceHash(t *testing.T) {

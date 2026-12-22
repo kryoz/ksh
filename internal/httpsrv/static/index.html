@@ -645,6 +645,12 @@ header button.icon:hover svg { color: var(--accent); }
 /* The attachment mark is a square like its neighbours of the footer, and its
    badge counts the pictures the draft carries. */
 #attach { position: relative; }
+#memoryBtn { position: relative; }
+#memoryBtn .count {
+  position: absolute; top: -6px; right: -6px; min-width: 15px; padding: 0 3px;
+  border-radius: 999px; background: var(--warn); color: var(--bg);
+  font: 600 10px/15px var(--sans); text-align: center;
+}
 #attach svg { color: var(--dim); }
 #attach.has { border-color: var(--accent); }
 #attach.has svg { color: var(--accent); }
@@ -891,7 +897,6 @@ header button.icon:hover svg { color: var(--accent); }
   </div>
   <span class="grow"></span>
   <div class="readout">
-    <span class="state" id="memory" title="project memory inbox"></span>
     <span class="state" id="speed" title="token rates"></span>
     <span class="state" id="ctx" title="context window"></span>
     <span class="state" id="status">connecting</span>
@@ -3450,21 +3455,32 @@ let memoryBadgeOff = false;
 function refreshMemoryBadge() {
   if (memoryBadgeOff) return;
   command("memory_review", { action: "inbox" }).then((r) => {
-    const el = $("memory");
+    const el = $("memoryBtn");
     if (!r.success) {
       memoryBadgeOff = true;
-      if (el) { el.textContent = ""; el.title = ""; }
+      if (el) {
+        const badge = el.querySelector(".count");
+        if (badge) badge.remove();
+        el.title = "project memory inbox";
+        el.setAttribute("aria-label", "project memory inbox");
+      }
       return;
     }
     if (!el) return;
+    let badge = el.querySelector(".count");
     if (!r.data.count) {
-      el.textContent = "";
-      el.title = "";
+      if (badge) badge.remove();
+      el.title = "project memory inbox";
+      el.setAttribute("aria-label", "project memory inbox");
       return;
     }
-    el.textContent = "memory " + r.data.count;
+    if (!badge) {
+      badge = mk("span", "count");
+      el.appendChild(badge);
+    }
+    badge.textContent = String(r.data.count);
     el.title = "самая старая ждёт " + r.data.oldest;
-    el.className = "state warn";
+    el.setAttribute("aria-label", "project memory inbox: " + r.data.count);
   });
 }
 
@@ -5066,7 +5082,6 @@ $("inspector").onclick = () => command("analyze_request").then((r) => {
 });
 $("menu").onclick = showMenu;
 $("memoryBtn").onclick = showMemoryReview;
-$("memory").onclick = showMemoryReview;
 $("skillsBtn").onclick = showSkills;
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();

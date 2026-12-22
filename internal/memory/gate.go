@@ -243,8 +243,10 @@ func (g *RuleGate) checkWhy(p Proposal) []Violation {
 // checkSources refuses a record that must name its sources, and a source whose
 // file is not on the disk.
 func (g *RuleGate) checkSources(p Proposal) []Violation {
+	// An import record cites wiki pages the user deletes after the run, so it
+	// keeps no sources at all: the import loop checks the provenance itself.
 	required := p.Type == TypeConvention || p.Type == TypeGotcha || p.Type == TypePointer
-	if required && len(p.Sources) == 0 {
+	if required && len(p.Sources) == 0 && p.Origin != OriginImport {
 		return []Violation{{Field: "sources", Rule: RuleSourcesRequired, Message: msgSourcesRequired(string(p.Type))}}
 	}
 
@@ -353,6 +355,7 @@ func secretKind(text string) string {
 // checkLanguage refuses a record written in another language. The memory is
 // read by the next agent of this project, and a record it does not read is a
 // record that was not written.
+// A title is a short label; technical Latin terms do not make it prose.
 func (g *RuleGate) checkLanguage(p Proposal) []Violation {
 	share := g.cfg.MinCyrillicShare
 	if share <= 0 {
@@ -361,7 +364,6 @@ func (g *RuleGate) checkLanguage(p Proposal) []Violation {
 
 	var out []Violation
 	for _, field := range []struct{ name, value string }{
-		{"title", p.Title},
 		{"claim", p.Claim},
 		{"why", p.Why},
 		{"impact", p.Impact},

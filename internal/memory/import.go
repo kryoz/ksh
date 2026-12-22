@@ -82,7 +82,7 @@ const importSystem = `Ты переносишь знания из wiki прое�
 - impact обязателен: что будущий агент сделает иначе, прочитав запись.
 - why обязателен для decision и convention.
 - для attempt обязательны problem и outcome, outcome - один из worked, failed, partial.
-- sources - в точности поле path страницы, из которой взята запись; другие пути не выдумывай.
+- sources - в точности поле path страницы, из которой взята запись; другие пути не выдумывай. Путь нужен только для проверки происхождения: в саму запись он не попадает.
 - не включай токены, ключи и пароли.
 - не больше одной записи на страницу; качество важнее количества.
 
@@ -152,6 +152,10 @@ func (s *Service) Import(ctx context.Context, llm LLM, dir string) (ImportReport
 
 				continue
 			}
+			// The wiki pages the sources name do not outlive the run: the
+			// user deletes them, so the record keeps the knowledge alone and
+			// the paths served only as the provenance check above.
+			proposal.Sources = nil
 			if limit > 0 && report.Accepted >= limit {
 				// A duplicate costs no write, so it still counts as one.
 				if s.duplicateOf(proposal) {

@@ -242,6 +242,9 @@ func TestImportRunsTheWikiThroughTheGate(t *testing.T) {
 				t.Fatalf("Inbox() has %d records, want %d", len(inbox), tc.want.Accepted+tc.spend)
 			}
 			for _, item := range inbox {
+				if len(item.Record.Sources) != 0 {
+					t.Fatalf("record %s keeps wiki sources %+v", item.Record.ID, item.Record.Sources)
+				}
 				if item.Record.Origin != OriginImport && item.Record.Origin != OriginAgent {
 					t.Fatalf("record %s has origin %q", item.Record.ID, item.Record.Origin)
 				}

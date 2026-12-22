@@ -89,7 +89,6 @@ $("inspector").onclick = () => command("analyze_request").then((r) => {
 });
 $("menu").onclick = showMenu;
 $("memoryBtn").onclick = showMemoryReview;
-$("memory").onclick = showMemoryReview;
 $("skillsBtn").onclick = showSkills;
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
