@@ -1,13 +1,20 @@
-// SPLIT is the pair of draggable rails. Each names the property it writes, the
-// key that keeps its size, and the bounds of the drag: the todo rail leaves the
+// SPLIT is the set of draggable rails. Each names the property it writes, the
+// key that keeps its size, and the bounds of the drag: the left rail leaves the
+// transcript and the todo rail a column to read, the todo rail leaves the
 // transcript a column to read, the input box leaves the transcript on screen.
+// sign is the direction the rail grows: the left rail grows to the right, the
+// others grow away from the pane they push, so their drag delta is inverted.
 const SPLIT = {
+  rail: {
+    prop: "--rail", key: "ksh.rail-width", def: 240, min: 180, axis: "x", sign: 1,
+    max: () => Math.max(180, window.innerWidth - 620),
+  },
   dock: {
-    prop: "--dock", key: "ksh.dock", def: 260, min: 240, axis: "x",
+    prop: "--dock", key: "ksh.dock", def: 260, min: 240, axis: "x", sign: -1,
     max: () => Math.max(240, window.innerWidth - 380),
   },
   foot: {
-    prop: "--input-h", key: "ksh.input", def: 65, min: 44, axis: "y",
+    prop: "--input-h", key: "ksh.input", def: 65, min: 44, axis: "y", sign: -1,
     max: () => Math.max(44, Math.round(window.innerHeight * 0.7)),
   },
 };
@@ -51,12 +58,14 @@ function storedSize(name) {
 }
 
 // splitter wires one rail: the pointer drags it, the arrows nudge it, a
-// double-click gives the default back. Both rails grow away from the pane they
-// push, so the delta of a drag is inverted.
+// double-click gives the default back. The sign of the rail carries the
+// direction it grows, so the drag and the arrows read the same way.
 function splitter(id, name) {
   const el = $(id);
   const cfg = SPLIT[name];
-  const dir = cfg.axis === "x" ? { ArrowLeft: 1, ArrowRight: -1 } : { ArrowUp: 1, ArrowDown: -1 };
+  const dir = cfg.axis === "x"
+    ? (cfg.sign > 0 ? { ArrowRight: 1, ArrowLeft: -1 } : { ArrowLeft: 1, ArrowRight: -1 })
+    : (cfg.sign > 0 ? { ArrowDown: 1, ArrowUp: -1 } : { ArrowUp: 1, ArrowDown: -1 });
   let grab = 0;
   let base = 0;
 
@@ -73,7 +82,7 @@ function splitter(id, name) {
   });
   el.addEventListener("pointermove", (e) => {
     if (!held()) return;
-    el.setAttribute("aria-valuenow", setSize(name, base + (grab - at(e))));
+    el.setAttribute("aria-valuenow", setSize(name, base + cfg.sign * (at(e) - grab)));
   });
   const release = (e) => {
     if (!held()) return;
@@ -100,7 +109,7 @@ function splitter(id, name) {
   el.setAttribute("aria-valuenow", storedSize(name));
 }
 
-// A window can shrink under a stored rail, so a resize pulls both back inside.
+// A window can shrink under a stored rail, so a resize pulls every rail back inside.
 window.addEventListener("resize", () => {
   Object.keys(SPLIT).forEach((name) => setSize(name, sizes[name]));
 });

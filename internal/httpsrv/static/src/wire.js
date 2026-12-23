@@ -96,6 +96,7 @@ $("modalClose").onclick = () => $("modal").close();
 // bubbles from a child, so only the dialog target closes it.
 $("modal").onclick = (e) => { if (e.target === $("modal")) $("modal").close(); };
 applyTheme();
+splitter("splitRail", "rail");
 splitter("splitDock", "dock");
 splitter("splitFoot", "foot");
 

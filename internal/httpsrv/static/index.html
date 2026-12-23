@@ -209,7 +209,7 @@ footer { position: relative; }
 body.resizing { user-select: none; }
 body.resizing.v { cursor: col-resize; }
 body.resizing.h { cursor: row-resize; }
-body.resizing #transcript, body.resizing #dock, body.resizing footer { pointer-events: none; }
+body.resizing header, body.resizing #transcript, body.resizing #dock, body.resizing footer { pointer-events: none; }
 /* Send, stop and the attachment mark ride the footer to the right of the box: icon-only
    button is a square, and its glyph takes the hue of what it does. */
 footer button {
@@ -767,7 +767,7 @@ header button.icon:hover svg { color: var(--accent); }
   #projects { max-width: 45vw; }
   main { flex-direction: column; }
   #transcript { padding: 8px; }
-  #splitDock { display: none; }
+  #splitDock, #splitRail { display: none; }
   /* The plan of a narrow window is a strip under the header, not a rail: the
      handle is the whole line, the list is closed until the strip is tapped, and
      the strip rides above the scrolling transcript, so the plan is never lost. */
@@ -794,9 +794,9 @@ header button.icon:hover svg { color: var(--accent); }
 @media (min-width: 721px) {
   body {
     display: grid;
-    grid-template-columns: var(--rail) minmax(0, 1fr);
+    grid-template-columns: var(--rail) 5px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) 5px auto;
-    grid-template-areas: "nav main" "nav sfoot" "nav foot";
+    grid-template-areas: "nav rail main" "nav rail sfoot" "nav rail foot";
     height: 100vh; height: 100dvh;
   }
   header {
@@ -833,12 +833,14 @@ header button.icon:hover svg { color: var(--accent); }
      line, the name clips, and the tooltip carries the path the clip leaves out. */
   #projects { flex: 1 1 auto; max-width: 100%; min-width: 0; }
   main { grid-area: main; }
+  #splitRail { grid-area: rail; margin: 0; }
   #splitFoot { grid-area: sfoot; margin: 0; }
   footer { grid-area: foot; }
   /* The rail folds to a slim column that carries only the toggle: every group
      of the header steps out, the toggle keeps its place at the top, and the
      reading column takes the width the rail gave up. */
-  body.rail-off { grid-template-columns: 44px minmax(0, 1fr); }
+  body.rail-off { grid-template-columns: 44px 0 minmax(0, 1fr); }
+  body.rail-off #splitRail { display: none; }
   body.rail-off header { padding: 8px 6px; }
   body.rail-off header .tools, body.rail-off header .readout,
   body.rail-off header .brand-title { display: none; }
@@ -902,6 +904,9 @@ header button.icon:hover svg { color: var(--accent); }
     <span class="state" id="status">connecting</span>
   </div>
 </header>
+<div id="splitRail" class="split v" role="separator" aria-orientation="vertical"
+     aria-label="project rail" tabindex="0"
+     title="Drag to size the project rail, double-click to reset"></div>
 <main>
   <div id="transcript"></div>
   <div id="splitDock" class="split v" role="separator" aria-orientation="vertical"
@@ -4878,16 +4883,23 @@ function deleteSlash(args) {
   deleteSessionFile(sessions[pos - 1]);
 }
 
-// SPLIT is the pair of draggable rails. Each names the property it writes, the
-// key that keeps its size, and the bounds of the drag: the todo rail leaves the
+// SPLIT is the set of draggable rails. Each names the property it writes, the
+// key that keeps its size, and the bounds of the drag: the left rail leaves the
+// transcript and the todo rail a column to read, the todo rail leaves the
 // transcript a column to read, the input box leaves the transcript on screen.
+// sign is the direction the rail grows: the left rail grows to the right, the
+// others grow away from the pane they push, so their drag delta is inverted.
 const SPLIT = {
+  rail: {
+    prop: "--rail", key: "ksh.rail-width", def: 240, min: 180, axis: "x", sign: 1,
+    max: () => Math.max(180, window.innerWidth - 620),
+  },
   dock: {
-    prop: "--dock", key: "ksh.dock", def: 260, min: 240, axis: "x",
+    prop: "--dock", key: "ksh.dock", def: 260, min: 240, axis: "x", sign: -1,
     max: () => Math.max(240, window.innerWidth - 380),
   },
   foot: {
-    prop: "--input-h", key: "ksh.input", def: 65, min: 44, axis: "y",
+    prop: "--input-h", key: "ksh.input", def: 65, min: 44, axis: "y", sign: -1,
     max: () => Math.max(44, Math.round(window.innerHeight * 0.7)),
   },
 };
@@ -4931,12 +4943,14 @@ function storedSize(name) {
 }
 
 // splitter wires one rail: the pointer drags it, the arrows nudge it, a
-// double-click gives the default back. Both rails grow away from the pane they
-// push, so the delta of a drag is inverted.
+// double-click gives the default back. The sign of the rail carries the
+// direction it grows, so the drag and the arrows read the same way.
 function splitter(id, name) {
   const el = $(id);
   const cfg = SPLIT[name];
-  const dir = cfg.axis === "x" ? { ArrowLeft: 1, ArrowRight: -1 } : { ArrowUp: 1, ArrowDown: -1 };
+  const dir = cfg.axis === "x"
+    ? (cfg.sign > 0 ? { ArrowRight: 1, ArrowLeft: -1 } : { ArrowLeft: 1, ArrowRight: -1 })
+    : (cfg.sign > 0 ? { ArrowDown: 1, ArrowUp: -1 } : { ArrowUp: 1, ArrowDown: -1 });
   let grab = 0;
   let base = 0;
 
@@ -4953,7 +4967,7 @@ function splitter(id, name) {
   });
   el.addEventListener("pointermove", (e) => {
     if (!held()) return;
-    el.setAttribute("aria-valuenow", setSize(name, base + (grab - at(e))));
+    el.setAttribute("aria-valuenow", setSize(name, base + cfg.sign * (at(e) - grab)));
   });
   const release = (e) => {
     if (!held()) return;
@@ -4980,7 +4994,7 @@ function splitter(id, name) {
   el.setAttribute("aria-valuenow", storedSize(name));
 }
 
-// A window can shrink under a stored rail, so a resize pulls both back inside.
+// A window can shrink under a stored rail, so a resize pulls every rail back inside.
 window.addEventListener("resize", () => {
   Object.keys(SPLIT).forEach((name) => setSize(name, sizes[name]));
 });
@@ -5116,6 +5130,7 @@ $("modalClose").onclick = () => $("modal").close();
 // bubbles from a child, so only the dialog target closes it.
 $("modal").onclick = (e) => { if (e.target === $("modal")) $("modal").close(); };
 applyTheme();
+splitter("splitRail", "rail");
 splitter("splitDock", "dock");
 splitter("splitFoot", "foot");
 

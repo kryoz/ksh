@@ -747,7 +747,10 @@ func TestPageShipsTheSheet(t *testing.T) {
 		"function paintPlanStrip(",
 		// The header of a wide window is a rail on the left: the page is a grid of
 		// rail and stream, and the header groups unfold from one bar into groups.
-		`grid-template-areas: "nav main" "nav sfoot" "nav foot";`,
+		`grid-template-areas: "nav rail main" "nav rail sfoot" "nav rail foot";`,
+		`#splitRail { grid-area: rail; margin: 0; }`,
+		`splitter("splitRail", "rail");`,
+		`key: "ksh.rail-width"`,
 		"header .brand, header .tools, header .readout { display: flex; }",
 		`<div class="readout">`,
 		// The session block of the rail is two lines: the bordered project field takes

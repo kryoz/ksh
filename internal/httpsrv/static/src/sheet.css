@@ -201,7 +201,7 @@ footer { position: relative; }
 body.resizing { user-select: none; }
 body.resizing.v { cursor: col-resize; }
 body.resizing.h { cursor: row-resize; }
-body.resizing #transcript, body.resizing #dock, body.resizing footer { pointer-events: none; }
+body.resizing header, body.resizing #transcript, body.resizing #dock, body.resizing footer { pointer-events: none; }
 /* Send, stop and the attachment mark ride the footer to the right of the box: icon-only
    button is a square, and its glyph takes the hue of what it does. */
 footer button {
@@ -759,7 +759,7 @@ header button.icon:hover svg { color: var(--accent); }
   #projects { max-width: 45vw; }
   main { flex-direction: column; }
   #transcript { padding: 8px; }
-  #splitDock { display: none; }
+  #splitDock, #splitRail { display: none; }
   /* The plan of a narrow window is a strip under the header, not a rail: the
      handle is the whole line, the list is closed until the strip is tapped, and
      the strip rides above the scrolling transcript, so the plan is never lost. */
@@ -786,9 +786,9 @@ header button.icon:hover svg { color: var(--accent); }
 @media (min-width: 721px) {
   body {
     display: grid;
-    grid-template-columns: var(--rail) minmax(0, 1fr);
+    grid-template-columns: var(--rail) 5px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) 5px auto;
-    grid-template-areas: "nav main" "nav sfoot" "nav foot";
+    grid-template-areas: "nav rail main" "nav rail sfoot" "nav rail foot";
     height: 100vh; height: 100dvh;
   }
   header {
@@ -825,12 +825,14 @@ header button.icon:hover svg { color: var(--accent); }
      line, the name clips, and the tooltip carries the path the clip leaves out. */
   #projects { flex: 1 1 auto; max-width: 100%; min-width: 0; }
   main { grid-area: main; }
+  #splitRail { grid-area: rail; margin: 0; }
   #splitFoot { grid-area: sfoot; margin: 0; }
   footer { grid-area: foot; }
   /* The rail folds to a slim column that carries only the toggle: every group
      of the header steps out, the toggle keeps its place at the top, and the
      reading column takes the width the rail gave up. */
-  body.rail-off { grid-template-columns: 44px minmax(0, 1fr); }
+  body.rail-off { grid-template-columns: 44px 0 minmax(0, 1fr); }
+  body.rail-off #splitRail { display: none; }
   body.rail-off header { padding: 8px 6px; }
   body.rail-off header .tools, body.rail-off header .readout,
   body.rail-off header .brand-title { display: none; }
