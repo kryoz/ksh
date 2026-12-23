@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/memory"
 	"github.com/kryoz/ksh/internal/protocol"
 )
@@ -446,6 +448,21 @@ func TestMemoryReviewStaleDecisions(t *testing.T) {
 			params:     protocol.MemoryReviewParams{Action: "archive", RecordID: record.ID},
 			wantAction: "archive",
 		},
+		{
+			name:       "search reads the archive tier",
+			params:     protocol.MemoryReviewParams{Action: "search", Tier: "archive"},
+			wantAction: "search",
+		},
+		{
+			name:       "unarchive brings the record back",
+			params:     protocol.MemoryReviewParams{Action: "unarchive", RecordID: record.ID},
+			wantAction: "unarchive",
+		},
+		{
+			name:       "reindex rebuilds the index",
+			params:     protocol.MemoryReviewParams{Action: "reindex"},
+			wantAction: "reindex",
+		},
 	}
 
 	for _, test := range tests {
@@ -472,13 +489,62 @@ func TestMemoryReviewStaleDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Record() error = %v", err)
 	}
-	if view.Record.Status != memory.StatusArchived || view.Record.SupersededBy != next.ID {
-		t.Fatalf("the walk left the record %+v, want it archived under %s", view.Record, next.ID)
+	if view.Record.Status != memory.StatusSuperseded || view.Record.SupersededBy != next.ID {
+		t.Fatalf("the walk left the record %+v, want it back in the notes under %s", view.Record, next.ID)
 	}
 	if view.Record.Claim != "Миграции пишутся один раз." {
 		t.Fatalf("the walk left the claim %q, want the rewritten one", view.Record.Claim)
 	}
 	if view.Stale != "" {
 		t.Fatalf("the walk left the record stale: %q", view.Stale)
+	}
+}
+
+// TestMemoryForwardingAnnouncesInboxArrivals pins the bridge from the memory
+// bus to the agent stream: a proposal written through the service reaches a
+// client as a memory_inbox event, without a reload or a project re-entry.
+func TestMemoryForwardingAnnouncesInboxArrivals(t *testing.T) {
+	cfg := memory.DefaultConfig()
+	cfg.Enabled = true
+
+	built, err := newMemoryService(t.TempDir(), cfg, nil)
+	if err != nil {
+		t.Fatalf("newMemoryService() error = %v", err)
+	}
+	defer func() { _ = built.close() }()
+
+	agent := core.New(core.Config{})
+	built.forwardMemoryInbox(agent)
+
+	if _, err := built.svc.Propose(context.Background(), "test", memory.Proposal{
+		Type:   memory.TypeDecision,
+		Key:    "forwarded",
+		Title:  "Пришедшее предложение",
+		Claim:  "Клиент узнаёт о предложении из потока событий.",
+		Why:    "Перезагрузка страницы не должна быть единственным способом узнать.",
+		Impact: "Бейдж входящего обновляется без перезахода в проект.",
+		Origin: memory.OriginAgent,
+	}); err != nil {
+		t.Fatalf("Propose() error = %v", err)
+	}
+
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case <-deadline:
+			t.Fatal("no memory_inbox event reached the agent stream")
+		case event := <-agent.Events():
+			if event.Type != protocol.EventMemoryInbox {
+				continue
+			}
+			var data protocol.MemoryInboxData
+			if err := json.Unmarshal(event.Data, &data); err != nil {
+				t.Fatalf("decoding memory_inbox event: %v", err)
+			}
+			if len(data.Records) != 1 || data.Records[0] != "decision-forwarded" {
+				t.Fatalf("memory_inbox records = %v, want [decision-forwarded]", data.Records)
+			}
+			return
+		}
 	}
 }

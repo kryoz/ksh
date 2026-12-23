@@ -107,7 +107,10 @@ const (
 	// directory: the name, the root and the session file of the project it runs
 	// on now.
 	EventProjectChange = "project_change"
-	EventLog           = "log"
+	// EventMemoryInbox reports that a proposal landed in the memory inbox: a
+	// client refreshes its inbox count without waiting for a reload.
+	EventMemoryInbox = "memory_inbox"
+	EventLog         = "log"
 )
 
 // ResponseType is the discriminator value of a response record.
@@ -237,6 +240,9 @@ type MemoryReviewParams struct {
 	Type      string `json:"type,omitempty"`
 	Status    string `json:"status,omitempty"`
 	StaleOnly bool   `json:"staleOnly,omitempty"`
+	// Tier names the tier the search browser reads: notes by default, archive
+	// for the archived records. Other tiers are refused by the review.
+	Tier string `json:"tier,omitempty"`
 	// Target names the record that replaces RecordID, for the supersede action.
 	Target string `json:"target,omitempty"`
 	// Edits are the fields of a record a human rewrote, keyed by the field name
@@ -562,6 +568,13 @@ type ProjectChangeData struct {
 	Project     string `json:"project"`
 	Root        string `json:"root"`
 	SessionPath string `json:"session_path"`
+}
+
+// MemoryInboxData is the payload of EventMemoryInbox: the proposals that just
+// landed in the inbox, so a client can tell what changed without re-reading
+// the whole inbox to learn that something did.
+type MemoryInboxData struct {
+	Records []string `json:"records,omitempty"`
 }
 
 // NewResponse encodes data into a successful response for cmd.

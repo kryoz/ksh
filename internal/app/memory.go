@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/memory"
 	"github.com/kryoz/ksh/internal/memory/obs"
 	"github.com/kryoz/ksh/internal/protocol"
@@ -37,6 +38,9 @@ type memoryService struct {
 	mu         sync.Mutex
 	background int
 	closeAfter bool
+	// forwardCancel stops the goroutine that forwards inbox arrivals to the
+	// agent, nil until wire starts it.
+	forwardCancel context.CancelFunc
 }
 
 // MemoryClient is the memory a client that is not the agent works through:
@@ -211,6 +215,14 @@ func (m *memoryService) close() error {
 	if m == nil {
 		return nil
 	}
+	// The forwarding goroutine belongs to this project build: it stops here
+	// even when a background consolidation defers the index close below.
+	m.mu.Lock()
+	if m.forwardCancel != nil {
+		m.forwardCancel()
+		m.forwardCancel = nil
+	}
+	m.mu.Unlock()
 
 	// A consolidation in flight reads the index; the run closes the memory
 	// itself, and this call only leaves the request with it.
@@ -234,6 +246,42 @@ func (m *memoryService) close() error {
 	}
 
 	return m.svc.Close()
+}
+
+// forwardMemoryInbox starts the goroutine that forwards inbox arrivals to the
+// agent, so a client learns of a new proposal from the event stream instead
+// of a reload. The bus publishes without blocking, so the tool that wrote the
+// proposal never waits on a client; only this goroutine waits on the agent.
+// A second call keeps the first goroutine: wire runs once per project build.
+func (m *memoryService) forwardMemoryInbox(agent *core.Agent) {
+	if m == nil || m.svc == nil || agent == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.forwardCancel != nil {
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.forwardCancel = cancel
+	m.mu.Unlock()
+	go func() {
+		stream := m.svc.Subscribe(ctx)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case event, ok := <-stream:
+				if !ok {
+					return
+				}
+				if event.Kind != memory.EventProposalAdded {
+					continue
+				}
+				agent.AnnounceMemoryInbox(ctx, event.Records)
+			}
+		}
+	}()
 }
 
 // memoryExport is what a project's monitoring asks for: the recorder the memory
@@ -525,6 +573,10 @@ func (m *memoryService) review(ctx context.Context, params protocol.MemoryReview
 		return m.reviewSupersede(ctx, params)
 	case "archive":
 		return m.reviewArchive(ctx, params)
+	case "unarchive":
+		return m.reviewUnarchive(ctx, params)
+	case "reindex":
+		return m.reviewReindex(ctx)
 	case "injection":
 		return m.reviewInjection(params)
 	case "feedback":
@@ -700,7 +752,13 @@ func (m *memoryService) reviewPromote(ctx context.Context, params protocol.Memor
 // reviewSearch is the notes browser: the records a filter keeps, each with the
 // reason its sources no longer match.
 func (m *memoryService) reviewSearch(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
-	filter := memory.Filter{Tier: memory.TierNotes, Type: memory.Type(params.Type), Status: memory.Status(params.Status)}
+	tier := memory.TierNotes
+	if params.Tier == string(memory.TierArchive) {
+		tier = memory.TierArchive
+	} else if params.Tier != "" && params.Tier != string(memory.TierNotes) {
+		return protocol.MemoryReviewReport{}, fmt.Errorf("memory: неизвестный уровень поиска %q", params.Tier)
+	}
+	filter := memory.Filter{Tier: tier, Type: memory.Type(params.Type), Status: memory.Status(params.Status)}
 
 	hits, err := m.svc.Browse(ctx, params.Query, filter, 0)
 	if err != nil {
@@ -907,6 +965,32 @@ func (m *memoryService) reviewArchive(ctx context.Context, params protocol.Memor
 	return protocol.MemoryReviewReport{
 		Action: "archive",
 		Text:   fmt.Sprintf("В архив: %s", params.RecordID),
+	}, nil
+}
+
+// reviewUnarchive brings one record back from the archive into the notes. The
+// record re-enters the index with it, so no reindex follows.
+func (m *memoryService) reviewUnarchive(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
+	if err := m.svc.Unarchive(ctx, params.RecordID); err != nil {
+		return protocol.MemoryReviewReport{}, err
+	}
+
+	return protocol.MemoryReviewReport{
+		Action: "unarchive",
+		Text:   fmt.Sprintf("Из архива: %s", params.RecordID),
+	}, nil
+}
+
+// reviewReindex rebuilds the search index from the record files: the same
+// recovery the CLI reindex runs, for a client that works in the GUI.
+func (m *memoryService) reviewReindex(ctx context.Context) (protocol.MemoryReviewReport, error) {
+	if err := m.svc.Reindex(ctx); err != nil {
+		return protocol.MemoryReviewReport{}, err
+	}
+
+	return protocol.MemoryReviewReport{
+		Action: "reindex",
+		Text:   "Индекс пересобран.",
 	}, nil
 }
 

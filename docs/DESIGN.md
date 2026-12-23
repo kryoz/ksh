@@ -115,7 +115,7 @@ request_report        <- структурная аналитика перед о
 cache_report          <- факт: cache_read/cache_write токены, hit/miss
 speed_report          <- факт: скорости префила и декода, которые отдал эндпоинт
                         модели (strata, gufo, llama.cpp)
-queue_update, model_change, project_change, log
+queue_update, model_change, project_change, memory_inbox, log
 ```
 
 `request_report` предшествует каждому обращению к модели, `cache_report` следует за ответом модели.

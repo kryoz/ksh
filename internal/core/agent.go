@@ -259,6 +259,14 @@ func (a *Agent) AnnounceProject(root, sessionPath string) {
 	})
 }
 
+// AnnounceMemoryInbox emits memory_inbox: a proposal landed in the memory
+// inbox, and every client refreshes its inbox count without a reload. The
+// forwarding goroutine owns the call, so a cancelled context drops the
+// announcement instead of parking it on a full event channel.
+func (a *Agent) AnnounceMemoryInbox(ctx context.Context, records []string) {
+	a.emitCtx(ctx, protocol.EventMemoryInbox, protocol.MemoryInboxData{Records: records})
+}
+
 // Prompt starts a run, or steers the running one.
 func (a *Agent) Prompt(ctx context.Context, text string) error {
 	return a.PromptImages(ctx, text, nil)

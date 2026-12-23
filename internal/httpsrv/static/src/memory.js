@@ -8,10 +8,14 @@
 const memoryTabs = [
   { id: "inbox", label: "Входящие" },
   { id: "notes", label: "Записи" },
+  { id: "archive", label: "Архив" },
   { id: "state", label: "Состояние" },
 ];
 
 let memoryTab = "inbox";
+// memoryPane is the pane of the open memory panel, so an inbox arrival can
+// redraw the list the user is looking at. Null when the panel is closed.
+let memoryPane = null;
 
 function showMemoryReview() {
   openPanel("Память проекта", (body) => {
@@ -21,6 +25,7 @@ function showMemoryReview() {
     }));
     const pane = document.createElement("div");
     body.appendChild(pane);
+    memoryPane = pane;
     drawMemoryTab(pane);
   });
 }
@@ -41,7 +46,8 @@ function memoryTabBar(pick) {
 }
 
 function drawMemoryTab(pane) {
-  if (memoryTab === "notes") return drawMemoryNotes(pane);
+  if (memoryTab === "notes") return drawMemoryNotes(pane, "notes");
+  if (memoryTab === "archive") return drawMemoryNotes(pane, "archive");
   if (memoryTab === "state") return drawMemoryState(pane);
 
   command("memory_review", { action: "inbox" }).then((r) => {
@@ -74,7 +80,8 @@ const memoryTypes = ["", "decision", "convention", "gotcha", "attempt", "pointer
 // drawMemoryNotes is the browser of the notes: a search, a type filter, a stale
 // filter and one card per record. The stale reason comes from the same check a
 // recall runs, so the browser and the turn never disagree about it.
-function drawMemoryNotes(pane) {
+function drawMemoryNotes(pane, tier) {
+  tier = tier || "notes";
   pane.textContent = "";
 
   const controls = document.createElement("div");
@@ -125,22 +132,23 @@ function drawMemoryNotes(pane) {
 
   command("memory_review", {
     action: "search",
+    tier: tier,
     query: memoryFilter.query,
     type: memoryFilter.type,
-    staleOnly: memoryFilter.staleOnly,
+    staleOnly: tier === "notes" && memoryFilter.staleOnly,
   }).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
     list.textContent = "";
     const head = document.createElement("p");
     head.textContent = r.data.text;
     list.appendChild(head);
-    for (const item of r.data.items || []) list.appendChild(memoryNoteCard(item));
+    for (const item of r.data.items || []) list.appendChild(memoryNoteCard(item, tier));
   });
 }
 
 // memoryNoteCard is one stored record: what it is, how old it is and why it may
 // no longer be true.
-function memoryNoteCard(item) {
+function memoryNoteCard(item, tier) {
   const card = document.createElement("div");
   card.className = "memory-card" + (item.reason ? " stale" : "");
 
@@ -158,6 +166,11 @@ function memoryNoteCard(item) {
   const actions = document.createElement("div");
   actions.className = "memory-actions";
 
+  if (tier === "archive") {
+    actions.appendChild(memoryButton("Вернуть",
+      "Вернуть запись в notes; она снова попадёт в recall",
+      () => memoryAction("unarchive", item)));
+  } else {
   // The decisions a review owes a stored record, the same the CLI offers:
   // refresh the hashes, rewrite the text, retire it under a replacement, retire
   // it for good. A confirm rides only with a stale record: it is the answer to
@@ -179,6 +192,7 @@ function memoryNoteCard(item) {
   actions.appendChild(memoryButton("Удалить",
     "Стереть запись из памяти проекта; обратный ход - В архив",
     () => memoryAction("delete", item), "danger"));
+  }
   card.appendChild(actions);
 
   memoryDetailToggle(card, item);
@@ -348,6 +362,19 @@ function drawMemoryState(pane) {
       number.textContent = value;
     }
     pane.appendChild(table);
+
+    const reindex = document.createElement("button");
+    reindex.textContent = "Пересобрать индекс";
+    reindex.title = "Пересобрать индекс поиска из файлов записей: то же, что ksh mem reindex";
+    reindex.onclick = () => {
+      reindex.disabled = true;
+      command("memory_review", { action: "reindex" }).then((r) => {
+        if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); reindex.disabled = false; return; }
+        meta(r.data.text);
+        showMemoryReview();
+      });
+    };
+    pane.appendChild(reindex);
   });
 }
 

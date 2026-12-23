@@ -39,6 +39,7 @@ func (c *cli) memoryCommand() *cobra.Command {
 		c.memShowCommand(),
 		c.memSupersedeCommand(),
 		c.memArchiveCommand(),
+		c.memUnarchiveCommand(),
 		c.memDeleteCommand(),
 	)
 
@@ -534,6 +535,29 @@ func (c *cli) memArchiveCommand() *cobra.Command {
 			}
 
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "В архив: %s\n", args[0])
+
+			return nil
+		},
+	}
+}
+
+func (c *cli) memUnarchiveCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "unarchive <id>",
+		Short: "Move a record back from archive/ into the notes; it re-enters the recall",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			service, err := c.openMemory(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = service.Close() }()
+
+			if err := service.Unarchive(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Из архива: %s\n", args[0])
 
 			return nil
 		},

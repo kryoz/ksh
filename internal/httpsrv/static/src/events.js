@@ -20,7 +20,7 @@ function listen() {
   ["agent_start", "turn_start", "text_delta", "thinking_delta", "toolcall_delta",
    "message_end", "tool_start", "tool_update", "tool_end", "turn_end", "agent_end",
    "agent_settled", "request_report", "speed_report", "queue_update",
-   "model_change", "project_change", "log"].forEach((type) => {
+   "model_change", "project_change", "memory_inbox", "log"].forEach((type) => {
     source.addEventListener(type, (event) => apply(JSON.parse(event.data)));
   });
 }
@@ -118,6 +118,16 @@ function apply(event) {
       // this event only renames the header: the window keeps working on the project
       // it addressed, and the address of a window is its own to change.
       showProject(data.project);
+      break;
+    case "memory_inbox":
+      // A proposal landed while this window was open: the badge follows the
+      // stream, and an inbox the user is looking at redraws itself. Other
+      // tabs keep their state; only the badge is theirs to share.
+      refreshMemoryBadge();
+      if (memoryTab === "inbox" && memoryPane && memoryPane.isConnected &&
+          $("modal").open && !memoryPane.querySelector(".memory-edit")) {
+        drawMemoryTab(memoryPane);
+      }
       break;
     default:
       break;

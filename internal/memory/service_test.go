@@ -211,6 +211,43 @@ func TestServiceReindexRestoresSearch(t *testing.T) {
 	}
 }
 
+func TestServiceUnarchiveRestoresSearch(t *testing.T) {
+	service, _ := serviceOf(t, "", gotcha("gotcha-redis-ttl", "Кеш Redis", "Записи кеша истекают."))
+
+	ctx := context.Background()
+	if err := service.Archive(ctx, "gotcha-redis-ttl"); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+	if hits, err := service.Search(ctx, "кеша", Filter{}); err != nil || len(hits) != 0 {
+		t.Fatalf("Search after archive = %+v, %v, want no hits", hits, err)
+	}
+	if err := service.Unarchive(ctx, "gotcha-redis-ttl"); err != nil {
+		t.Fatalf("Unarchive: %v", err)
+	}
+	if err := service.Unarchive(ctx, "gotcha-redis-ttl"); err == nil {
+		t.Fatal("Unarchive of a record already in notes succeeded, want a refusal")
+	}
+	hits, err := service.Search(ctx, "кеша", Filter{})
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("Search after unarchive = %+v, %v, want one hit", hits, err)
+	}
+	view, err := service.Record(ctx, "gotcha-redis-ttl")
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if view.Record.Status != StatusActive {
+		t.Fatalf("status = %q, want active", view.Record.Status)
+	}
+	// The archive browser answers a query from the files, not from the index.
+	if err := service.Archive(ctx, "gotcha-redis-ttl"); err != nil {
+		t.Fatalf("Archive again: %v", err)
+	}
+	archived, err := service.Browse(ctx, "кеша", Filter{Tier: TierArchive}, 0)
+	if err != nil || len(archived) != 1 {
+		t.Fatalf("Browse archive by query = %+v, %v, want one hit", archived, err)
+	}
+}
+
 func TestServiceSubscribeSeesWhatATurnCarried(t *testing.T) {
 	service, _ := serviceOf(t, "", gotcha("gotcha-redis-ttl", "Кеш Redis", "Записи кеша истекают."))
 

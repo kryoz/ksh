@@ -361,6 +361,10 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 // that reach the model through them. They join the registry in the order the
 // plain wiring left it, so a project switch keeps the tool list a client knows.
 func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
+	// Inbox arrivals ride the agent's event stream from here: the memory bus
+	// is the only place a proposal lands, and the agent is the only stream a
+	// client reads. A project without memory forwards nothing.
+	p.memory.forwardMemoryInbox(agent)
 	// The read tool ships an image only when the running model sees images, and
 	// the model is switched mid-session, so the flag is read through the agent.
 	p.reader.WithVision(func() bool { return provider.SupportsVision(agent.Model()) })

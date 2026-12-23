@@ -153,6 +153,25 @@ func (s *Service) Browse(ctx context.Context, q string, f Filter, limit int) ([]
 			}
 			hits = append(hits, Hit{Record: record})
 		}
+	} else if f.Tier == TierArchive {
+		// The index holds the notes tier only, so a query over the archive is
+		// answered from the files: a substring of the identifier, the title
+		// or the claim.
+		records, err := s.store.List(f)
+		if err != nil {
+			return nil, err
+		}
+		needle := strings.ToLower(strings.TrimSpace(q))
+		for _, record := range records {
+			if !matches(record, f) {
+				continue
+			}
+			if strings.Contains(strings.ToLower(record.ID), needle) ||
+				strings.Contains(strings.ToLower(record.Title), needle) ||
+				strings.Contains(strings.ToLower(record.Claim), needle) {
+				hits = append(hits, Hit{Record: record})
+			}
+		}
 	} else {
 		var err error
 
@@ -1118,6 +1137,36 @@ func (s *Service) Archive(ctx context.Context, id string) error {
 	}
 
 	s.rec.Review("archive", time.Duration(0))
+	s.bus.publish(Event{Kind: EventRecordChanged, Records: []string{id}})
+
+	return nil
+}
+
+// Unarchive brings a record back from the archive into the notes. The record
+// re-enters the index with it, so a restore needs no reindex: the archive is
+// the reversible door and this is its way back.
+func (s *Service) Unarchive(ctx context.Context, id string) error {
+	record, err := s.store.GetFrom(TierArchive, id)
+	if err != nil {
+		return err
+	}
+	if record.SupersededBy != "" {
+		record.Status = StatusSuperseded
+	} else {
+		record.Status = StatusActive
+	}
+	record.Updated = time.Now()
+	if err := s.store.Put(TierNotes, record); err != nil {
+		return err
+	}
+	if err := s.store.Remove(TierArchive, id); err != nil {
+		return err
+	}
+	if err := s.index.Upsert(ctx, record); err != nil {
+		return err
+	}
+
+	s.rec.Review("unarchive", time.Duration(0))
 	s.bus.publish(Event{Kind: EventRecordChanged, Records: []string{id}})
 
 	return nil
