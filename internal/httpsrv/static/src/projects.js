@@ -127,6 +127,7 @@ function setProject(path) {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
     projectRoot = r.data.root;
     keepProjectInUrl();
+    refreshRail();
     listen();
     startSession("project: " + r.data.root);
   });

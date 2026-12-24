@@ -129,7 +129,7 @@ function runSlash(line) {
       command("set_lang", { language: args }).then(done);
       break;
     case "style":
-      if (!args) { refreshStyle(); break; }
+      if (!args) { refreshRail(); break; }
       command("set_style", { style: args }).then((r) => { done(r); if (r.success) paintStyle(r.data.style); });
       break;
     case "bash": stream("bash", { command: args }); break;

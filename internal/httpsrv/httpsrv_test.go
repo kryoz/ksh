@@ -563,6 +563,19 @@ func TestPageShipsTheProjectPicker(t *testing.T) {
 	if strings.Contains(page[start:end], "disabled") {
 		t.Fatal("a project row must stay openable while a turn runs")
 	}
+	// A project switch re-reads the rail: the system prompt pick and the style
+	// mark are project config, so the switch must refresh them for the new root.
+	start = strings.Index(page, "function setProject(")
+	end = strings.Index(page, "function newWindowURL(")
+	if start < 0 || end <= start {
+		t.Fatal("setProject must sit before newWindowURL")
+	}
+	if !strings.Contains(page[start:end], "refreshRail();") {
+		t.Fatal("setProject must refresh the rail for the new project")
+	}
+	if strings.Contains(page, "templateLoaded") || strings.Contains(page, "styleLoaded") {
+		t.Fatal("the rail refresh must not be one-shot: a project switch needs a re-read")
+	}
 }
 
 // TestPageAddressesItsProject guards the addressing a server that runs many
@@ -609,7 +622,7 @@ func TestPageShipsTheSettingsSheet(t *testing.T) {
 		"function templateRow(",
 		"function effortRow(",
 		"function paintStyle(",
-		"function refreshStyle(",
+		"function refreshRail(",
 		`command("get_settings"`,
 		`command("set_lang"`,
 		`command("set_style"`,

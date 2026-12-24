@@ -95,15 +95,14 @@ function pickRow(options, current, onPick) {
 // currentStyle is the change style the project runs on, kept so the style mark
 // toggles the other way and paints the scenario that runs now.
 let currentStyle = "";
-// styleLoaded and templateLoaded mark the first server answer the rail has
-// painted, so a late startup refresh never overwrites a pick made meanwhile.
-let styleLoaded = false;
-let templateLoaded = false;
+// railGen counts the paints of the rail: a read started before a paint (a pick
+// made meanwhile, or a project switch) is stale, and its answer is dropped.
+let railGen = 0;
 
 // paintStyle repaints the style mark for the scenario that runs: the shield
 // for restrained, the spark for creative, and the title names the next pick.
 function paintStyle(style) {
-  styleLoaded = true;
+  railGen++;
   currentStyle = style === "creative" ? "creative" : "";
   const mark = $("style");
   if (!mark) return;
@@ -114,21 +113,15 @@ function paintStyle(style) {
   mark.setAttribute("aria-label", mark.title);
 }
 
-// refreshStyle seeds the style mark from the server: the pick is project state,
-// so a reload paints what the project runs, not what this tab last picked.
-function refreshStyle() {
-  if (styleLoaded) return;
+// refreshRail seeds the rail picks (the system prompt and the change style)
+// from the server: both are project state, so a reload or a project switch
+// paints what the project runs on, not what this tab last picked.
+function refreshRail() {
+  const gen = ++railGen;
   command("get_settings").then((r) => {
-    if (r.success) paintStyle(r.data.style);
-  });
-}
-// refreshTemplate seeds the system prompt pick from the server: the list is
-// project state, so a reload paints the templates the project offers, not an
-// empty select until the settings sheet happens to open.
-function refreshTemplate() {
-  if (templateLoaded) return;
-  command("get_settings").then((r) => {
-    if (r.success) templateRow(r.data);
+    if (gen !== railGen || !r.success) return;
+    templateRow(r.data);
+    paintStyle(r.data.style);
   });
 }
 // templateRow builds the system prompt pick of the rail: the built-in
@@ -137,7 +130,6 @@ function refreshTemplate() {
 // session recompiles its prompt; the empty value asks for no template,
 // leaving the authored slots alone.
 function templateRow(data) {
-  templateLoaded = true;
   const select = $("langPick");
   select.textContent = "";
   const none = document.createElement("option");

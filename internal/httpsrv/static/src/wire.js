@@ -131,5 +131,4 @@ paintPlanStrip();
 // the wide layout only, so a bar window never loses its header.
 NARROW.addEventListener("change", applyRail);
 applyRail();
-refreshStyle();
-refreshTemplate();
+refreshRail();

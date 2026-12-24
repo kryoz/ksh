@@ -26,3 +26,9 @@
 ### Fixed
 
 - Prefix and provider accounting after the head reorder.
+- The web rail is re-read on a project switch: the system prompt pick and the
+  style mark are project config, so a switch paints the new project, not the
+  one the tab opened on.
+- The rail reads the system prompt pick and the style mark in one request, and
+  an answer that started before a repaint is dropped, so a pick made meanwhile
+  is not overwritten by a stale read.
