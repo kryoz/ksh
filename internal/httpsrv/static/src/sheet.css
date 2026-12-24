@@ -750,6 +750,123 @@ header button.icon:hover svg { color: var(--accent); }
 .skills-report { margin-top: 10px; }
 .skills-report summary { font: 500 12px/1 var(--sans); color: var(--dim); cursor: pointer; }
 
+/* The request inspector: a dashboard of the request, not a dump of it. The window
+   gauge and the stack of the parts are the two numbers a reader acts on, so they
+   ride the head of the dialog and the tables sit under them. The panels of the
+   block reuse .panel of the modal, so only the pieces of the drawing are new. */
+.insp-note { font: 400 12px/1.5 var(--sans); color: var(--dim); }
+.insp-head { display: flex; align-items: center; gap: 8px; margin: 8px 0 2px; }
+.insp-verdict {
+  flex: 0 0 auto; padding: 3px 8px; border: 1px solid var(--ok); border-radius: 999px;
+  font: 600 10px/1.4 var(--sans); text-transform: uppercase; letter-spacing: .06em;
+  color: var(--ok); background: var(--fill-term);
+}
+.insp-verdict.warn { border-color: var(--warn); color: var(--warn); background: var(--fill-run); }
+.insp-verdict.block { border-color: var(--err); color: var(--err); background: var(--fill-err); }
+.insp-model {
+  flex: 0 1 auto; min-width: 0; font: 600 12px/1.4 var(--mono); color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* The gauge is the window itself: the fill is the share the prompt takes, the cap
+   names the numbers over it. It turns amber at 70% and red at 85%, the same two
+   thresholds the header readout and the K005 rule speak. */
+.insp-gauge {
+  position: relative; flex: 1 1 auto; min-width: 120px; height: 18px; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--sunken);
+}
+.insp-gauge .fill {
+  position: absolute; top: 0; bottom: 0; left: 0;
+  background: var(--fill-form); border-right: 1px solid var(--accent);
+}
+.insp-gauge.mid .fill { background: var(--fill-run); border-right-color: var(--warn); }
+.insp-gauge.warn .fill { background: var(--fill-err); border-right-color: var(--err); }
+.insp-gauge .cap {
+  position: relative; display: block; padding: 0 8px; white-space: nowrap;
+  font: 500 10px/16px var(--sans); color: var(--dim);
+}
+.insp-cal { flex: 0 0 auto; font: 400 10px/1 var(--mono); color: var(--dim); }
+/* The stack is the prompt in one bar: the four parts measured against the whole,
+   so the empty left over is the part of the request the report does not name. */
+.insp-stack { display: flex; height: 10px; overflow: hidden; border-radius: 999px; background: var(--sunken); }
+.insp-stack .seg { display: block; height: 100%; }
+.insp-stack .seg.system { background: var(--violet); }
+.insp-stack .seg.tools { background: var(--accent); }
+.insp-stack .seg.history { background: var(--cyan); }
+.insp-stack .seg.tail { background: var(--warn); }
+.insp-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.insp-legend .item { display: inline-flex; align-items: center; gap: 4px; font: 400 11px/1.4 var(--sans); color: var(--dim); }
+.insp-legend .swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--dim); }
+.insp-legend .item.system .swatch { background: var(--violet); }
+.insp-legend .item.tools .swatch { background: var(--accent); }
+.insp-legend .item.history .swatch { background: var(--cyan); }
+.insp-legend .item.tail .swatch { background: var(--warn); }
+.insp-legend .value { color: var(--text); font-family: var(--mono); }
+.insp-legend .share { color: var(--dim); font-family: var(--mono); }
+.insp-signals { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; }
+.insp-signal {
+  padding: 4px 8px; border-left: 3px solid var(--dim); border-radius: var(--radius);
+  background: var(--panel); font: 400 12px/1.5 var(--sans);
+}
+.insp-signal .line { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.insp-signal .sev { font: 600 10px/1.4 var(--sans); text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
+.insp-signal .code { font: 600 11px/1.4 var(--mono); color: var(--text); }
+.insp-signal .section { font: 400 11px/1.4 var(--mono); color: var(--dim); }
+.insp-signal .tokens { margin-left: auto; font: 400 11px/1.4 var(--mono); color: var(--dim); }
+.insp-signal .msg { color: var(--text); }
+.insp-signal .fix { color: var(--dim); font-style: italic; }
+.insp-signal.info { border-left-color: var(--accent); }
+.insp-signal.info .sev { color: var(--accent); }
+.insp-signal.warn { border-left-color: var(--warn); background: var(--fill-run); }
+.insp-signal.warn .sev { color: var(--warn); }
+.insp-signal.block { border-left-color: var(--err); background: var(--fill-err); }
+.insp-signal.block .sev { color: var(--err); }
+.insp-table { width: 100%; border-collapse: collapse; }
+.insp-table th {
+  padding: 3px 8px; border-bottom: 1px solid var(--line-soft);
+  font: 600 10px/1.5 var(--sans); text-transform: uppercase; letter-spacing: .06em;
+  color: var(--dim); text-align: left;
+}
+.insp-table td {
+  padding: 2px 8px; border-bottom: 1px solid var(--line-soft);
+  font: 400 11px/1.5 var(--mono); color: var(--text); vertical-align: middle;
+}
+.insp-table tr:last-child td { border-bottom: none; }
+.insp-table tr:hover td { background: var(--wash-active); }
+.insp-table .slot { color: var(--text); white-space: nowrap; }
+.insp-table .scope { color: var(--dim); white-space: nowrap; }
+.insp-table .value { text-align: right; white-space: nowrap; }
+.insp-table .tag { text-align: center; font-size: 10px; color: var(--dim); }
+.insp-table .tag.on { color: var(--ok); }
+.insp-table .tag.off { color: var(--warn); }
+.insp-table td.share { width: 34%; }
+.insp-table td.share .bar { display: inline-block; width: 60%; min-width: 40px; vertical-align: middle; }
+.insp-table td.share .pct { display: inline-block; min-width: 34px; color: var(--dim); }
+/* A bar of a ranking is measured against the heaviest entry of its own list, so
+   the shape of the ranking reads at a glance and the number stays beside it. */
+.bar { position: relative; height: 6px; border-radius: 999px; background: var(--sunken); overflow: hidden; }
+.bar .fill { position: absolute; top: 0; bottom: 0; left: 0; background: var(--accent); }
+.insp-rank, .insp-rows { display: flex; flex-direction: column; padding: 4px 0; }
+.insp-rank .insp-row, .insp-rows .insp-row {
+  display: grid; grid-template-columns: minmax(90px, 22%) 1fr auto; gap: 8px;
+  align-items: center; padding: 3px 8px; font: 400 11px/1.5 var(--sans);
+}
+.insp-rank .insp-row .name, .insp-rows .insp-row .name { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.insp-rank .insp-row .value, .insp-rows .insp-row .value { color: var(--text); font-family: var(--mono); text-align: right; word-break: break-all; }
+.insp-rows .insp-row .value.on { color: var(--ok); }
+.insp-rows .insp-row .value.off { color: var(--warn); }
+.insp-row.insp-entry { grid-template-columns: minmax(90px, 22%) 1fr auto; }
+.insp-entry .preview {
+  grid-column: 1 / -1; color: var(--dim); font: 400 11px/1.4 var(--mono);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.insp-none { padding: 6px 8px; font: 400 12px/1.5 var(--sans); color: var(--dim); }
+.insp-rest { padding: 2px 8px; font: 400 11px/1.4 var(--sans); color: var(--dim); font-style: italic; }
+.insp-raw { margin: 8px 0; border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--sunken); overflow: hidden; }
+.insp-raw > summary { padding: 4px 8px; font: 400 11px/1.5 var(--sans); color: var(--dim); cursor: pointer; }
+.insp-raw > summary::-webkit-details-marker { display: none; }
+.insp-raw > summary::before { content: "+ "; color: var(--dim); }
+.insp-raw[open] > summary::before { content: "- "; color: var(--accent); }
+
 /* The narrow window: a phone, a half-screen window. The rails move under the
    reading column instead of beside it, so the transcript keeps the whole width
    and the todo rail becomes a strip of its own. The vertical splitter goes with

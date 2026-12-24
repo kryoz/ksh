@@ -928,6 +928,38 @@ func TestPageRendersAnswersAsData(t *testing.T) {
 	}
 }
 
+// TestPageShipsTheInspectorPanel is the guard of the request inspector: the report
+// is drawn as a panel of the dialog - a window gauge, the parts of the prompt, the
+// signals - and its JSON never lands in the transcript, where it buried the
+// conversation the reader was in the middle of.
+func TestPageShipsTheInspectorPanel(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	tests := []struct {
+		name     string
+		fragment string
+		want     bool
+	}{
+		{name: "the inspector draws a panel", fragment: "function showInspector()", want: true},
+		{name: "the header mark opens it", fragment: `$("inspector").onclick = showInspector;`, want: true},
+		{name: "the slash command opens it", fragment: `case "inspector": showInspector(); break;`, want: true},
+		{name: "the window gauge is drawn", fragment: `mk("div", "insp-gauge"`, want: true},
+		{name: "the raw report stays folded in the dialog", fragment: "function inspRaw(", want: true},
+		{name: "no JSON dump into the transcript", fragment: `report("verdict " + r.data.verdict, JSON.stringify(r.data.report`, want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := strings.Contains(page, test.fragment); got != test.want {
+				t.Fatalf("the page contains %q = %v, want %v", test.fragment, got, test.want)
+			}
+		})
+	}
+}
+
 // TestPageParsesTheTodoSummary guards the todo panel of the web client: the tool
 // answers with a text summary, not JSON, so the page reads the plan out of that
 // text on a live result and out of the history on a reload.

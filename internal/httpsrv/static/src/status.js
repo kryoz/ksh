@@ -31,7 +31,6 @@ function prettyAnswer(data) {
   if (typeof data === "string") return data;
   if (data && typeof data.text === "string" && data.text.trim()) return data.text;
   if (Array.isArray(data)) return modelsText(data);
-  if (data && data.report && Array.isArray(data.report.sections)) return inspectorText(data.report, data.verdict);
   if (data && typeof data.output === "string") return data.output + (data.is_error ? "\n[command failed]" : "");
   if (data && typeof data.model === "string") return modelText(data);
   return JSON.stringify(data, null, 2);
@@ -48,45 +47,6 @@ function modelsText(models) {
   ]);
   rows.unshift(["  model", "provider", "ctx", "out", "caps"]);
   return tableText(rows);
-}
-
-// inspectorText renders the prompt analytics: the totals, the cache identity,
-// the heaviest pieces and the findings, the way a reader scans them.
-function inspectorText(report, verdict) {
-  const t = report.totals || {};
-  const lines = [
-    "model " + (report.model_id || "?") + "   verdict " + (verdict || report.verdict || "?"),
-    "prompt " + kfmt(t.prompt_tokens || 0) + " of " + (t.context_window ? kfmt(t.context_window) : "?")
-      + " (" + (t.window_used ? Math.round(t.window_used * 100) + "%" : "-") + "): "
-      + ["system " + kfmt(t.system_tokens || 0), "tools " + kfmt(t.tools_tokens || 0),
-        "history " + kfmt(t.history_tokens || 0), "tail " + kfmt(t.tail_tokens || 0)].join(", "),
-  ];
-  const cache = report.cache || {};
-  if (cache.prefix_hash) {
-    lines.push("cache: prefix " + cache.prefix_hash.slice(0, 8)
-      + (cache.prev_prefix_hash ? " (was " + cache.prev_prefix_hash.slice(0, 8) + ")" : "")
-      + ", " + (cache.hit ? "hit" : "miss") + ", cacheable " + kfmt(cache.cacheable_tokens || 0)
-      + (cache.est_saved_usd ? ", est saved $" + cache.est_saved_usd.toFixed(4) : ""));
-  }
-  const tools = report.tools || {};
-  if (tools.count) {
-    const top = (tools.top || []).slice(0, 5).map((w) => w.name + " " + kfmt(w.tokens)).join(", ");
-    lines.push("tools: " + tools.count + " schemas, " + kfmt(tools.tokens || 0) + " tok" + (top ? "; top " + top : ""));
-  }
-  const history = report.history || {};
-  if (history.messages) {
-    const heavy = (history.heaviest || []).slice(0, 3).map((r) =>
-      r.role + " " + kfmt(r.tokens) + ' "' + String(r.preview || "").replace(/\s+/g, " ").trim().slice(0, 50) + '"'
-    ).join(", ");
-    lines.push("history: " + history.messages + " messages, " + kfmt(history.tokens || 0) + " tok" + (heavy ? "; heaviest " + heavy : ""));
-  }
-  (report.signals || []).forEach((s) =>
-    lines.push("signal [" + s.severity + "] " + s.code + ": " + s.message + (s.fix ? " fix: " + s.fix : "")));
-  const layers = (report.sections || []).map((sec) =>
-    ["  " + sec.slot, sec.scope, kfmt(sec.tokens) + " tok", sec.share ? Math.round(sec.share * 100) + "%" : "-",
-      sec.cacheable ? "cacheable" : ""].filter(Boolean).join("  "));
-  if (layers.length) lines.push("layers:", ...layers);
-  return lines.join("\n");
 }
 
 // modelText is the answer of a model switch: where the agent runs now, and

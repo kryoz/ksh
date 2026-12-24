@@ -109,7 +109,7 @@ function runSlash(line) {
   };
 
   switch (name) {
-    case "inspector": command("analyze_request").then(done); break;
+    case "inspector": showInspector(); break;
     case "model": {
       // The same words as the terminal: the id, and --default to store it as the
       // default of the global catalog.

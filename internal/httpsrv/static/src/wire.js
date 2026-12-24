@@ -83,10 +83,7 @@ $("tab").onclick = () => window.open(newWindowURL(), "_blank");
 $("sessions").onclick = showSessions;
 $("projects").onclick = () => showProjects();
 $("sessionsDeleteAll").onclick = deleteAllSessions;
-$("inspector").onclick = () => command("analyze_request").then((r) => {
-  if (r.success) report("verdict " + r.data.verdict, JSON.stringify(r.data.report, null, 2));
-  else meta(r.error.message, "error");
-});
+$("inspector").onclick = showInspector;
 $("menu").onclick = showMenu;
 $("memoryBtn").onclick = showMemoryReview;
 $("skillsBtn").onclick = showSkills;
