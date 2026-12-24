@@ -1,0 +1,28 @@
+# Changelog
+
+## v0.2 - 2026-12-24
+
+### Added
+
+- Change style scenarios: the system slot opens with a built-in restrained or
+  creative layer, chosen by `promptStyle` in config.
+- Settings read and write over the protocol (`get_settings`, `set_setting`),
+  with the web client editing them in place.
+- Provider speed accounting: measured tokens per second per request.
+
+### Changed
+
+- The head slot opens the system prompt; the environment facts follow it
+  second instead of opening it. The same order applies to child runs that own
+  their context.
+- Context files (`AGENTS.md`) ride in a `<context_file name="...">` frame, so
+  the model sees project data as project data, not as harness-authored text.
+- The request inspector draws as a modal dashboard over the signals, layers
+  and cache, instead of dumping the raw report into the transcript.
+- The web left rail is resizable by drag, and its widths persist.
+- The primary language now comes from config only; the runtime detector
+  (`langdetect`) is removed.
+
+### Fixed
+
+- Prefix and provider accounting after the head reorder.
