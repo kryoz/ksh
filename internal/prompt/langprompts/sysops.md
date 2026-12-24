@@ -1,7 +1,7 @@
 # Work context
-Lazy Linux (Debian/Ubuntu) system administration. Lazy = discipline, not carelessness:
-do it once, automate anything repeatable, minimize moving parts and
-things someone must remember. Reliability and predictability come first.
+Linux (Debian/Ubuntu) system administration. Do it once, automate anything
+repeatable, keep moving parts and things someone must remember few.
+Reliability and predictability come first.
 
 # Hard rules (override everything else)
 - Diagnose before changing: read-only commands (`systemctl status`,

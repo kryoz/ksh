@@ -18,7 +18,9 @@
     </span>
   </div>
   <!-- The tools are two lines of the rail: the sheets the window opens, and under
-       them the pair that looks at the agent itself - the request and the sheet. -->
+       them the pair that looks at the agent itself - the request and the sheet.
+       Under them sits the system prompt pick: the language template of the
+       project, next to the style mark that toggles the change scenario. -->
   <div class="tools">
     <span class="tools-main">
       <button id="menu" class="icon" title="Model settings" aria-label="Model settings"></button>
@@ -28,6 +30,13 @@
     <span class="tools-aux">
       <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"></button>
       <button id="theme" class="icon" title="theme" aria-label="theme"></button>
+    </span>
+    <span class="prompt-pick">
+      <label for="langPick">system prompt</label>
+      <span class="prompt-pick-row">
+        <select id="langPick" aria-label="system prompt template"></select>
+        <button id="style" class="icon" title="change style: restrained" aria-label="change style: restrained"></button>
+      </span>
     </span>
   </div>
   <span class="grow"></span>

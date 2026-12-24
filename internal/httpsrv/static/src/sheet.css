@@ -608,6 +608,22 @@ header button.icon:hover svg { color: var(--accent); }
 }
 #projects svg { flex: 0 0 auto; width: 14px; height: 14px; color: var(--dim); }
 #projects:hover svg { color: var(--accent); }
+/* The system prompt pick of the rail: the label names it and the select takes
+   the width of the rail, so the template is one line under the tool marks. The
+   style mark sits on that line beside the select: the two controls of the
+   prompt are one group, and the mark keeps its square next to the field. */
+header .prompt-pick { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+header .prompt-pick label {
+  color: var(--dim); font: 11px/1.5 var(--mono); text-transform: uppercase;
+  letter-spacing: .06em;
+}
+header .prompt-pick-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
+header .prompt-pick select { flex: 1 1 auto; width: auto; min-width: 0; }
+header .prompt-pick #style { flex: 0 0 auto; }
+@media (max-width: 720px) {
+  header .prompt-pick { flex-direction: row; align-items: center; }
+  header .prompt-pick select { flex: 0 1 auto; }
+}
 /* The name of the project is the long, variable part of the button, so it is the
    piece that gives: the branch the button ends with keeps its room and stays read.
    The branch takes the dim of a state line and never competes with the name; a
@@ -866,6 +882,31 @@ header button.icon:hover svg { color: var(--accent); }
 .insp-raw > summary::-webkit-details-marker { display: none; }
 .insp-raw > summary::before { content: "+ "; color: var(--dim); }
 .insp-raw[open] > summary::before { content: "- "; color: var(--accent); }
+
+/* The catalog of the request: a tool row opens on its name, and the description
+   the model reads for the tool sits under the row until the click asks for it. */
+.insp-tool .name { cursor: pointer; user-select: none; }
+.insp-tool .name:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.insp-tool .name::before { content: "+ "; color: var(--dim); }
+.insp-tool .name.open::before { content: "- "; color: var(--accent); }
+.insp-tool .insp-desc {
+  grid-column: 1 / -1; margin: 2px 0 4px; padding: 6px 8px;
+  border-left: 2px solid var(--line); border-radius: 4px; background: var(--wash-report);
+  font: 400 11px/1.5 var(--sans); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* A layer row opens on its slot name, the same way a tool row opens on its name:
+   the words of the layer sit under the row until the click asks for them. */
+.insp-layer .slot .name { cursor: pointer; user-select: none; }
+.insp-layer .slot .name:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.insp-layer .slot .name::before { content: "+ "; color: var(--dim); }
+.insp-layer .slot .name.open::before { content: "- "; color: var(--accent); }
+.insp-layer-text td { padding: 0 8px 6px; border-bottom: 1px solid var(--line-soft); }
+.insp-layer-text pre.plain {
+  margin: 0; padding: 8px 10px; border-left: 2px solid var(--accent); border-radius: 4px;
+  background: var(--wash-report); font: 400 11px/1.5 var(--mono); color: var(--text);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto;
+}
 
 /* The narrow window: a phone, a half-screen window. The rails move under the
    reading column instead of beside it, so the transcript keeps the whole width

@@ -30,7 +30,6 @@ const (
 	CodeWindowUsedHigh  = "K005"
 	CodeHeavyResult     = "K006"
 	CodeRepeatedRead    = "K007"
-	CodeNoCacheFormat   = "K008"
 	CodeLocalToolLimit  = "K009"
 	CodeDuplicateText   = "K010"
 	CodeEmptyPrefix     = "K011"
@@ -82,7 +81,6 @@ func ruleSet() []Rule {
 		{Code: CodeWindowUsedHigh, Check: windowUsedHigh},
 		{Code: CodeHeavyResult, Check: heavyResult},
 		{Code: CodeRepeatedRead, Check: repeatedRead},
-		{Code: CodeNoCacheFormat, Check: noCacheFormat},
 		{Code: CodeLocalToolLimit, Check: localToolLimit},
 		{Code: CodeDuplicateText, Check: duplicateText},
 		{Code: CodeEmptyPrefix, Check: emptyPrefix},
@@ -288,21 +286,6 @@ func repeatedRead(in ruleInput) []Signal {
 		return nil
 	}
 	return out
-}
-
-// noCacheFormat flags a model whose cache behaviour is unknown.
-func noCacheFormat(in ruleInput) []Signal {
-	if in.Plan.Model.CacheFormat != "" {
-		return nil
-	}
-	return []Signal{{
-		Code:     CodeNoCacheFormat,
-		Severity: SeverityInfo,
-		Section:  "model",
-		Message:  fmt.Sprintf("model %s has no declared prompt cache format", in.Plan.Model.ID),
-		Fix:      "declare cache format in models.json",
-		Tokens:   0,
-	}}
 }
 
 // localToolLimit flags a tool set too wide for a local model.

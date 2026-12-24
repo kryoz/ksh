@@ -41,7 +41,7 @@ type Speed struct {
 // that has nothing to answer.
 func SupportsSpeed(model Model) bool {
 	switch model.Provider {
-	case "strata", "gufo", "llama.cpp":
+	case "strata", "gufo", "llama.cpp", "vllm":
 		return true
 	default:
 		return false
@@ -64,7 +64,7 @@ func ProbeSpeed(ctx context.Context, model Model) (Speed, error) {
 
 	client := &http.Client{Transport: http.DefaultTransport}
 	var lastErr string
-	for _, endpoint := range metricsEndpoints(model.BaseURL) {
+	for _, endpoint := range metricsEndpoints(model) {
 		body, problem := fetchMetrics(ctx, client, endpoint, model.APIKey, speedMetricsBytes)
 		if problem != "" {
 			lastErr = problem
@@ -72,9 +72,12 @@ func ProbeSpeed(ctx context.Context, model Model) (Speed, error) {
 		}
 
 		var speed Speed
-		if model.Provider == "strata" {
+		switch model.Provider {
+		case "strata":
 			speed, problem = speedFromJSON(body)
-		} else {
+		case "vllm":
+			speed, problem = speedFromVLLM(body, model.ID)
+		default:
 			speed, problem = speedFromPrometheus(body)
 		}
 		if problem != "" {
@@ -119,14 +122,21 @@ func fetchMetrics(ctx context.Context, client *http.Client, endpoint, apiKey str
 
 // metricsEndpoints are the URLs a metrics body is served at, in the order a
 // probe should try them. A base URL ending in /v1 is the OpenAI API root, while
-// the engines serve metrics at the server root, so both are candidates.
-func metricsEndpoints(baseURL string) []string {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+// the engines serve metrics at the server root, so both are candidates. vLLM
+// serves metrics only at the server root: /v1/metrics answers 404, so the
+// probe goes straight to the root and never wastes a request on the API root.
+func metricsEndpoints(model Model) []string {
+	base := strings.TrimRight(strings.TrimSpace(model.BaseURL), "/")
+	if model.Provider == "vllm" {
+		if root, trimmed := strings.CutSuffix(base, "/v1"); trimmed {
+			return []string{root + "/metrics"}
+		}
+		return []string{base + "/metrics"}
+	}
 	candidates := []string{base + "/metrics"}
 	if root, trimmed := strings.CutSuffix(base, "/v1"); trimmed {
 		candidates = append(candidates, root+"/metrics")
 	}
-
 	return candidates
 }
 
@@ -208,6 +218,80 @@ func speedFromPrometheus(body string) (Speed, string) {
 	speed.Source = "totals"
 
 	return speed, ""
+}
+
+// speedFromVLLM reads the lifetime rates of a vLLM server from its Prometheus
+// histograms. All durations are seconds, and the prefill numerator is the KV
+// tokens actually computed: prompt_tokens_total also counts prefix-cache hits,
+// which cost no prefill time, so dividing by it inflates the rate by the hit
+// ratio. Decode divides generation tokens by decode time; the inter-token
+// latency histogram is the fallback when decode time is not reported.
+func speedFromVLLM(body, modelID string) (Speed, string) {
+	prefillTime := prometheusSum(body, "vllm:request_prefill_time_seconds_sum", modelID, "", "")
+	decodeTime := prometheusSum(body, "vllm:request_decode_time_seconds_sum", modelID, "", "")
+	speed := Speed{
+		PrefillTokS: ratio(prometheusSum(body, "vllm:request_prefill_kv_computed_tokens_sum", modelID, "", ""), prefillTime),
+		DecodeTokS:  ratio(prometheusSum(body, "vllm:generation_tokens_total", modelID, "", ""), decodeTime),
+		Source:      "totals",
+	}
+	if speed.PrefillTokS == 0 {
+		speed.PrefillTokS = ratio(prometheusSum(body, "vllm:prompt_tokens_by_source_total", modelID, "source", "local_compute"), prefillTime)
+	}
+	if speed.DecodeTokS == 0 {
+		speed.DecodeTokS = ratio(prometheusSum(body, "vllm:inter_token_latency_seconds_count", modelID, "", ""), prometheusSum(body, "vllm:inter_token_latency_seconds_sum", modelID, "", ""))
+	}
+	if speed.PrefillTokS == 0 && speed.DecodeTokS == 0 {
+		return Speed{Reason: "the engine has read no tokens yet"}, ""
+	}
+	return speed, ""
+}
+
+// prometheusSum adds every sample of one metric name, optionally only the
+// series of one model and one label value. A histogram _sum or _count line
+// carries the engine and model labels, and a labeled counter such as
+// prompt_tokens_by_source_total is read by its label, so the match is on the
+// name and the labels, never on a bare line.
+func prometheusSum(body, name, modelID, labelKey, labelValue string) float64 {
+	total := 0.0
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		head, rest, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		metric, labels, ok := strings.Cut(head, "{")
+		if !ok {
+			metric = head
+		} else {
+			labels = strings.TrimSuffix(labels, "}")
+		}
+		if metric != name {
+			continue
+		}
+		if modelID != "" && !strings.Contains(labels, `model_name="`+modelID+`"`) {
+			continue
+		}
+		if labelKey != "" && !strings.Contains(labels, labelKey+`="`+labelValue+`"`) {
+			continue
+		}
+		value, _, _ := strings.Cut(strings.TrimSpace(rest), " ")
+		number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err == nil {
+			total += number
+		}
+	}
+	return total
+}
+
+// ratio is tokens per second from a token count and a duration in seconds.
+func ratio(tokens, seconds float64) float64 {
+	if tokens <= 0 || seconds <= 0 {
+		return 0
+	}
+	return tokens / seconds
 }
 
 // prometheusSamples reads the value of every plain sample line of a Prometheus

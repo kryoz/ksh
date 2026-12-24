@@ -23,13 +23,13 @@ func TestSlashCompletions(t *testing.T) {
 		want   []string
 		notice string
 	}{
-		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/effort ", "/bash ", "/rtk ", "/doctor ", "/remember ", "/memory", "/research ", "/skills ", "/detect-lang", "/lang ", "/project ", "/usage", "/compact", "/new", "/resume ", "/delete ", "/delete-all", "/abort", "/help", "/quit"}},
+		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/effort ", "/bash ", "/rtk ", "/doctor ", "/remember ", "/memory", "/research ", "/skills ", "/lang ", "/style ", "/project ", "/usage", "/compact", "/new", "/resume ", "/delete ", "/delete-all", "/abort", "/help", "/quit"}},
 		{name: "prefix narrows the list", text: "/mo", want: []string{"/model ", "/models"}},
 		{name: "exact name keeps the longer one", text: "/model", want: []string{"/model ", "/models"}},
 		{name: "typed arguments are not part of the prefix", text: "/model gpt-4o", want: []string{"/model ", "/models"}},
 		{name: "matching ignores case", text: "/MO", want: []string{"/model ", "/models"}},
 		{name: "unique prefix completes to one", text: "/insp", want: []string{"/inspector"}},
-		{name: "detect-lang completes to one", text: "/detect", want: []string{"/detect-lang"}},
+		{name: "style completes to one", text: "/sty", want: []string{"/style "}},
 		{name: "no command matches", text: "/frobnicate", want: nil, notice: "no command matches /frobnicate"},
 		{name: "plain text is not completed", text: "hello", want: nil, notice: "tab completes slash commands: type / first"},
 		{name: "a second line is not completed", text: "hi\n/mo", want: nil, notice: "tab completes slash commands: type / first"},

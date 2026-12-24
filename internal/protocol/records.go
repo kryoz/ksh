@@ -37,9 +37,6 @@ const (
 	CmdRTK = "rtk"
 	// CmdResearch starts one research run: a child agent on its own context.
 	CmdResearch = "research"
-	// CmdDetectLang scans the project for its primary programming language and
-	// stores it in the project config.
-	CmdDetectLang = "detect_lang"
 	// CmdListProjects lists the directories a client can pick as the project.
 	CmdListProjects = "list_projects"
 	// CmdSetProject switches the running agent to another project directory: the
@@ -57,6 +54,9 @@ const (
 	// CmdSetLang chooses the built-in language template of the system prompt and
 	// saves it to the project config.
 	CmdSetLang = "set_lang"
+	// CmdSetStyle chooses the change style of the system prompt, restrained or
+	// creative, and saves it to the project config.
+	CmdSetStyle = "set_style"
 	// CmdSetEffort sets the reasoning effort of the running model for this session.
 	CmdSetEffort = "set_effort"
 	// CmdDoctor reports the external programs the harness calls on this machine
@@ -207,6 +207,12 @@ type SetModelParams struct {
 // template.
 type SetLangParams struct {
 	Language string `json:"language"`
+}
+
+// SetStyleParams is the payload of CmdSetStyle. An empty style asks for the
+// restrained default.
+type SetStyleParams struct {
+	Style string `json:"style"`
 }
 
 // SetEffortParams is the payload of CmdSetEffort. An empty effort lets the
@@ -429,8 +435,8 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "memory", Help: "review of the project memory: the inbox, the records, what a turn carried"},
 		{Name: "research", Args: "<goal>", Help: "investigate on a child agent, read-only"},
 		{Name: "skills", Args: "[name]", Help: "skills of the project: the catalog, or one skill file"},
-		{Name: "detect-lang", Help: "detect the project language, save it to .ksh/config.json"},
 		{Name: "lang", Args: "[go|c|php|android|sysops|frontend|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},
+		{Name: "style", Args: "[restrained|creative]", Help: "pick the change style of the system prompt, saved to .ksh/config.json"},
 		{Name: "project", Args: "[path]", Help: "switch the project: /project picks a directory, /project <path> opens it"},
 		{Name: "usage", Help: "token spend of the session: per-model totals; a GLM model adds the live account quota"},
 		{Name: "compact", Help: "fold the old conversation into a deterministic summary; recall reads it back"},

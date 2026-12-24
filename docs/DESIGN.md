@@ -62,7 +62,7 @@
 prompt, steer, abort, get_state, get_messages, set_model, list_models,
 analyze_request, get_commands, list_files, list_projects, set_project,
 forget_project, get_settings, set_lang, set_effort, bash, rtk, doctor,
-research, detect_lang, compact, new_session, list_sessions, resume_session,
+research, compact, new_session, list_sessions, resume_session,
 delete_session, delete_all_sessions, remember, memory_review, skills, usage
 ```
 
@@ -73,7 +73,7 @@ delete_session, delete_all_sessions, remember, memory_review, skills, usage
 свою. `run_command` объявлен в `internal/protocol`, но не подключён: попадает
 в ветку `default`, описывать его как рабочий нельзя.
 
-Долгие команды (`bash`, `research`, `detect_lang`, `rtk`, `doctor`,
+Долгие команды (`bash`, `research`, `rtk`, `doctor`,
 `analyze_request`, `list_files`, `list_projects`, `set_lang`, `set_project`)
 на обоих транспортах уходят на собственную горутину, чтобы клиент мог
 прислать `abort`; короткие сохраняют порядок.
@@ -86,7 +86,7 @@ delete_session, delete_all_sessions, remember, memory_review, skills, usage
 предшествует каждому обращению к модели, `cache_report` следует за ответом.
 `toolcall_delta` несёт фрагменты аргументов вызова, который модель ещё пишет;
 `tool_update` — последнюю строку вывода идущего вызова. `speed_report` шлётся
-только провайдером, у которого есть метрики скорости (strata, gufo, llama.cpp).
+только провайдером, у которого есть метрики скорости (strata, gufo, llama.cpp, vllm).
 Активность дочернего прогона идёт родителю строками `protocol.ChildActivity`
 через колбэк `emit` инструмента — набор событий протокола не меняется.
 
@@ -117,7 +117,6 @@ internal/protocol/   записи, JSONL-кодек, id-корреляция, т
 internal/core/       цикл агента, очереди steer/follow_up, отмена, бюджет прогона
 internal/session/    append-only JSONL-дерево сессий, ветки, custom-записи
 internal/prompt/     слои, слоты, {{ var }}, план кэша, головы ролей
-internal/langdetect/ основной язык проекта по исходникам
 internal/analysis/   правила K001-K012, K014, репорт, вердикт
 internal/provider/   OpenAI-совместимый SSE-стриминг, fake, квоты, скорости
 internal/tools/      read, grep, find, replace, replace_match, insert,
@@ -168,18 +167,20 @@ slot 4: tooling           протокол якорей, собран в бин�
 Штатный текст `APPEND_SYSTEM.md` звучит только когда файла слота нет ни в
 одной области. В слот `system` первым слоем входит встроенный профиль языка
 (`go`, `c`, `php`, `android`, `sysops`, `frontend`), выбранный через
-`primaryProjectLang` (`/lang`, `detect_lang`); пустой язык убирает слой.
+`primaryProjectLang` (`/lang`); пустой язык убирает слой. Слой стиля `promptStyle`
+(`restrained` по умолчанию, `creative`) открывается первым в слоте `system`,
+перед профилем языка.
 `tooling` ничего не заменяется и приклеивается после всего авторского.
 
 Порядок сборки запроса:
 
 ```
 1. tools schema       канонический JSON: инструменты по name, ключи по сортировке
-2. environment        builtin, pinned: абсолютный корень, дата/время один раз на сессию
-3. SYSTEM_HEAD.md     builtin -> global -> project
+2. SYSTEM_HEAD.md     builtin -> global -> project: идентичность и правила, первый слой
+3. environment        builtin, pinned: абсолютный корень, дата/время один раз на сессию, второй слой
 4. SYSTEM.md          builtin (профиль языка) -> global -> project
 5. APPEND_SYSTEM.md   builtin (штатный текст) -> global -> project
-6. context files      AGENTS.md и снимок памяти проекта (pinned, данные, без шаблонизации)
+6. context files      AGENTS.md и снимок памяти проекта (pinned, данные, без шаблонизации); AGENTS.md едет в рамке `<context_file name="...">`, чтобы модель видела проектные данные как данные
 7. tooling            фиксация, заметки ролей и навыков, протокол якорей
 8. history            активная ветка дерева сессии, append-only
 9. tail               волатильное: напоминания todo и фиксации, подсказки
@@ -239,7 +240,7 @@ slot 4: tooling           протокол якорей, собран в бин�
   случайности, ни итерации по map без сортировки, ни меняющихся путей.
 - I2. Порядок стабилен: инструменты по имени, контекст-файлы по пути,
   история по дереву.
-- I3. Граница кэша — конец префикса; формат — на модели (`cacheFormat`).
+- I3. Граница кэша — конец префикса.
 - I4. История append-only: компрессия добавляет запись-саммари и помечает
   заменённый диапазон, исходные записи не переписываются.
 - I5. Волатильное — только в хвосте.
@@ -306,7 +307,6 @@ slot 4: tooling           протокол якорей, собран в бин�
 | K005 | занятость окна > 85% | warn |
 | K006 | одно сообщение > 30% промпта | warn |
 | K007 | тот же файл читан >= 3 раза | warn |
-| K008 | у модели не объявлен формат кэша | info |
 | K009 | инструментов больше порога для локальной модели | warn |
 | K010 | дубли текста между слоями | warn |
 | K011 | кэшируемый префикс пуст | info |
@@ -330,7 +330,7 @@ slot 4: tooling           протокол якорей, собран в бин�
 Флаг `vision` записи модели — единственная декларация, что модель видит
 изображения: на vision-модели `read` image-файла прикрепляет его (лимит
 5 MiB), на остальных — отказ `E_NOT_TEXT`. Скорость префила и декода берётся
-из `/metrics` эндпоинта, где он есть (strata, gufo, llama.cpp) и едет событием
+из `/metrics` эндпоинта, где он есть (strata, gufo, llama.cpp, vllm) и едет событием
 `speed_report`; живая квота GLM Coding Plan добавляется в `usage` для моделей
 с провайдером `zai`.
 

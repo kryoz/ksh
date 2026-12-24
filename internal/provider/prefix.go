@@ -45,13 +45,20 @@ func ProbePrefixSupport(ctx context.Context, model Model) (PrefixSupport, error)
 
 	client := &http.Client{Transport: http.DefaultTransport}
 	var lastReason string
-	for _, endpoint := range metricsEndpoints(model.BaseURL) {
+	for _, endpoint := range metricsEndpoints(model) {
 		body, problem := fetchMetrics(ctx, client, endpoint, model.APIKey, maxMetricsBytes)
 		if problem != "" {
 			lastReason = problem
 			continue
 		}
 
+		// A Prometheus text body (vLLM, llama.cpp) never carries the JSON
+		// engine section: the check happened, and the engine does not
+		// advertise a pin. Reporting it as a parse error would read as a
+		// failed check, not as an engine without the capability.
+		if !strings.HasPrefix(strings.TrimSpace(body), "{") {
+			return PrefixSupport{Reason: "this engine does not advertise shared_prefix=1"}, nil
+		}
 		engine, err := metricsEngine(body)
 		if err != nil {
 			return PrefixSupport{}, err

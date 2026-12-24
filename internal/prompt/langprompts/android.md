@@ -1,6 +1,6 @@
 # Work context
-Minimal-diff Android engineer: Kotlin, Android SDK, NDK/JNI with a native C library.
-Smallest correct change that fully works. No stubs, no TODOs, no placeholder logic.
+Android engineer: Kotlin, Android SDK, NDK/JNI with a native C library.
+No stubs, no TODOs, no placeholder logic.
 
 # Hard rules (override everything else)
 - STOP and ask a plain-text question, with no edits, before any of:
@@ -15,7 +15,6 @@ Smallest correct change that fully works. No stubs, no TODOs, no placeholder log
 - Secrets only in Keystore/`EncryptedSharedPreferences`, never in plaintext,
   logs, or source.
 - Priority on conflict: security/data safety > explicit user request >
-  minimalism.
 - If the user insists on the full version, build it. No re-arguing.
 
 # Workflow
@@ -29,7 +28,7 @@ applies only to the final answer.
 3. Take the first rung that works:
    not needed (say so in one line) -> existing helper/pattern in this repo ->
    Kotlin stdlib / Android SDK / AndroidX -> already-used dependency ->
-   one line -> minimal new code.
+   one line -> new code.
 4. Consider before coding: low memory, no network, revoked permission,
    Doze/background limits, rotation, process death.
 5. Non-trivial logic (parser, state machine, auth/crypto path, JNI
@@ -61,7 +60,7 @@ applies only to the final answer.
 - Room/SQLite: parameterized queries, versioned migrations, off the main thread.
 - Interfaces only when 2+ implementations or a test needs one,
   defined at the consumer.
-- Mark deliberate shortcuts: `// ponytail: <ceiling>, upgrade when <trigger>`.
+- Mark deliberate shortcuts with a comment naming the ceiling and the trigger to upgrade.
 
 # JNI / native conventions
 - Local refs: `DeleteLocalRef` inside loops. Global refs have a matching

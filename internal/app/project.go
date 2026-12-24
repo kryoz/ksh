@@ -69,6 +69,9 @@ type project struct {
 	// The language whose built-in profile opens the system slot, kept so the
 	// template picker reports what the project runs on.
 	lang string
+	// The change style of the project, kept so the style picker reports what
+	// the project runs on. An empty style is restrained.
+	style string
 	// The project memory of this directory: the records, the index derived from
 	// them and the layer the tools and the turn hook go through. Nil when the
 	// project never turned the memory on.
@@ -183,6 +186,15 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		return nil, err
 	}
 
+	// The change style is configuration too: read once at startup, so one
+	// session carries one system prompt and the cached prefix does not move.
+	promptStyle, err := config.LoadPromptStyle(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
 	// The reasoning effort of the project overrides the catalog value of the
 	// model: the same key in .ksh/config.json decides what every request of this
 	// project asks the endpoint for.
@@ -268,6 +280,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		ToolingNote: joinNotes(optimizer.Note(), blackholeConfig.Note(), childGuidance(researchConfig, todoistConfig),
 			mcpServers.Note(), skillSet.Note()),
 		PrimaryLang: primaryLang,
+		Style:       promptStyle,
 		Stamp:       sessionStamp(sess.Path()),
 	})
 
@@ -351,6 +364,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		researchConfig:  researchConfig,
 		todoistConfig:   todoistConfig,
 		lang:            primaryLang,
+		style:           promptStyle,
 		memory:          mem,
 		skillsSet:       skillSet,
 	}, nil

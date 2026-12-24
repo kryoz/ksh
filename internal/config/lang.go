@@ -9,7 +9,7 @@ import (
 )
 
 // PrimaryLangKey is the config key that names the primary language of a
-// project. The /detect-lang command writes it, the prompt compiler reads it.
+// project. The /lang command writes it, the prompt compiler reads it.
 const PrimaryLangKey = "primaryProjectLang"
 
 // PrimaryLangSection is the shape of a config file, narrowed to the key.

@@ -182,8 +182,9 @@ function statMeta(stat) {
 }
 
 // inspLayers is the prompt by layers, in the order the request builds them: the share
-// bar is what a reader scans for the heavy piece, the path and the hash ride the row
-// as its title.
+// bar is what a reader scans for the heavy piece. A row opens on its slot name and
+// carries the words of the layer below, so the numbers and the text of a layer are
+// one click apart; the path and the hash ride the row as its title.
 function inspLayers(sections) {
   if (!sections.length) return inspEmpty("слоёв нет");
   const table = mk("table", "insp-table");
@@ -196,19 +197,59 @@ function inspLayers(sections) {
   table.appendChild(head);
 
   const body = mk("tbody");
-  for (const section of sections) {
-    const row = mk("tr");
-    if (section.path) row.title = section.path + (section.hash ? "\n" + section.hash : "");
-    row.appendChild(cell(section.slot || "?", "slot"));
-    row.appendChild(cell(section.scope || "", "scope"));
-    row.appendChild(cell(kfmt(section.tokens || 0) + " tok", "value"));
-    row.appendChild(shareCell(section.share || 0));
-    row.appendChild(cell(section.cacheable ? "кеш" : "менл.",
-      "tag " + (section.cacheable ? "on" : "off")));
-    body.appendChild(row);
-  }
+  for (const section of sections) body.appendChild(layerRow(section));
   table.appendChild(body);
   return table;
+}
+
+// layerRow is one layer of the request: the row of the table, and the text of
+// the layer under it once the slot name is clicked. The text arrives with the
+// report, so an open row costs no request of its own.
+function layerRow(section) {
+  const row = mk("tr", "insp-layer");
+  if (section.path) row.title = section.path + (section.hash ? "\n" + section.hash : "");
+  const name = mk("td", "slot");
+  const label = mk("span", "name");
+  label.textContent = section.slot || "?";
+  name.appendChild(label);
+  row.appendChild(name);
+  row.appendChild(cell(section.scope || "", "scope"));
+  row.appendChild(cell(kfmt(section.tokens || 0) + " tok", "value"));
+  row.appendChild(shareCell(section.share || 0));
+  row.appendChild(cell(section.cacheable ? "кеш" : "менл.",
+    "tag " + (section.cacheable ? "on" : "off")));
+
+  if (section.text) {
+    label.setAttribute("role", "button");
+    label.setAttribute("aria-expanded", "false");
+    label.tabIndex = 0;
+    label.title = "показать текст слоя";
+    const detail = mk("tr", "insp-layer-text");
+    const cellEl = mk("td");
+    cellEl.colSpan = 5;
+    cellEl.appendChild(plainBlock(section.text));
+    detail.appendChild(cellEl);
+    detail.hidden = true;
+    const toggle = () => {
+      detail.hidden = !detail.hidden;
+      label.classList.toggle("open", !detail.hidden);
+      label.setAttribute("aria-expanded", String(!detail.hidden));
+    };
+    label.onclick = toggle;
+    label.onkeydown = (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggle();
+      }
+    };
+    // A fragment, not a wrapper element: a tbody inside a tbody is not valid
+    // table markup and the browser drops the row out of the table.
+    const frag = document.createDocumentFragment();
+    frag.appendChild(row);
+    frag.appendChild(detail);
+    return frag;
+  }
+  return row;
 }
 
 function shareCell(share) {
@@ -222,22 +263,52 @@ function shareCell(share) {
   return td;
 }
 
-// inspTools is the schemas ranked by weight: the bar of a tool is measured against
-// the heaviest of the list, so the shape of the ranking is what the eye reads.
+// inspTools is the catalog of the request: every schema of it, ranked by weight,
+// so the bar of a tool is measured against the heaviest of the whole list. A row
+// opens on its own name and carries the description the model reads for the tool.
 function inspTools(tools) {
   const box = mk("div", "insp-rank");
-  if (!tools.count) {
+  const list = tools.tools || tools.top || [];
+  if (!list.length) {
     box.appendChild(mkSpan("insp-none", "схем нет"));
     return box;
   }
-  const top = tools.top || [];
-  const heaviest = top.reduce((max, item) => Math.max(max, item.tokens || 0), 0);
-  for (const item of top) box.appendChild(rankRow(item.name, item.tokens, heaviest));
-  if (top.length < tools.count) {
-    box.appendChild(mkSpan("insp-rest",
-      "и ещё " + (tools.count - top.length) + " схем в запросе"));
-  }
+  const heaviest = list.reduce((max, item) => Math.max(max, item.tokens || 0), 0);
+  for (const item of list) box.appendChild(toolRow(item, heaviest));
   return box;
+}
+
+// toolRow is one tool of the catalog: the row a ranking shows, and the description
+// under it once the name is clicked. The description arrives with the report, so
+// an open row costs no request of its own.
+function toolRow(item, heaviest) {
+  const row = rankRow(item.name, item.tokens, heaviest);
+  row.className = "insp-row insp-tool";
+  if (!item.description) return row;
+  const head = mk("span", "name");
+  head.textContent = item.name;
+  head.setAttribute("role", "button");
+  head.setAttribute("aria-expanded", "false");
+  head.tabIndex = 0;
+  head.title = "показать описание";
+  row.firstChild.replaceWith(head);
+  const desc = mk("div", "insp-desc");
+  desc.textContent = item.description;
+  desc.hidden = true;
+  row.appendChild(desc);
+  const toggle = () => {
+    desc.hidden = !desc.hidden;
+    head.classList.toggle("open", !desc.hidden);
+    head.setAttribute("aria-expanded", String(!desc.hidden));
+  };
+  head.onclick = toggle;
+  head.onkeydown = (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      toggle();
+    }
+  };
+  return row;
 }
 
 // inspHistory is the conversation: the count over the list of the heaviest entries,
@@ -279,7 +350,6 @@ function rankRow(name, tokens, widest) {
 // full and not clipped.
 function inspCache(cache) {
   const box = mk("div", "insp-rows");
-  inspRow(box, "формат", cache.format || "-");
   inspRow(box, "префикс", cache.prefix_hash || "-");
   inspRow(box, "был", cache.prev_prefix_hash || "-");
   const hit = mkSpan("value " + (cache.hit ? "on" : "off"), cache.hit ? "попадание" : "промах");
@@ -301,7 +371,9 @@ function inspRow(box, name, value) {
 // the bytes of a field takes them here, and the panel does not hide them.
 function inspRaw(report, verdict) {
   const box = mk("details", "insp-raw");
-  box.appendChild(mkSpan("name", "отчёт целиком (JSON)"));
+  const head = mk("summary");
+  head.appendChild(mkSpan("name", "отчёт целиком (JSON)"));
+  box.appendChild(head);
   box.appendChild(plainBlock(JSON.stringify({ verdict: verdict, report: report }, null, 2)));
   return box;
 }

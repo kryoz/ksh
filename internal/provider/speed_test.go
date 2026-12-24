@@ -236,6 +236,143 @@ func TestProbeSpeedUnanswered(t *testing.T) {
 	}
 }
 
+// TestProbeSpeedVLLM pins the vLLM reading: durations are seconds, the
+// prefill numerator counts only KV tokens computed (prompt_tokens_total
+// includes prefix-cache hits), and _created lines are not mistaken for
+// samples of the histogram.
+func TestProbeSpeedVLLM(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		body        string
+		wantPrefill float64
+		wantDecode  float64
+		wantSource  string
+		wantReason  string
+	}{
+		{
+			name: "histogram sums and counters, cache hits excluded",
+			body: "# HELP vllm:request_prefill_time_seconds Histogram of prefill time.\n" +
+				"# TYPE vllm:request_prefill_time_seconds histogram\n" +
+				"vllm:request_prefill_time_seconds_bucket{engine=\"0\",le=\"0.3\",model_name=\"m\"} 2.0\n" +
+				"vllm:request_prefill_time_seconds_count{engine=\"0\",model_name=\"m\"} 2.0\n" +
+				"vllm:request_prefill_time_seconds_sum{engine=\"0\",model_name=\"m\"} 4.0\n" +
+				"vllm:request_prefill_time_seconds_created{engine=\"0\",model_name=\"m\"} 1.7981039390785158e+09\n" +
+				"vllm:request_prefill_kv_computed_tokens_sum{engine=\"0\",model_name=\"m\"} 2000.0\n" +
+				"vllm:prompt_tokens_total{engine=\"0\",model_name=\"m\"} 100000.0\n" +
+				"vllm:prompt_tokens_by_source_total{engine=\"0\",model_name=\"m\",source=\"local_compute\"} 2000.0\n" +
+				"vllm:prompt_tokens_by_source_total{engine=\"0\",model_name=\"m\",source=\"local_cache_hit\"} 98000.0\n" +
+				"vllm:generation_tokens_total{engine=\"0\",model_name=\"m\"} 100.0\n" +
+				"vllm:request_decode_time_seconds_sum{engine=\"0\",model_name=\"m\"} 5.0\n",
+			wantPrefill: 500,
+			wantDecode:  20,
+			wantSource:  "totals",
+		},
+		{
+			name: "kv computed missing falls back to local_compute",
+			body: "vllm:request_prefill_time_seconds_sum{engine=\"0\",model_name=\"m\"} 2.0\n" +
+				"vllm:prompt_tokens_by_source_total{engine=\"0\",model_name=\"m\",source=\"local_compute\"} 1500.0\n" +
+				"vllm:prompt_tokens_by_source_total{engine=\"0\",model_name=\"m\",source=\"local_cache_hit\"} 9000.0\n" +
+				"vllm:generation_tokens_total{engine=\"0\",model_name=\"m\"} 50.0\n" +
+				"vllm:request_decode_time_seconds_sum{engine=\"0\",model_name=\"m\"} 2.5\n",
+			wantPrefill: 750,
+			wantDecode:  20,
+			wantSource:  "totals",
+		},
+		{
+			name: "decode time missing falls back to inter-token latency",
+			body: "vllm:request_prefill_kv_computed_tokens_sum{engine=\"0\",model_name=\"m\"} 1000.0\n" +
+				"vllm:request_prefill_time_seconds_sum{engine=\"0\",model_name=\"m\"} 2.0\n" +
+				"vllm:generation_tokens_total{engine=\"0\",model_name=\"m\"} 10.0\n" +
+				"vllm:inter_token_latency_seconds_count{engine=\"0\",model_name=\"m\"} 40.0\n" +
+				"vllm:inter_token_latency_seconds_sum{engine=\"0\",model_name=\"m\"} 2.0\n",
+			wantPrefill: 500,
+			wantDecode:  20,
+			wantSource:  "totals",
+		},
+		{
+			name: "series of another model are ignored",
+			body: "vllm:request_prefill_kv_computed_tokens_sum{engine=\"0\",model_name=\"m\"} 1000.0\n" +
+				"vllm:request_prefill_kv_computed_tokens_sum{engine=\"0\",model_name=\"other\"} 9000.0\n" +
+				"vllm:request_prefill_time_seconds_sum{engine=\"0\",model_name=\"m\"} 2.0\n" +
+				"vllm:request_prefill_time_seconds_sum{engine=\"0\",model_name=\"other\"} 9.0\n" +
+				"vllm:generation_tokens_total{engine=\"0\",model_name=\"m\"} 40.0\n" +
+				"vllm:generation_tokens_total{engine=\"0\",model_name=\"other\"} 900.0\n" +
+				"vllm:request_decode_time_seconds_sum{engine=\"0\",model_name=\"m\"} 2.0\n" +
+				"vllm:request_decode_time_seconds_sum{engine=\"0\",model_name=\"other\"} 9.0\n",
+			wantPrefill: 500,
+			wantDecode:  20,
+			wantSource:  "totals",
+		},
+		{
+			name:       "an engine that has served nothing",
+			body:       "vllm:prompt_tokens_total{engine=\"0\",model_name=\"m\"} 0.0\nvllm:generation_tokens_total{engine=\"0\",model_name=\"m\"} 0.0\n",
+			wantReason: "no tokens",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := metricsServer(t, tc.body)
+			got, err := provider.ProbeSpeed(context.Background(), provider.Model{
+				ID: "m", Provider: "vllm", BaseURL: srv.URL + "/v1",
+			})
+			if err != nil {
+				t.Fatalf("ProbeSpeed() error = %v", err)
+			}
+			if got.PrefillTokS != tc.wantPrefill {
+				t.Fatalf("PrefillTokS = %v, want %v", got.PrefillTokS, tc.wantPrefill)
+			}
+			if got.DecodeTokS != tc.wantDecode {
+				t.Fatalf("DecodeTokS = %v, want %v", got.DecodeTokS, tc.wantDecode)
+			}
+			if got.Source != tc.wantSource {
+				t.Fatalf("Source = %q, want %q", got.Source, tc.wantSource)
+			}
+			if tc.wantReason != "" && !strings.Contains(got.Reason, tc.wantReason) {
+				t.Fatalf("Reason = %q, want it to mention %q", got.Reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+// TestProbeSpeedVLLMMetricsPath pins the vLLM metrics address: the server
+// serves them at the root only, and /v1/metrics answers 404, so a probe for
+// a base URL ending in /v1 asks the root directly and never the API root.
+func TestProbeSpeedVLLMMetricsPath(t *testing.T) {
+	t.Parallel()
+
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path != "/metrics" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = fmt.Fprint(w, "vllm:request_prefill_kv_computed_tokens_sum{engine=\"0\",model_name=\"m\"} 1000.0\n"+
+			"vllm:request_prefill_time_seconds_sum{engine=\"0\",model_name=\"m\"} 2.0\n"+
+			"vllm:generation_tokens_total{engine=\"0\",model_name=\"m\"} 40.0\n"+
+			"vllm:request_decode_time_seconds_sum{engine=\"0\",model_name=\"m\"} 2.0\n")
+	}))
+	t.Cleanup(srv.Close)
+
+	got, err := provider.ProbeSpeed(context.Background(), provider.Model{
+		ID: "m", Provider: "vllm", BaseURL: srv.URL + "/v1",
+	})
+	if err != nil {
+		t.Fatalf("ProbeSpeed() error = %v", err)
+	}
+	if got.PrefillTokS != 500 || got.DecodeTokS != 20 {
+		t.Fatalf("ProbeSpeed() = %+v, want 500/20 from the root /metrics", got)
+	}
+	if strings.Join(paths, ",") != "/metrics" {
+		t.Fatalf("paths = %q, want only /metrics", paths)
+	}
+}
+
 // TestSupportsSpeed pins which provider types have a speed endpoint: the status
 // line polls only those.
 func TestSupportsSpeed(t *testing.T) {
@@ -249,7 +386,7 @@ func TestSupportsSpeed(t *testing.T) {
 		{provider: "gufo", want: true},
 		{provider: "llama.cpp", want: true},
 		{provider: "qwen", want: false},
-		{provider: "vllm", want: false},
+		{provider: "vllm", want: true},
 		{provider: "ollama", want: false},
 		{provider: "openai", want: false},
 		{provider: "fake", want: false},

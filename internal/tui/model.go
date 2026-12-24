@@ -64,7 +64,6 @@ const (
 	pendingRTK            = "rtk"
 	pendingDoctor         = "doctor"
 	pendingResearch       = "research"
-	pendingDetectLang     = "detect_lang"
 	pendingRemember       = "remember"
 	pendingCompact        = "compact"
 	pendingAbort          = "abort"
@@ -79,6 +78,7 @@ const (
 	pendingSetProject     = "set_project"
 	pendingSetEffort      = "set_effort"
 	pendingSetLang        = "set_lang"
+	pendingSetStyle       = "set_style"
 	pendingSettings       = "get_settings"
 	pendingSkills         = "skills"
 	pendingUsage          = "usage"
@@ -253,15 +253,6 @@ type stateResponse struct {
 	Branch string `json:"branch"`
 }
 
-// detectLangResponse is the data of a detect_lang response: the report is
-// rendered by the server, so the client prints it as it arrives.
-type detectLangResponse struct {
-	Language string `json:"language"`
-	Config   string `json:"config"`
-	Profile  bool   `json:"profile"`
-	Text     string `json:"text"`
-}
-
 // rememberResponse is the data of a /remember response: the record the memory
 // wrote and the report the server rendered.
 type rememberResponse struct {
@@ -279,6 +270,8 @@ type settingResponse struct {
 // settingsResponse is the data of a get_settings response: the settings the open
 // project runs on, and the vocabulary a client picks from.
 type settingsResponse struct {
+	Style     string   `json:"style"`
+	Styles    []string `json:"styles"`
 	Language  string   `json:"language"`
 	Languages []string `json:"languages"`
 	Effort    string   `json:"effort"`
@@ -1148,9 +1141,12 @@ func (m *Model) runSlash(text string) tea.Cmd {
 			return nil
 		}
 		m.send(protocol.CmdRemember, pendingRemember, protocol.RememberParams{Text: args})
-	case "detect-lang":
-		m.notice = "scanning the project for its primary language"
-		m.send(protocol.CmdDetectLang, pendingDetectLang, nil)
+	case "style":
+		if args == "" {
+			m.send(protocol.CmdGetSettings, pendingSettings, nil)
+		} else {
+			m.send(protocol.CmdSetStyle, pendingSetStyle, protocol.SetStyleParams{Style: args})
+		}
 	case "lang":
 		if args == "" {
 			m.send(protocol.CmdGetSettings, pendingSettings, nil)
@@ -1498,18 +1494,12 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 		if decodeData(response.Data, &data) {
 			m.appendRaw(data.Text)
 		}
-	case pendingDetectLang:
-		var data detectLangResponse
-		if decodeData(response.Data, &data) {
-			m.appendRaw(data.Text)
-			m.notice = "primary language: " + data.Language
-		}
 	case pendingSettings:
 		var data settingsResponse
 		if decodeData(response.Data, &data) {
 			m.appendRaw(renderSettings(data))
 		}
-	case pendingSetLang, pendingSetEffort:
+	case pendingSetLang, pendingSetEffort, pendingSetStyle:
 		var data settingResponse
 		if decodeData(response.Data, &data) {
 			m.appendRaw(data.Text)
@@ -2560,11 +2550,7 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 		l.setPending(id, pendingRemember)
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdRemember,
 			Params: paramsOf(protocol.RememberParams{Text: args})})
-	case "detect-lang":
-		l.printf("\n[detect-lang] scanning the project\n")
-		l.setPending(id, pendingDetectLang)
-		l.send(client, protocol.Command{ID: id, Type: protocol.CmdDetectLang})
-	case "lang", "effort":
+	case "lang", "effort", "style":
 		if args == "" {
 			l.printf("\n[%s] current settings\n", name)
 			l.setPending(id, pendingSettings)
@@ -2573,16 +2559,20 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 			return false
 		}
 		l.printf("\n[%s] %s\n", name, oneLine(args, -1))
-		if name == "lang" {
+		switch name {
+		case "lang":
 			l.setPending(id, pendingSetLang)
 			l.send(client, protocol.Command{ID: id, Type: protocol.CmdSetLang,
 				Params: paramsOf(protocol.SetLangParams{Language: args})})
-
-			return false
+		case "style":
+			l.setPending(id, pendingSetStyle)
+			l.send(client, protocol.Command{ID: id, Type: protocol.CmdSetStyle,
+				Params: paramsOf(protocol.SetStyleParams{Style: args})})
+		default:
+			l.setPending(id, pendingSetEffort)
+			l.send(client, protocol.Command{ID: id, Type: protocol.CmdSetEffort,
+				Params: paramsOf(protocol.SetEffortParams{Effort: args})})
 		}
-		l.setPending(id, pendingSetEffort)
-		l.send(client, protocol.Command{ID: id, Type: protocol.CmdSetEffort,
-			Params: paramsOf(protocol.SetEffortParams{Effort: args})})
 
 		return false
 	case "project":
@@ -2767,17 +2757,12 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		if decodeData(response.Data, &data) {
 			l.print(data.Text + "\n")
 		}
-	case pendingDetectLang:
-		var data detectLangResponse
-		if decodeData(response.Data, &data) {
-			l.print(data.Text + "\n")
-		}
 	case pendingSettings:
 		var data settingsResponse
 		if decodeData(response.Data, &data) {
 			l.print(renderSettings(data) + "\n")
 		}
-	case pendingSetLang, pendingSetEffort:
+	case pendingSetLang, pendingSetEffort, pendingSetStyle:
 		var data settingResponse
 		if decodeData(response.Data, &data) {
 			l.print(data.Text + "\n")

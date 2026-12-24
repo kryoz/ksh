@@ -85,6 +85,15 @@ $("projects").onclick = () => showProjects();
 $("sessionsDeleteAll").onclick = deleteAllSessions;
 $("inspector").onclick = showInspector;
 $("menu").onclick = showMenu;
+// The style mark toggles the scenario: one click switches the other way, and
+// the answer repaints the mark, so the button always shows what runs now.
+$("style").onclick = () => {
+  command("set_style", { style: currentStyle === "creative" ? "restrained" : "creative" }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    paintStyle(r.data.style);
+    meta("change style: " + (r.data.style || "restrained"));
+  });
+};
 $("memoryBtn").onclick = showMemoryReview;
 $("skillsBtn").onclick = showSkills;
 $("theme").onclick = cycleTheme;
@@ -122,3 +131,5 @@ paintPlanStrip();
 // the wide layout only, so a bar window never loses its header.
 NARROW.addEventListener("change", applyRail);
 applyRail();
+refreshStyle();
+refreshTemplate();

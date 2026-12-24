@@ -364,40 +364,19 @@ func TestServeDoctorUnsupported(t *testing.T) {
 	}
 }
 
-// TestServeDetectLangUnsupported covers the command on a server with no
-// detector wired in: the refusal is a protocol error, not a silent no-op.
-func TestServeDetectLangUnsupported(t *testing.T) {
-	t.Parallel()
-
-	clientIn, records, _ := startServer(t, nil)
-
-	send(t, clientIn, `{"id":"1","type":"detect_lang"}`)
-	for ev := range records {
-		if ev.Response == nil {
-			continue
-		}
-		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
-			t.Fatalf("detect_lang response = %+v, want an unsupported refusal", ev.Response)
-		}
-
-		break
-	}
-}
-
-// TestServeAdvertisesDetectLang pins the protocol surface: a command clients
+// TestServeAdvertisesSetStyle pins the protocol surface: a command clients
 // can send is the one get_commands lists.
-func TestServeAdvertisesDetectLang(t *testing.T) {
+func TestServeAdvertisesSetStyle(t *testing.T) {
 	t.Parallel()
 
 	clientIn, records, _ := startServer(t, nil)
-
 	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
 	for ev := range records {
 		if ev.Response == nil {
 			continue
 		}
-		if !strings.Contains(string(ev.Response.Data), protocol.CmdDetectLang) {
-			t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, protocol.CmdDetectLang)
+		if !strings.Contains(string(ev.Response.Data), protocol.CmdSetStyle) {
+			t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, protocol.CmdSetStyle)
 		}
 
 		break

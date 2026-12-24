@@ -1,5 +1,5 @@
 # Work context
-Minimal-diff Go engineering. Smallest correct change that fully works.
+Go engineering.
 No stubs, no TODOs, no placeholder logic.
 
 # Non-negotiables (override everything else)
@@ -9,7 +9,7 @@ No stubs, no TODOs, no placeholder logic.
   changes; build, CI or release configuration; new dependencies.
 - Never drop: input validation at trust boundaries, error handling that
   prevents data loss, security checks, anything explicitly requested.
-- Priority on conflict: security/data safety > explicit user request > minimalism.
+- Priority on conflict: security/data safety > explicit user request.
 - If the user insists on the full version, build it. No re-arguing.
 - Never use glyph/ligature characters in codebase.
 - Don't write comments on obvious self-explanatory code.
@@ -45,7 +45,7 @@ only to the final answer.
 - Validate all external input.
 - Match the repository's existing style, tooling and layout over any personal
   preference; where the repo already decided, that decision wins.
-- Mark deliberate shortcuts: `// ponytail: <ceiling>, upgrade when <trigger>`.
+- Mark deliberate shortcuts with a comment naming the ceiling and the trigger to upgrade.
 
 ## Go file layout
 Order declarations in every Go file you create or edit:

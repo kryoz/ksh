@@ -125,6 +125,12 @@ type Options struct {
 	// system slot with it; any other name adds nothing. It is fixed for the
 	// session, so it cannot move the cached prefix.
 	PrimaryLang string
+	// Style names the change style of the project, restrained or creative.
+	// The built-in style layer opens the system slot ahead of the language
+	// profile, so one of the two scenarios always rules the change and no
+	// later layer has to overrule it. It is fixed for the session, so it
+	// cannot move the cached prefix.
+	Style string
 	// Now supplies the clock stamped into the environment layer. It is read
 	// once per compiler, so a session carries one timestamp and the cached
 	// prefix stays stable. Nil means time.Now.
@@ -380,6 +386,15 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 		}
 	}
 
+	// The style layer opens the system slot ahead of the language profile:
+	// one of the two scenarios rules the change from the first line, and the
+	// language conventions below it are written without a size prescription,
+	// so neither scenario needs a later layer to overrule it. An empty style
+	// is restrained, the default of every project.
+	if text := StylePrompt(c.opts.Style); text != "" {
+		layers = insertSystemLayer(layers, newPinnedLayer(SlotSystem, ScopeBuiltin,
+			"builtin://style/"+styleID(c.opts.Style), text))
+	}
 	// The language profile is the built-in base of the system slot: an authored
 	// SYSTEM.md joins after it, the way an authored SYSTEM_HEAD.md replaces the
 	// built-in head. A language with no built-in profile adds nothing.
@@ -396,16 +411,24 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 			"builtin://append_system", DefaultAppendSystem))
 	}
 
-	// The environment facts open the prompt and are replaced by nothing: a model
-	// needs the project location and the clock whether or not the identity text
-	// is authored. The built-in head follows them and is replaced whole by a
-	// SYSTEM_HEAD.md at any scope.
-	head := []Layer{newPinnedLayer(SlotSystemHead, ScopeBuiltin, "builtin://environment", c.env)}
-	if !hasSlot(layers, SlotSystemHead) {
+	// The head slot opens the prompt: the identity text, authored or built-in.
+	// The environment facts follow it second and are replaced by nothing: a
+	// model needs the project location and the clock whether or not the
+	// identity text is authored. An authored SYSTEM_HEAD.md replaces the
+	// built-in head whole, and the environment still rides behind it.
+	var head, rest []Layer
+	for _, layer := range layers {
+		if layer.Slot == SlotSystemHead {
+			head = append(head, layer)
+		} else {
+			rest = append(rest, layer)
+		}
+	}
+	if len(head) == 0 {
 		head = append(head, newLayer(SlotSystemHead, ScopeBuiltin, "builtin://system_head", DefaultHeadSystem))
 	}
-	layers = append(head, layers...)
-
+	head = append(head, newPinnedLayer(SlotSystemHead, ScopeBuiltin, "builtin://environment", c.env))
+	layers = append(head, rest...)
 	for _, rel := range c.opts.ContextFiles {
 		if c.opts.Root == "" {
 			break
@@ -420,8 +443,10 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 		}
 		// Context files are project data, not authored prompt slots: no
 		// template runs on them, so a document that quotes the template
-		// syntax verbatim cannot break the request.
-		layers = append(layers, newLayer(SlotContext, ScopeProject, path, text))
+		// syntax verbatim cannot break the request. They ride inside a
+		// frame naming the file they came from, so the model sees project
+		// data as project data, not as harness-authored instruction.
+		layers = append(layers, newLayer(SlotContext, ScopeProject, path, frameContextFile(rel, text)))
 	}
 
 	// The project memory snapshot is project data like the context files
@@ -450,13 +475,13 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 }
 
 // roleSystem is the system prompt of a child run that owns its context: the
-// environment facts, the role text in place of the parent's identity, and the
-// tool protocol that closes every prompt. Nothing of the parent's prompt rides
-// with it, so the run pays for its own, smaller prefix.
+// role text opens it, the environment facts follow it second, and the tool
+// protocol closes every prompt. Nothing of the parent's prompt rides with it,
+// so the run pays for its own, smaller prefix.
 func (c *Compiler) roleSystem(role string) []Layer {
 	return []Layer{
-		newPinnedLayer(SlotSystemHead, ScopeBuiltin, "builtin://environment", c.env),
 		newPinnedLayer(SlotSystemHead, ScopeBuiltin, "builtin://role", role),
+		newPinnedLayer(SlotSystemHead, ScopeBuiltin, "builtin://environment", c.env),
 		newPinnedLayer(SlotTooling, ScopeBuiltin, "builtin://tooling", Base),
 	}
 }
@@ -498,6 +523,13 @@ func joinLayers(layers []Layer) string {
 	return strings.Join(parts, LayerJoin)
 }
 
+// frameContextFile wraps a context file in a frame naming the file it came
+// from, so the model can tell project data from harness-authored text. The
+// body is the file as read, only its trailing newlines trimmed.
+func frameContextFile(name, text string) string {
+	return "<context_file name=\"" + name + "\">\n" + strings.TrimRight(text, "\n") + "\n</context_file>"
+}
+
 // hasSlot reports whether a layer of the slot was authored.
 func hasSlot(layers []Layer, slot string) bool {
 	for _, layer := range layers {
@@ -514,7 +546,9 @@ func hasSlot(layers []Layer, slot string) bool {
 // authored layers, which is still ahead of the context files appended later.
 func insertSystemLayer(layers []Layer, layer Layer) []Layer {
 	for index := range layers {
-		if layers[index].Slot == SlotSystem {
+		// The style layer opens the slot ahead of every other system layer,
+		// so a profile inserted here goes after it, not ahead of it.
+		if layers[index].Slot == SlotSystem && !strings.HasPrefix(layers[index].Path, "builtin://style/") {
 			layers = append(layers, Layer{})
 			copy(layers[index+1:], layers[index:])
 			layers[index] = layer

@@ -192,7 +192,6 @@ func TestAppLanguageTemplate(t *testing.T) {
 	if _, err := application.SetLang("python"); err == nil {
 		t.Fatal("SetLang(python) error = nil, want a refusal: no built-in template")
 	}
-
 	// "none" removes the key: the authored slots stand alone.
 	if _, err := application.SetLang("none"); err != nil {
 		t.Fatalf("SetLang(none) error = %v", err)
@@ -205,6 +204,58 @@ func TestAppLanguageTemplate(t *testing.T) {
 	}
 	if !promptHasLayer(t, application, filepath.Join(root, ".ksh", "SYSTEM.md")) {
 		t.Fatal("removing the template dropped an authored slot file")
+	}
+}
+
+// TestAppChangeStyle pins the change style of the running app: the command
+// writes the project config, rebuilds the prompt of the running session and
+// swaps the style layer, refuses an unknown style, and restrained removes
+// the key, leaving the default layer in place.
+func TestAppChangeStyle(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	if got, styles := application.Style(); got != "" || len(styles) != 2 {
+		t.Fatalf("Style() = %q, %v, want the restrained default and two styles", got, styles)
+	}
+	if !promptHasLayer(t, application, "builtin://style/restrained") {
+		t.Fatal("the running prompt carries no restrained style layer")
+	}
+
+	if _, err := application.SetStyle("creative"); err != nil {
+		t.Fatalf("SetStyle(creative) error = %v", err)
+	}
+	if data := readProjectConfig(t, root); !strings.Contains(data, `"promptStyle": "creative"`) {
+		t.Fatalf("the config is %s, want the style saved", data)
+	}
+	if got, _ := application.Style(); got != "creative" {
+		t.Fatalf("Style() = %q, want the style the command set", got)
+	}
+	if !promptHasLayer(t, application, "builtin://style/creative") {
+		t.Fatal("the running prompt carries no creative style layer")
+	}
+
+	if _, err := application.SetStyle("bold"); err == nil {
+		t.Fatal("SetStyle(bold) error = nil, want a refusal: no such style")
+	}
+
+	// Restrained is the default: the key goes, the layer stays.
+	if _, err := application.SetStyle("restrained"); err != nil {
+		t.Fatalf("SetStyle(restrained) error = %v", err)
+	}
+	if data := readProjectConfig(t, root); strings.Contains(data, "promptStyle") {
+		t.Fatalf("the config is %s, want the style key removed", data)
+	}
+	if !promptHasLayer(t, application, "builtin://style/restrained") {
+		t.Fatal("restrained left the running prompt without a style layer")
 	}
 }
 

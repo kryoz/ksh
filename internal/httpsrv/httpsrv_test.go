@@ -591,9 +591,9 @@ func TestPageAddressesItsProject(t *testing.T) {
 	}
 }
 
-// TestPageShipsTheSettingsSheet guards the settings surface of the web client: the
-// system prompt preset, the reasoning effort and the language scan are in the sheet
-// the Menu button opens, and the scan is no longer a button of the header.
+// TestPageShipsTheSettingsSheet guards the settings surface of the web
+// client: the model and the reasoning effort stay in the sheet the Menu button
+// opens, while the system prompt pick and the style toggle live in the rail.
 func TestPageShipsTheSettingsSheet(t *testing.T) {
 	t.Parallel()
 
@@ -602,26 +602,34 @@ func TestPageShipsTheSettingsSheet(t *testing.T) {
 
 	wants := []string{
 		`<button id="menu" class="icon"`,
+		`id="style" class="icon"`,
+		`id="langPick"`,
 		"function showMenu(",
 		"function pickRow(",
 		"function templateRow(",
 		"function effortRow(",
-		"function detectRow(",
+		"function paintStyle(",
+		"function refreshStyle(",
 		`command("get_settings"`,
 		`command("set_lang"`,
+		`command("set_style"`,
 		`command("set_effort"`,
 		`case "effort":`,
 		`case "lang":`,
+		`case "style":`,
 		`$("menu").onclick = showMenu;`,
-		"Определить",
+		`$("style").onclick`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {
 			t.Fatalf("the page is missing %q", want)
 		}
 	}
+	if strings.Contains(page, "detect_lang") || strings.Contains(page, "detectRow") {
+		t.Fatal("the language scan is gone from the page")
+	}
 	if strings.Contains(page, `<button id="lang">`) {
-		t.Fatal("the language scan belongs to the settings sheet, not to the header")
+		t.Fatal("the language pick belongs to the rail, not to a header button")
 	}
 }
 
@@ -949,6 +957,10 @@ func TestPageShipsTheInspectorPanel(t *testing.T) {
 		{name: "the window gauge is drawn", fragment: `mk("div", "insp-gauge"`, want: true},
 		{name: "the raw report stays folded in the dialog", fragment: "function inspRaw(", want: true},
 		{name: "no JSON dump into the transcript", fragment: `report("verdict " + r.data.verdict, JSON.stringify(r.data.report`, want: false},
+		{name: "the tools panel lists the whole catalog", fragment: "function toolRow(", want: true},
+		{name: "a tool row opens its description", fragment: "insp-desc", want: true},
+		{name: "a layer row opens its text", fragment: "function layerRow(", want: true},
+		{name: "the layer text sits under the row", fragment: "insp-layer-text", want: true},
 	}
 
 	for _, test := range tests {

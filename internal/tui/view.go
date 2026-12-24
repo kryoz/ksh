@@ -397,9 +397,9 @@ func formatReport(report analysis.Report, styled bool) string {
 	fmt.Fprintf(&b, "  history    %8d tok %6.1f%%  %d messages\n",
 		report.History.Tokens, report.History.Share*100, report.History.Messages)
 
-	fmt.Fprintf(&b, "  cache      prefix %s prev %s hit=%v cacheable %d tok format %s est saved %.4f USD\n",
+	fmt.Fprintf(&b, "  cache      prefix %s prev %s hit=%v cacheable %d tok est saved %.4f USD\n",
 		shortHash(report.Cache.PrefixHash), shortHash(report.Cache.PrevPrefixHash),
-		report.Cache.Hit, report.Cache.CacheableTokens, report.Cache.Format, report.Cache.EstSavedUSD)
+		report.Cache.Hit, report.Cache.CacheableTokens, report.Cache.EstSavedUSD)
 
 	b.WriteString(paint(styled, headStyle(), "  signals") + "\n")
 	if len(report.Signals) == 0 {
@@ -428,8 +428,8 @@ func renderModels(models []provider.Model) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n  models (%d)\n", len(models))
 	for _, model := range models {
-		fmt.Fprintf(&b, "    %-24s provider %-10s context %d cache %s\n",
-			clipped(model.ID, 24), clipped(model.Provider, 10), model.ContextWindow, model.CacheFormat)
+		fmt.Fprintf(&b, "    %-24s provider %-10s context %d\n",
+			clipped(model.ID, 24), clipped(model.Provider, 10), model.ContextWindow)
 	}
 	return b.String()
 }
@@ -450,7 +450,13 @@ func renderSettings(data settingsResponse) string {
 	}
 	fmt.Fprintf(&b, "  reasoning effort: %s\n", effort)
 	fmt.Fprintf(&b, "    %s\n", strings.Join(data.Efforts, " | "))
-	b.WriteString("  /lang <language> picks a template, /effort <level> picks an effort")
+	style := data.Style
+	if style == "" {
+		style = "restrained"
+	}
+	fmt.Fprintf(&b, "  change style: %s\n", style)
+	fmt.Fprintf(&b, "    %s\n", strings.Join(data.Styles, " | "))
+	b.WriteString("  /lang <language> picks a template, /style <style> picks a style, /effort <level> picks an effort")
 
 	return b.String()
 }

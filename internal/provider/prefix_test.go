@@ -106,6 +106,11 @@ func TestProbePrefixSupport(t *testing.T) {
 			wantReason: "shared_prefix",
 		},
 		{
+			name:       "prometheus text body has no engine section",
+			body:       "# HELP vllm:prompt_tokens_total Number of prefill tokens processed.\n# TYPE vllm:prompt_tokens_total counter\nvllm:prompt_tokens_total{engine=\"0\",model_name=\"m\"} 100.0\n",
+			wantReason: "shared_prefix",
+		},
+		{
 			name:       "endpoint answers with an error",
 			status:     http.StatusNotFound,
 			body:       `nope`,

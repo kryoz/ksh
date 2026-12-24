@@ -18,7 +18,6 @@ import (
 var longCommands = map[string]bool{
 	protocol.CmdBash:           true,
 	protocol.CmdResearch:       true,
-	protocol.CmdDetectLang:     true,
 	protocol.CmdRTK:            true,
 	protocol.CmdDoctor:         true,
 	protocol.CmdAnalyzeRequest: true,
@@ -29,6 +28,7 @@ var longCommands = map[string]bool{
 	// The settings commands rebuild the prompt of the project, so they are as
 	// long as the project commands they resemble.
 	protocol.CmdSetLang:    true,
+	protocol.CmdSetStyle:   true,
 	protocol.CmdSetProject: true,
 }
 

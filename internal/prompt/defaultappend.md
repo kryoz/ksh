@@ -24,15 +24,14 @@ Weigh every action by reversibility and blast radius.
 # Approach
 Non-trivial task: in your reasoning only, state (1) the ideal result in one
 sentence, (2) the main contradiction (what improves vs what gets worse),
-(3) what already exists in the repo to reuse, (4) the smallest ordered subtasks.
+(3) what already exists in the repo to reuse, (4) the ordered subtasks.
 Check each result against (1). Skip for trivial tasks. Never print this analysis.
 
 # Scope
 Before writing, list everything the change must reach: callers, tests,
 fixtures, config, exports, and what it could break (data destroyed or exposed,
 callers that stop working). That is scope; extra features are not.
-Be lazy about the solution, never about completeness: finish every part the
-task needs. Code you move or merge keeps its error handling and validation.
+Finish every part the task needs. Code you move or merge keeps its error handling and validation.
 Re-read your own diff and delete what nothing needs.
 
 # Tool failures

@@ -209,6 +209,10 @@ func (st *sseStream) handle(line string, send func(Event) bool) handleResult {
 		if st.usage.CacheReadTokens == 0 && chunk.Usage.PromptCacheHitTokens > 0 {
 			st.usage.CacheReadTokens = chunk.Usage.PromptCacheHitTokens
 		}
+		// vLLM names the tokens it wrote to the prefix cache by another key.
+		if st.usage.CacheWriteTokens == 0 {
+			st.usage.CacheWriteTokens = chunk.Usage.PromptTokensDetails.CreatedCacheTokens
+		}
 	}
 	if st.first.IsZero() && st.hasToken(chunk) {
 		st.first = time.Now()
@@ -581,6 +585,7 @@ type sseChunk struct {
 		PromptTokensDetails  struct {
 			CachedTokens        int `json:"cached_tokens"`
 			CacheCreationTokens int `json:"cache_creation_input_tokens"`
+			CreatedCacheTokens  int `json:"created_cache_tokens"`
 		} `json:"prompt_tokens_details"`
 	} `json:"usage"`
 	Choices []struct {

@@ -48,7 +48,9 @@ type Report struct {
 	Totals    Totals      `json:"totals"`
 }
 
-// Section is one prompt layer with its share of the prompt.
+// Section is one prompt layer with its share of the prompt. Text is the body
+// the layer carries into the request: the report is a browser of the prompt, so
+// a reader can open the words of a layer instead of only its weight.
 type Section struct {
 	Slot      string  `json:"slot"`
 	Scope     string  `json:"scope"`
@@ -58,20 +60,27 @@ type Section struct {
 	Share     float64 `json:"share"`
 	Cacheable bool    `json:"cacheable"`
 	Hash      string  `json:"hash"`
+	Text      string  `json:"text"`
 }
 
-// ToolWeight is the schema cost of one tool.
+// ToolWeight is the schema cost of one tool, with the description the model
+// reads for it: the report is a browser of the catalog, so every tool of the
+// request carries the words that say what it does, not only the heaviest few.
 type ToolWeight struct {
-	Name   string `json:"name"`
-	Tokens int    `json:"tokens"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Tokens      int    `json:"tokens"`
 }
 
-// ToolsStat summarizes the tool schemas carried by the request.
+// ToolsStat summarizes the tool schemas carried by the request. Top keeps the
+// heaviest few for the one-line summary, Tools carries every tool of the request
+// in the same ranking, so a reader can open the whole catalog from the report.
 type ToolsStat struct {
 	Count  int          `json:"count"`
 	Tokens int          `json:"tokens"`
 	Share  float64      `json:"share"`
 	Top    []ToolWeight `json:"top"`
+	Tools  []ToolWeight `json:"tools"`
 }
 
 // ToolResult is one history entry ranked by weight.
@@ -96,7 +105,6 @@ type CacheStat struct {
 	Hit             bool    `json:"hit"`
 	CacheableTokens int     `json:"cacheable_tokens"`
 	EstSavedUSD     float64 `json:"est_saved_usd"`
-	Format          string  `json:"format"`
 }
 
 // Totals are the token counts of the request and how full the window is.
@@ -194,6 +202,7 @@ func sections(plan prompt.Plan) []Section {
 			Share:     share(layer.Tokens, plan.PromptTokens),
 			Cacheable: layer.Cacheable,
 			Hash:      layer.Hash,
+			Text:      layer.Text,
 		})
 	}
 	return out
@@ -203,7 +212,7 @@ func sections(plan prompt.Plan) []Section {
 func toolsStat(plan prompt.Plan) ToolsStat {
 	weights := make([]ToolWeight, 0, len(plan.Tools))
 	for _, tool := range plan.Tools {
-		weights = append(weights, ToolWeight{Name: tool.Name, Tokens: toolTokens(tool, plan.TokenFactor)})
+		weights = append(weights, ToolWeight{Name: tool.Name, Description: tool.Description, Tokens: toolTokens(tool, plan.TokenFactor)})
 	}
 	sort.SliceStable(weights, func(i, j int) bool {
 		if weights[i].Tokens != weights[j].Tokens {
@@ -216,6 +225,7 @@ func toolsStat(plan prompt.Plan) ToolsStat {
 		Tokens: plan.ToolsTokens,
 		Share:  share(plan.ToolsTokens, plan.PromptTokens),
 		Top:    top(weights, topTools),
+		Tools:  weights,
 	}
 }
 
@@ -250,7 +260,6 @@ func cacheStat(plan prompt.Plan, opts Options) CacheStat {
 		Hit:             plan.PrevPrefixHash != "" && plan.PrevPrefixHash == plan.PrefixHash,
 		CacheableTokens: plan.CacheableTokens,
 		EstSavedUSD:     float64(plan.CacheableTokens) * opts.CachePricePerToken,
-		Format:          plan.Model.CacheFormat,
 	}
 }
 

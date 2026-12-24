@@ -12,12 +12,13 @@
 
 | Секция / ключ | Где читается | Что задаёт | Дефолт |
 |---|---|---|---|
-| `models.json` (`default`, `models[]`) | `internal/config` -> `internal/provider` | каталог и эндпоинты; `provider: fake` — офлайн-прогон; `default` пишет `/model <id> --default` в глобальный файл | записи `id`, `provider`, `baseURL`, `apiKey` (окружение `$NAME`, литерал или `!команда`), `apiKeyEnv`, `contextWindow`, `maxOutput`, `cacheFormat` |
+| `models.json` (`default`, `models[]`) | `internal/config` -> `internal/provider` | каталог и эндпоинты; `provider: fake` — офлайн-прогон; `default` пишет `/model <id> --default` в глобальный файл | записи `id`, `provider`, `baseURL`, `apiKey` (окружение `$NAME`, литерал или `!команда`), `apiKeyEnv`, `contextWindow`, `maxOutput` |
 | `models[].vision` | `internal/provider`, `tools/read` | `true` — единственное, по чему модель видит изображения | `false` |
 | `models[].reasoningEffort` | `internal/provider` | усилие рассуждения модели; словарь `provider.Efforts` | пусто — решает эндпоинт |
 | `models[].thinkingFormat` | `internal/provider` | диалект провода уровня рассуждения; пока один — `zai`: объект `thinking` рядом с `reasoning_effort`, без усилия уходит `disabled` | пусто — решает эндпоинт |
 | `reasoningEffort` | `internal/config`, `core.Agent.SetEffort` | то же усилие для всего проекта; `/effort` пишет этот ключ | пусто |
-| `primaryProjectLang` | `internal/config` -> `prompt.Options.PrimaryLang` | язык-шаблон системного промпта; пишут `/detect-lang` и `/lang`, читает компилятор один раз за запуск | ключа нет — авторские слоты без профиля |
+| `primaryProjectLang` | `internal/config` -> `prompt.Options.PrimaryLang` | язык-шаблон системного промпта; пишет `/lang`, читает компилятор один раз за запуск | ключа нет — авторские слоты без профиля |
+| `promptStyle` | `internal/config` -> `prompt.Options.Style` | сценарий правок системного промпта: `restrained` (по умолчанию) или `creative`; пишет `/style` | ключа нет — сценарий `restrained` |
 | `lsp` | `internal/lsp`, `internal/app` | `enabled`, серверы, окна диагностик | включено; сервер стартует, только если команда в `PATH` |
 | `web` | `internal/web` | `enabled`, `provider`, `baseURL`, `apiKey`, лимиты выдачи и страницы | включено; бэкенда нет, пока не задан `baseURL` |
 | `rtk` | `internal/rtk`, `tools/bash` | `enabled`, `binary`, `mode`, компакция вывода, `showRewriteNotices` | включено; `read` остаётся точным, lossy-компакция чтения — по запросу |

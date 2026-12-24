@@ -1,7 +1,7 @@
-// showMenu is the settings sheet: the model the agent runs on, the language template
-// of the project's system prompt, the language scan, and the reasoning effort of the
-// running model. The values come from the server, so the sheet shows what the project
-// runs on, not what this tab last picked.
+// showMenu is the settings sheet: the model the agent runs on and the reasoning
+// effort of the running model. The values come from the server, so the sheet
+// shows what the project runs on, not what this tab last picked. The system
+// prompt pick lives in the rail, beside the style mark.
 function showMenu() {
   return command("get_settings").then((settings) => {
     if (!settings.success) { meta(settings.error.code + ": " + settings.error.message, "error"); return; }
@@ -13,14 +13,15 @@ function showMenu() {
       body.textContent = "";
       body.appendChild(sectionTitle("model"));
       body.appendChild(modelRow(models.success ? models.data || [] : []));
-      body.appendChild(sectionTitle("system prompt"));
-      body.appendChild(templateRow(data));
-      body.appendChild(detectRow());
       body.appendChild(sectionTitle("reasoning effort"));
       body.appendChild(effortRow(data));
       $("modalTitle").textContent = "settings" + (running ? " - a turn is running" : "");
       $("sessionsDeleteAll").hidden = true;
       $("modal").showModal();
+      // The rail carries the system prompt pick, so it is rebuilt from the
+      // same settings answer the sheet reads.
+      templateRow(data);
+      paintStyle(data.style);
     });
   });
 }
@@ -91,19 +92,71 @@ function pickRow(options, current, onPick) {
   return row;
 }
 
-// templateRow picks the built-in language template of the system prompt. The
-// choice is saved to the project config and the running session recompiles its
-// prompt; the empty value asks for no template, leaving the authored slots alone.
-function templateRow(data) {
-  const options = [{ value: "", label: "none (authored slots only)" }].concat(
-    (data.languages || []).map((language) => ({ value: language, label: language })));
+// currentStyle is the change style the project runs on, kept so the style mark
+// toggles the other way and paints the scenario that runs now.
+let currentStyle = "";
+// styleLoaded and templateLoaded mark the first server answer the rail has
+// painted, so a late startup refresh never overwrites a pick made meanwhile.
+let styleLoaded = false;
+let templateLoaded = false;
 
-  return pickRow(options, data.language || "", (value) => {
-    command("set_lang", { language: value }).then((r) => {
-      meta(r.success ? "language template: " + (value || "none")
+// paintStyle repaints the style mark for the scenario that runs: the shield
+// for restrained, the spark for creative, and the title names the next pick.
+function paintStyle(style) {
+  styleLoaded = true;
+  currentStyle = style === "creative" ? "creative" : "";
+  const mark = $("style");
+  if (!mark) return;
+  mark.textContent = "";
+  mark.appendChild(icon(currentStyle === "creative" ? "spark" : "shield"));
+  mark.title = "change style: " + (currentStyle || "restrained") + " (click for " +
+    (currentStyle === "creative" ? "restrained" : "creative") + ")";
+  mark.setAttribute("aria-label", mark.title);
+}
+
+// refreshStyle seeds the style mark from the server: the pick is project state,
+// so a reload paints what the project runs, not what this tab last picked.
+function refreshStyle() {
+  if (styleLoaded) return;
+  command("get_settings").then((r) => {
+    if (r.success) paintStyle(r.data.style);
+  });
+}
+// refreshTemplate seeds the system prompt pick from the server: the list is
+// project state, so a reload paints the templates the project offers, not an
+// empty select until the settings sheet happens to open.
+function refreshTemplate() {
+  if (templateLoaded) return;
+  command("get_settings").then((r) => {
+    if (r.success) templateRow(r.data);
+  });
+}
+// templateRow builds the system prompt pick of the rail: the built-in
+// language template of the project, chosen from the vocabulary the settings
+// answer carries. The pick is saved to the project config and the running
+// session recompiles its prompt; the empty value asks for no template,
+// leaving the authored slots alone.
+function templateRow(data) {
+  templateLoaded = true;
+  const select = $("langPick");
+  select.textContent = "";
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "none";
+  select.appendChild(none);
+  (data.languages || []).forEach((language) => {
+    const option = document.createElement("option");
+    option.value = language;
+    option.textContent = language;
+    select.appendChild(option);
+  });
+  select.value = data.language || "";
+  select.onchange = () => {
+    command("set_lang", { language: select.value }).then((r) => {
+      meta(r.success ? "language template: " + (select.value || "none")
         : r.error.code + ": " + r.error.message, r.success ? "" : "error");
     });
-  });
+  };
 }
 
 // effortRow picks the reasoning effort of the running model. The empty value is
@@ -122,31 +175,6 @@ function effortRow(data) {
     });
   });
 }
-
-// detectRow is the language scan, moved out of the header into the sheet: the
-// report it answers with goes to the transcript, the sheet stays open for the next
-// dial. The scan writes the same key the template picker writes.
-function detectRow() {
-  const row = mk("div", "setting");
-  const note = mk("span", "note");
-  note.textContent = "primary language of the project, saved to .ksh/config.json";
-  const button = mk("button");
-  button.type = "button";
-  button.textContent = "Определить";
-  button.onclick = () => {
-    button.disabled = true;
-    command("detect_lang").then((r) => {
-      button.disabled = false;
-      if (r.success) report("language", JSON.stringify(r.data, null, 2));
-      else meta(r.error.code + ": " + r.error.message, "error");
-    });
-  };
-  row.appendChild(note);
-  row.appendChild(button);
-
-  return row;
-}
-
 
 // resumeSlash is /resume: no argument opens the picker, a number opens the row of
 // the list the picker last showed, the way the terminal resolves it.

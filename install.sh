@@ -419,7 +419,6 @@ ask_connection() {
 	provider=$(cfg_field "$catalog" provider)
 	url=$(cfg_field "$catalog" baseURL)
 	keyenv=$(cfg_field "$catalog" apiKeyEnv)
-	cache=$(cfg_field "$catalog" cacheFormat)
 	ctx=$(cfg_num "$catalog" contextWindow)
 	max=$(cfg_num "$catalog" maxOutput)
 	vision=$(cfg_bool "$catalog" vision)
@@ -448,11 +447,6 @@ ask_connection() {
 	fi
 
 	if [ "$WROTE_MODELS" = 1 ]; then
-		cache_line=""
-		if [ -n "$cache" ]; then
-			cache_line="
-      \"cacheFormat\": \"$cache\","
-		fi
 		cat > "$catalog" <<JSON
 {
   "default": "$id",
@@ -461,7 +455,7 @@ ask_connection() {
       "id": "$id",
       "provider": "$provider",
       "baseURL": "$host:$port/v1",
-      "apiKeyEnv": "$keyenv",$cache_line
+      "apiKeyEnv": "$keyenv",
       "contextWindow": $ctx,
       "maxOutput": $max,
       "vision": $vision

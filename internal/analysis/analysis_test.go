@@ -50,7 +50,7 @@ func basePlan() prompt.Plan {
 		HistoryTokens: 1000,
 		Model: provider.Model{
 			ID: "test-model", Provider: "openai", BaseURL: "https://api.example.com",
-			ContextWindow: 100000, CacheFormat: "openai",
+			ContextWindow: 100000,
 		},
 		PrefixHash:      "prefix-1",
 		PrevPrefixHash:  "prefix-1",
@@ -260,21 +260,6 @@ func TestRules(t *testing.T) {
 			opts: analysis.Options{RecentReads: []string{"a.go", "b.go", "a.go"}},
 		},
 
-		// K008 model without a cache format.
-		{
-			name: "K008 model without cache format", code: analysis.CodeNoCacheFormat,
-			plan: func() prompt.Plan {
-				plan := basePlan()
-				plan.Model.CacheFormat = ""
-				return plan
-			}(),
-			wantFired: true, severity: analysis.SeverityInfo,
-		},
-		{
-			name: "K008 model with cache format", code: analysis.CodeNoCacheFormat,
-			plan: basePlan(),
-		},
-
 		// K009 too many tools for a local model.
 		{
 			name: "K009 local model with many tools", code: analysis.CodeLocalToolLimit,
@@ -437,7 +422,6 @@ func TestVerdict(t *testing.T) {
 	warning.ToolsTokens = 600
 	warning.PromptTokens = 1700
 	onlyInfo := basePlan()
-	onlyInfo.Model.CacheFormat = ""
 
 	cases := []struct {
 		name string
@@ -474,14 +458,12 @@ func TestSignalsSortedBySeverityThenCode(t *testing.T) {
 	plan.ToolsTokens = 600
 	plan.PromptTokens = 1700
 	plan.PrevPrefixHash = "prefix-0"
-	plan.Model.CacheFormat = ""
 
 	report := analysis.Analyze(plan, analysis.Options{})
 	want := []string{
 		analysis.CodeVolatilePrefix,
 		analysis.CodePrefixChanged,
 		analysis.CodeHeavyTools,
-		analysis.CodeNoCacheFormat,
 	}
 	got := codes(report.Signals)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -513,6 +495,9 @@ func TestReportStats(t *testing.T) {
 	if want := 100.0 / 1300.0; section.Share != want {
 		t.Fatalf("Section.Share = %v, want %v", section.Share, want)
 	}
+	if section.Text != "static guideline text for the agent" {
+		t.Fatalf("Section.Text = %q, want the layer body", section.Text)
+	}
 
 	if report.Tools.Count != 2 || report.Tools.Tokens != 200 {
 		t.Fatalf("Tools = %+v, want 2 tools and 200 tokens", report.Tools)
@@ -525,6 +510,12 @@ func TestReportStats(t *testing.T) {
 	}
 	if report.Tools.Top[0].Tokens <= report.Tools.Top[1].Tokens {
 		t.Fatalf("Tools.Top is not ranked by weight: %+v", report.Tools.Top)
+	}
+	if len(report.Tools.Tools) != 2 || report.Tools.Tools[0].Name != "read" || report.Tools.Tools[1].Name != "grep" {
+		t.Fatalf("Tools.Tools = %+v, want the full ranking, read then grep", report.Tools.Tools)
+	}
+	if report.Tools.Tools[0].Description != "read a file" || report.Tools.Tools[1].Description != "search files" {
+		t.Fatalf("Tools.Tools descriptions = %+v, want the spec text of each tool", report.Tools.Tools)
 	}
 
 	if report.History.Messages != 3 || report.History.Tokens != 1000 {
@@ -558,16 +549,15 @@ func TestCacheStat(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name       string
-		plan       prompt.Plan
-		opts       analysis.Options
-		wantHit    bool
-		wantSaved  float64
-		wantFormat string
+		name      string
+		plan      prompt.Plan
+		opts      analysis.Options
+		wantHit   bool
+		wantSaved float64
 	}{
 		{
 			name: "same prefix is a hit", plan: basePlan(),
-			wantHit: true, wantSaved: 0, wantFormat: "openai",
+			wantHit: true, wantSaved: 0,
 		},
 		{
 			name: "first request is not a hit",
@@ -576,7 +566,7 @@ func TestCacheStat(t *testing.T) {
 				plan.PrevPrefixHash = ""
 				return plan
 			}(),
-			wantHit: false, wantSaved: 0, wantFormat: "openai",
+			wantHit: false, wantSaved: 0,
 		},
 		{
 			name: "changed prefix is not a hit",
@@ -585,12 +575,12 @@ func TestCacheStat(t *testing.T) {
 				plan.PrevPrefixHash = "prefix-0"
 				return plan
 			}(),
-			wantHit: false, wantSaved: 0, wantFormat: "openai",
+			wantHit: false, wantSaved: 0,
 		},
 		{
 			name: "price turns cached tokens into savings", plan: basePlan(),
 			opts:    analysis.Options{CachePricePerToken: 0.0000005},
-			wantHit: true, wantSaved: 300 * 0.0000005, wantFormat: "openai",
+			wantHit: true, wantSaved: 300 * 0.0000005,
 		},
 	}
 
@@ -604,9 +594,6 @@ func TestCacheStat(t *testing.T) {
 			}
 			if cache.EstSavedUSD != tc.wantSaved {
 				t.Fatalf("EstSavedUSD = %v, want %v", cache.EstSavedUSD, tc.wantSaved)
-			}
-			if cache.Format != tc.wantFormat {
-				t.Fatalf("Format = %q, want %q", cache.Format, tc.wantFormat)
 			}
 			if cache.PrefixHash != tc.plan.PrefixHash || cache.CacheableTokens != tc.plan.CacheableTokens {
 				t.Fatalf("Cache = %+v, want the plan prefix values", cache)
@@ -662,7 +649,6 @@ func TestReportIsDeterministic(t *testing.T) {
 			plan.ToolsTokens = 600
 			plan.PromptTokens = 1700
 			plan.PrevPrefixHash = "prefix-0"
-			plan.Model.CacheFormat = ""
 			plan.Model.ContextWindow = 0
 			plan.History = append(plan.History, provider.Message{Role: provider.RoleTool, Content: strings.Repeat("z", 5000)})
 			return plan

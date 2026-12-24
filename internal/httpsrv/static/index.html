@@ -616,6 +616,22 @@ header button.icon:hover svg { color: var(--accent); }
 }
 #projects svg { flex: 0 0 auto; width: 14px; height: 14px; color: var(--dim); }
 #projects:hover svg { color: var(--accent); }
+/* The system prompt pick of the rail: the label names it and the select takes
+   the width of the rail, so the template is one line under the tool marks. The
+   style mark sits on that line beside the select: the two controls of the
+   prompt are one group, and the mark keeps its square next to the field. */
+header .prompt-pick { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+header .prompt-pick label {
+  color: var(--dim); font: 11px/1.5 var(--mono); text-transform: uppercase;
+  letter-spacing: .06em;
+}
+header .prompt-pick-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
+header .prompt-pick select { flex: 1 1 auto; width: auto; min-width: 0; }
+header .prompt-pick #style { flex: 0 0 auto; }
+@media (max-width: 720px) {
+  header .prompt-pick { flex-direction: row; align-items: center; }
+  header .prompt-pick select { flex: 0 1 auto; }
+}
 /* The name of the project is the long, variable part of the button, so it is the
    piece that gives: the branch the button ends with keeps its room and stays read.
    The branch takes the dim of a state line and never competes with the name; a
@@ -875,6 +891,31 @@ header button.icon:hover svg { color: var(--accent); }
 .insp-raw > summary::before { content: "+ "; color: var(--dim); }
 .insp-raw[open] > summary::before { content: "- "; color: var(--accent); }
 
+/* The catalog of the request: a tool row opens on its name, and the description
+   the model reads for the tool sits under the row until the click asks for it. */
+.insp-tool .name { cursor: pointer; user-select: none; }
+.insp-tool .name:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.insp-tool .name::before { content: "+ "; color: var(--dim); }
+.insp-tool .name.open::before { content: "- "; color: var(--accent); }
+.insp-tool .insp-desc {
+  grid-column: 1 / -1; margin: 2px 0 4px; padding: 6px 8px;
+  border-left: 2px solid var(--line); border-radius: 4px; background: var(--wash-report);
+  font: 400 11px/1.5 var(--sans); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* A layer row opens on its slot name, the same way a tool row opens on its name:
+   the words of the layer sit under the row until the click asks for them. */
+.insp-layer .slot .name { cursor: pointer; user-select: none; }
+.insp-layer .slot .name:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.insp-layer .slot .name::before { content: "+ "; color: var(--dim); }
+.insp-layer .slot .name.open::before { content: "- "; color: var(--accent); }
+.insp-layer-text td { padding: 0 8px 6px; border-bottom: 1px solid var(--line-soft); }
+.insp-layer-text pre.plain {
+  margin: 0; padding: 8px 10px; border-left: 2px solid var(--accent); border-radius: 4px;
+  background: var(--wash-report); font: 400 11px/1.5 var(--mono); color: var(--text);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto;
+}
+
 /* The narrow window: a phone, a half-screen window. The rails move under the
    reading column instead of beside it, so the transcript keeps the whole width
    and the todo rail becomes a strip of its own. The vertical splitter goes with
@@ -1002,7 +1043,9 @@ header button.icon:hover svg { color: var(--accent); }
     </span>
   </div>
   <!-- The tools are two lines of the rail: the sheets the window opens, and under
-       them the pair that looks at the agent itself - the request and the sheet. -->
+       them the pair that looks at the agent itself - the request and the sheet.
+       Under them sits the system prompt pick: the language template of the
+       project, next to the style mark that toggles the change scenario. -->
   <div class="tools">
     <span class="tools-main">
       <button id="menu" class="icon" title="Model settings" aria-label="Model settings"></button>
@@ -1012,6 +1055,13 @@ header button.icon:hover svg { color: var(--accent); }
     <span class="tools-aux">
       <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"></button>
       <button id="theme" class="icon" title="theme" aria-label="theme"></button>
+    </span>
+    <span class="prompt-pick">
+      <label for="langPick">system prompt</label>
+      <span class="prompt-pick-row">
+        <select id="langPick" aria-label="system prompt template"></select>
+        <button id="style" class="icon" title="change style: restrained" aria-label="change style: restrained"></button>
+      </span>
     </span>
   </div>
   <span class="grow"></span>
@@ -1093,6 +1143,7 @@ const ICONS = {
   brain: "M9 3a3 3 0 0 0-3 3 3 3 0 0 0-1 5 3 3 0 0 0 2 5 3 3 0 0 0 3 2zM15 3a3 3 0 0 1 3 3 3 3 0 0 1 1 5 3 3 0 0 1-2 5 3 3 0 0 1-3 2z",
   plug: "M9 7V3M15 7V3M7 7h10v3a5 5 0 0 1-5 5 5 5 0 0 1-5-5zM12 15v6",
   spark: "M10 4l1.6 4.4L16 10l-4.4 1.6L10 16l-1.6-4.4L4 10l4.4-1.6zM17 13l.9 2.1L20 16l-2.1.9L17 19l-.9-2.1L14 16l2.1-.9z",
+  shield: "M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6zM9 12l2 2 4-4",
   check: "M4 12l5 5L20 6",
   drop: "M6 6l12 12M18 6L6 18",
   run: "M8 5l11 7-11 7z",
@@ -3904,8 +3955,9 @@ function statMeta(stat) {
 }
 
 // inspLayers is the prompt by layers, in the order the request builds them: the share
-// bar is what a reader scans for the heavy piece, the path and the hash ride the row
-// as its title.
+// bar is what a reader scans for the heavy piece. A row opens on its slot name and
+// carries the words of the layer below, so the numbers and the text of a layer are
+// one click apart; the path and the hash ride the row as its title.
 function inspLayers(sections) {
   if (!sections.length) return inspEmpty("слоёв нет");
   const table = mk("table", "insp-table");
@@ -3918,19 +3970,59 @@ function inspLayers(sections) {
   table.appendChild(head);
 
   const body = mk("tbody");
-  for (const section of sections) {
-    const row = mk("tr");
-    if (section.path) row.title = section.path + (section.hash ? "\n" + section.hash : "");
-    row.appendChild(cell(section.slot || "?", "slot"));
-    row.appendChild(cell(section.scope || "", "scope"));
-    row.appendChild(cell(kfmt(section.tokens || 0) + " tok", "value"));
-    row.appendChild(shareCell(section.share || 0));
-    row.appendChild(cell(section.cacheable ? "кеш" : "менл.",
-      "tag " + (section.cacheable ? "on" : "off")));
-    body.appendChild(row);
-  }
+  for (const section of sections) body.appendChild(layerRow(section));
   table.appendChild(body);
   return table;
+}
+
+// layerRow is one layer of the request: the row of the table, and the text of
+// the layer under it once the slot name is clicked. The text arrives with the
+// report, so an open row costs no request of its own.
+function layerRow(section) {
+  const row = mk("tr", "insp-layer");
+  if (section.path) row.title = section.path + (section.hash ? "\n" + section.hash : "");
+  const name = mk("td", "slot");
+  const label = mk("span", "name");
+  label.textContent = section.slot || "?";
+  name.appendChild(label);
+  row.appendChild(name);
+  row.appendChild(cell(section.scope || "", "scope"));
+  row.appendChild(cell(kfmt(section.tokens || 0) + " tok", "value"));
+  row.appendChild(shareCell(section.share || 0));
+  row.appendChild(cell(section.cacheable ? "кеш" : "менл.",
+    "tag " + (section.cacheable ? "on" : "off")));
+
+  if (section.text) {
+    label.setAttribute("role", "button");
+    label.setAttribute("aria-expanded", "false");
+    label.tabIndex = 0;
+    label.title = "показать текст слоя";
+    const detail = mk("tr", "insp-layer-text");
+    const cellEl = mk("td");
+    cellEl.colSpan = 5;
+    cellEl.appendChild(plainBlock(section.text));
+    detail.appendChild(cellEl);
+    detail.hidden = true;
+    const toggle = () => {
+      detail.hidden = !detail.hidden;
+      label.classList.toggle("open", !detail.hidden);
+      label.setAttribute("aria-expanded", String(!detail.hidden));
+    };
+    label.onclick = toggle;
+    label.onkeydown = (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggle();
+      }
+    };
+    // A fragment, not a wrapper element: a tbody inside a tbody is not valid
+    // table markup and the browser drops the row out of the table.
+    const frag = document.createDocumentFragment();
+    frag.appendChild(row);
+    frag.appendChild(detail);
+    return frag;
+  }
+  return row;
 }
 
 function shareCell(share) {
@@ -3944,22 +4036,52 @@ function shareCell(share) {
   return td;
 }
 
-// inspTools is the schemas ranked by weight: the bar of a tool is measured against
-// the heaviest of the list, so the shape of the ranking is what the eye reads.
+// inspTools is the catalog of the request: every schema of it, ranked by weight,
+// so the bar of a tool is measured against the heaviest of the whole list. A row
+// opens on its own name and carries the description the model reads for the tool.
 function inspTools(tools) {
   const box = mk("div", "insp-rank");
-  if (!tools.count) {
+  const list = tools.tools || tools.top || [];
+  if (!list.length) {
     box.appendChild(mkSpan("insp-none", "схем нет"));
     return box;
   }
-  const top = tools.top || [];
-  const heaviest = top.reduce((max, item) => Math.max(max, item.tokens || 0), 0);
-  for (const item of top) box.appendChild(rankRow(item.name, item.tokens, heaviest));
-  if (top.length < tools.count) {
-    box.appendChild(mkSpan("insp-rest",
-      "и ещё " + (tools.count - top.length) + " схем в запросе"));
-  }
+  const heaviest = list.reduce((max, item) => Math.max(max, item.tokens || 0), 0);
+  for (const item of list) box.appendChild(toolRow(item, heaviest));
   return box;
+}
+
+// toolRow is one tool of the catalog: the row a ranking shows, and the description
+// under it once the name is clicked. The description arrives with the report, so
+// an open row costs no request of its own.
+function toolRow(item, heaviest) {
+  const row = rankRow(item.name, item.tokens, heaviest);
+  row.className = "insp-row insp-tool";
+  if (!item.description) return row;
+  const head = mk("span", "name");
+  head.textContent = item.name;
+  head.setAttribute("role", "button");
+  head.setAttribute("aria-expanded", "false");
+  head.tabIndex = 0;
+  head.title = "показать описание";
+  row.firstChild.replaceWith(head);
+  const desc = mk("div", "insp-desc");
+  desc.textContent = item.description;
+  desc.hidden = true;
+  row.appendChild(desc);
+  const toggle = () => {
+    desc.hidden = !desc.hidden;
+    head.classList.toggle("open", !desc.hidden);
+    head.setAttribute("aria-expanded", String(!desc.hidden));
+  };
+  head.onclick = toggle;
+  head.onkeydown = (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      toggle();
+    }
+  };
+  return row;
 }
 
 // inspHistory is the conversation: the count over the list of the heaviest entries,
@@ -4001,7 +4123,6 @@ function rankRow(name, tokens, widest) {
 // full and not clipped.
 function inspCache(cache) {
   const box = mk("div", "insp-rows");
-  inspRow(box, "формат", cache.format || "-");
   inspRow(box, "префикс", cache.prefix_hash || "-");
   inspRow(box, "был", cache.prev_prefix_hash || "-");
   const hit = mkSpan("value " + (cache.hit ? "on" : "off"), cache.hit ? "попадание" : "промах");
@@ -4023,7 +4144,9 @@ function inspRow(box, name, value) {
 // the bytes of a field takes them here, and the panel does not hide them.
 function inspRaw(report, verdict) {
   const box = mk("details", "insp-raw");
-  box.appendChild(mkSpan("name", "отчёт целиком (JSON)"));
+  const head = mk("summary");
+  head.appendChild(mkSpan("name", "отчёт целиком (JSON)"));
+  box.appendChild(head);
   box.appendChild(plainBlock(JSON.stringify({ verdict: verdict, report: report }, null, 2)));
   return box;
 }
@@ -4370,12 +4493,15 @@ function runSlash(line) {
       if (!args) { showMenu(); break; }
       command("set_lang", { language: args }).then(done);
       break;
+    case "style":
+      if (!args) { refreshStyle(); break; }
+      command("set_style", { style: args }).then((r) => { done(r); if (r.success) paintStyle(r.data.style); });
+      break;
     case "bash": stream("bash", { command: args }); break;
     case "rtk": command("rtk", { action: args }).then(done); break;
     case "doctor": command("doctor", { action: args }).then(done); break;
     case "skills": (args ? command("skills", { name: args }).then(done) : showSkills()); break;
     case "research": stream("research", { goal: args }); break;
-    case "detect-lang": command("detect_lang").then(done); break;
     case "remember":
       if (!args) { meta("usage: /remember <type> <key> <title> [--claim ...] [--impact ...]", "error"); break; }
       command("remember", { text: args }).then(done);
@@ -5114,10 +5240,10 @@ function keepProjectInUrl() {
   history.replaceState(null, "", url);
 }
 
-// showMenu is the settings sheet: the model the agent runs on, the language template
-// of the project's system prompt, the language scan, and the reasoning effort of the
-// running model. The values come from the server, so the sheet shows what the project
-// runs on, not what this tab last picked.
+// showMenu is the settings sheet: the model the agent runs on and the reasoning
+// effort of the running model. The values come from the server, so the sheet
+// shows what the project runs on, not what this tab last picked. The system
+// prompt pick lives in the rail, beside the style mark.
 function showMenu() {
   return command("get_settings").then((settings) => {
     if (!settings.success) { meta(settings.error.code + ": " + settings.error.message, "error"); return; }
@@ -5129,14 +5255,15 @@ function showMenu() {
       body.textContent = "";
       body.appendChild(sectionTitle("model"));
       body.appendChild(modelRow(models.success ? models.data || [] : []));
-      body.appendChild(sectionTitle("system prompt"));
-      body.appendChild(templateRow(data));
-      body.appendChild(detectRow());
       body.appendChild(sectionTitle("reasoning effort"));
       body.appendChild(effortRow(data));
       $("modalTitle").textContent = "settings" + (running ? " - a turn is running" : "");
       $("sessionsDeleteAll").hidden = true;
       $("modal").showModal();
+      // The rail carries the system prompt pick, so it is rebuilt from the
+      // same settings answer the sheet reads.
+      templateRow(data);
+      paintStyle(data.style);
     });
   });
 }
@@ -5207,19 +5334,71 @@ function pickRow(options, current, onPick) {
   return row;
 }
 
-// templateRow picks the built-in language template of the system prompt. The
-// choice is saved to the project config and the running session recompiles its
-// prompt; the empty value asks for no template, leaving the authored slots alone.
-function templateRow(data) {
-  const options = [{ value: "", label: "none (authored slots only)" }].concat(
-    (data.languages || []).map((language) => ({ value: language, label: language })));
+// currentStyle is the change style the project runs on, kept so the style mark
+// toggles the other way and paints the scenario that runs now.
+let currentStyle = "";
+// styleLoaded and templateLoaded mark the first server answer the rail has
+// painted, so a late startup refresh never overwrites a pick made meanwhile.
+let styleLoaded = false;
+let templateLoaded = false;
 
-  return pickRow(options, data.language || "", (value) => {
-    command("set_lang", { language: value }).then((r) => {
-      meta(r.success ? "language template: " + (value || "none")
+// paintStyle repaints the style mark for the scenario that runs: the shield
+// for restrained, the spark for creative, and the title names the next pick.
+function paintStyle(style) {
+  styleLoaded = true;
+  currentStyle = style === "creative" ? "creative" : "";
+  const mark = $("style");
+  if (!mark) return;
+  mark.textContent = "";
+  mark.appendChild(icon(currentStyle === "creative" ? "spark" : "shield"));
+  mark.title = "change style: " + (currentStyle || "restrained") + " (click for " +
+    (currentStyle === "creative" ? "restrained" : "creative") + ")";
+  mark.setAttribute("aria-label", mark.title);
+}
+
+// refreshStyle seeds the style mark from the server: the pick is project state,
+// so a reload paints what the project runs, not what this tab last picked.
+function refreshStyle() {
+  if (styleLoaded) return;
+  command("get_settings").then((r) => {
+    if (r.success) paintStyle(r.data.style);
+  });
+}
+// refreshTemplate seeds the system prompt pick from the server: the list is
+// project state, so a reload paints the templates the project offers, not an
+// empty select until the settings sheet happens to open.
+function refreshTemplate() {
+  if (templateLoaded) return;
+  command("get_settings").then((r) => {
+    if (r.success) templateRow(r.data);
+  });
+}
+// templateRow builds the system prompt pick of the rail: the built-in
+// language template of the project, chosen from the vocabulary the settings
+// answer carries. The pick is saved to the project config and the running
+// session recompiles its prompt; the empty value asks for no template,
+// leaving the authored slots alone.
+function templateRow(data) {
+  templateLoaded = true;
+  const select = $("langPick");
+  select.textContent = "";
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "none";
+  select.appendChild(none);
+  (data.languages || []).forEach((language) => {
+    const option = document.createElement("option");
+    option.value = language;
+    option.textContent = language;
+    select.appendChild(option);
+  });
+  select.value = data.language || "";
+  select.onchange = () => {
+    command("set_lang", { language: select.value }).then((r) => {
+      meta(r.success ? "language template: " + (select.value || "none")
         : r.error.code + ": " + r.error.message, r.success ? "" : "error");
     });
-  });
+  };
 }
 
 // effortRow picks the reasoning effort of the running model. The empty value is
@@ -5238,31 +5417,6 @@ function effortRow(data) {
     });
   });
 }
-
-// detectRow is the language scan, moved out of the header into the sheet: the
-// report it answers with goes to the transcript, the sheet stays open for the next
-// dial. The scan writes the same key the template picker writes.
-function detectRow() {
-  const row = mk("div", "setting");
-  const note = mk("span", "note");
-  note.textContent = "primary language of the project, saved to .ksh/config.json";
-  const button = mk("button");
-  button.type = "button";
-  button.textContent = "Определить";
-  button.onclick = () => {
-    button.disabled = true;
-    command("detect_lang").then((r) => {
-      button.disabled = false;
-      if (r.success) report("language", JSON.stringify(r.data, null, 2));
-      else meta(r.error.code + ": " + r.error.message, "error");
-    });
-  };
-  row.appendChild(note);
-  row.appendChild(button);
-
-  return row;
-}
-
 
 // resumeSlash is /resume: no argument opens the picker, a number opens the row of
 // the list the picker last showed, the way the terminal resolves it.
@@ -5524,6 +5678,15 @@ $("projects").onclick = () => showProjects();
 $("sessionsDeleteAll").onclick = deleteAllSessions;
 $("inspector").onclick = showInspector;
 $("menu").onclick = showMenu;
+// The style mark toggles the scenario: one click switches the other way, and
+// the answer repaints the mark, so the button always shows what runs now.
+$("style").onclick = () => {
+  command("set_style", { style: currentStyle === "creative" ? "restrained" : "creative" }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    paintStyle(r.data.style);
+    meta("change style: " + (r.data.style || "restrained"));
+  });
+};
 $("memoryBtn").onclick = showMemoryReview;
 $("skillsBtn").onclick = showSkills;
 $("theme").onclick = cycleTheme;
@@ -5561,6 +5724,8 @@ paintPlanStrip();
 // the wide layout only, so a bar window never loses its header.
 NARROW.addEventListener("change", applyRail);
 applyRail();
+refreshStyle();
+refreshTemplate();
 
 // The stream carries everything the agent does. The server keeps no per-connection
 // history to replay, so a reconnect keeps the transcript it has and a gap is

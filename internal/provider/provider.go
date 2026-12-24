@@ -102,7 +102,6 @@ type Model struct {
 	APIKey        string  `json:"-"`
 	ContextWindow int     `json:"context_window"`
 	MaxOutput     int     `json:"max_output"`
-	CacheFormat   string  `json:"cache_format"`
 	PromptCacheID string  `json:"prompt_cache_id"`
 	Temperature   float64 `json:"temperature"`
 	// Vision says the model takes image input. It is a declared capability from

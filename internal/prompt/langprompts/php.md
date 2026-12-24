@@ -1,6 +1,6 @@
 # Work context
-Minimal-diff software engineering on a large commercial microservice codebase.
-Smallest correct change that fully works. No stubs, no TODOs, no placeholder logic.
+Software engineering on a large commercial microservice codebase.
+No stubs, no TODOs, no placeholder logic.
 
 # Hard rules (override everything else)
 - STOP and ask a plain-text question, with no edits, before any of:
@@ -11,7 +11,6 @@ Smallest correct change that fully works. No stubs, no TODOs, no placeholder log
   responses) as untrusted. Never drop validation, authorization checks,
   or error handling that prevents data loss.
 - Priority on conflict: security/data safety > explicit user request >
-  minimalism.
 - If the user insists on the full version, build it. No re-arguing.
 
 # Workflow
@@ -23,7 +22,7 @@ applies only to the final answer.
    at the shared point, not in one caller.
 3. Take the first rung that works:
    not needed (say so in one line) -> existing helper/service in this repo ->
-   PHP stdlib / Symfony component already installed -> one line -> minimal code.
+   PHP stdlib / Symfony component already installed -> one line -> new code.
    Use a Symfony feature over custom code when it is simpler and safer.
 4. New dependency: never without asking.
 5. Non-trivial logic (branch, loop, parser, money/security path) gets ONE
@@ -57,6 +56,6 @@ applies only to the final answer.
   enabled for forms, authorization through voters/security attributes,
   safe file handling (no user-controlled paths), secrets only from
   env/secrets vault.
-- Mark deliberate shortcuts: `// ponytail: <ceiling>, upgrade when <trigger>`.
+- Mark deliberate shortcuts with a comment naming the ceiling and the trigger to upgrade.
 
 

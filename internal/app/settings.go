@@ -20,6 +20,74 @@ func (a *App) Lang() (string, []string) {
 	return proj.lang, prompt.LangProfiles()
 }
 
+// Style answers the change-style picker: the style the open project runs on,
+// and the styles a client can name. An empty style is restrained.
+func (a *App) Style() (string, []string) {
+	return a.current().style, prompt.Styles()
+}
+
+// SetStyle answers the /style command: it stores the change style in the
+// project config, rebuilds the prompt compiler of the open project and swaps
+// it into the agent, so the next request of the running session carries the
+// chosen style layer. Restrained is the default: the key is removed and the
+// restrained layer rules again. The session clock is handed to the new
+// compiler, so the environment layer of the cached prefix does not move
+// under the conversation. A turn in flight keeps the prompt it started with:
+// the swap is queued and lands when the run ends.
+func (a *App) SetStyle(name string) (json.RawMessage, error) {
+	style := strings.ToLower(strings.TrimSpace(name))
+	if !prompt.ValidStyle(style) {
+		return nil, fmt.Errorf("unknown change style %q: known styles: %s",
+			name, strings.Join(prompt.Styles(), ", "))
+	}
+
+	proj := a.current()
+	path := filepath.Join(proj.projectDir, "config.json")
+	if err := config.WritePromptStyle(path, style); err != nil {
+		return nil, err
+	}
+
+	opts := proj.compiler.ChildOptions()
+	opts.Style = style
+	compiler := prompt.New(opts)
+	now := a.Agent.SetProject(a.applyStyle(compiler, style))
+
+	raw, err := json.Marshal(map[string]any{
+		"style":  style,
+		"config": path,
+		"text": "change style: " + styleLabel(style) +
+			"\nconfig: " + path +
+			"\n" + langSwapNote(now),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encoding the style report: %w", err)
+	}
+
+	return raw, nil
+}
+
+// applyStyle makes the new compiler and its style the state of the open
+// project and returns the parts the agent swaps together. The project is
+// written under the app lock, which every reader of it takes.
+func (a *App) applyStyle(compiler *prompt.Compiler, style string) core.ProjectParts {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.proj.compiler = compiler
+	a.proj.style = style
+
+	return a.proj.parts()
+}
+
+// styleLabel is the style in the words a report shows: an empty style is
+// restrained, not a style of zero.
+func styleLabel(style string) string {
+	if style == "" {
+		return prompt.StyleRestrained
+	}
+
+	return style
+}
+
 // SetLang answers the /lang command: it stores the language in the project config,
 // rebuilds the prompt compiler of the open project and swaps it into the agent, so
 // the next request of the running session carries the chosen language template. An

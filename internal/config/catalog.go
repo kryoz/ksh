@@ -27,7 +27,7 @@ const keyCommandTimeout = 5 * time.Second
 // as empty and the model fails at request time.
 var modelKeyNames = []string{
 	"default", "models", "id", "provider", "baseURL", "apiKey", "apiKeyEnv",
-	"contextWindow", "maxOutput", "cacheFormat", "promptCacheId", "temperature",
+	"contextWindow", "maxOutput", "promptCacheId", "temperature",
 	"isDefault", "vision", "reasoningEffort", "thinkingFormat",
 }
 
@@ -95,7 +95,6 @@ type ModelEntry struct {
 	APIKeyEnv     string  `json:"apiKeyEnv"`
 	ContextWindow int     `json:"contextWindow"`
 	MaxOutput     int     `json:"maxOutput"`
-	CacheFormat   string  `json:"cacheFormat"`
 	PromptCacheID string  `json:"promptCacheId"`
 	Temperature   float64 `json:"temperature"`
 	IsDefault     bool    `json:"isDefault"`
@@ -208,7 +207,6 @@ func (c *Catalog) put(entry ModelEntry) error {
 		APIKey:          apiKey,
 		ContextWindow:   entry.ContextWindow,
 		MaxOutput:       entry.MaxOutput,
-		CacheFormat:     entry.CacheFormat,
 		PromptCacheID:   entry.PromptCacheID,
 		Temperature:     entry.Temperature,
 		Vision:          entry.Vision,

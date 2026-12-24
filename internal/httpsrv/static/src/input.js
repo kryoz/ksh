@@ -128,12 +128,15 @@ function runSlash(line) {
       if (!args) { showMenu(); break; }
       command("set_lang", { language: args }).then(done);
       break;
+    case "style":
+      if (!args) { refreshStyle(); break; }
+      command("set_style", { style: args }).then((r) => { done(r); if (r.success) paintStyle(r.data.style); });
+      break;
     case "bash": stream("bash", { command: args }); break;
     case "rtk": command("rtk", { action: args }).then(done); break;
     case "doctor": command("doctor", { action: args }).then(done); break;
     case "skills": (args ? command("skills", { name: args }).then(done) : showSkills()); break;
     case "research": stream("research", { goal: args }); break;
-    case "detect-lang": command("detect_lang").then(done); break;
     case "remember":
       if (!args) { meta("usage: /remember <type> <key> <title> [--claim ...] [--impact ...]", "error"); break; }
       command("remember", { text: args }).then(done);

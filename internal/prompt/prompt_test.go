@@ -84,10 +84,10 @@ func TestToolingLayerIsAppended(t *testing.T) {
 		t.Fatalf("Compile() error = %v", err)
 	}
 
-	env := plan.Layers[0].Text
-	want := env + "\n\n" + prompt.DefaultHeadSystem + "\n\n" + "project rules" + "\n\n" + prompt.DefaultAppendSystem + "\n\n" + prompt.Fixation + "\n\n" + prompt.Base
+	env := plan.Layers[1].Text
+	want := prompt.DefaultHeadSystem + "\n\n" + env + "\n\n" + prompt.StylePrompt("") + "\n\n" + "project rules" + "\n\n" + prompt.DefaultAppendSystem + "\n\n" + prompt.Fixation + "\n\n" + prompt.Base
 	if plan.System != want {
-		t.Fatalf("System = %q, want the environment facts, the built-in head, the authored prompt, then the tool protocol", plan.System)
+		t.Fatalf("System = %q, want the built-in head, then the environment facts, then the authored prompt, then the tool protocol", plan.System)
 	}
 }
 
@@ -159,9 +159,10 @@ func TestCompileLayerOrder(t *testing.T) {
 	}
 
 	wantLayers := []string{
-		"system_head/builtin",
 		"system_head/global",
 		"system_head/project",
+		"system_head/builtin",
+		"system/builtin",
 		"system/global",
 		"append_system/project",
 		"tooling/builtin",
@@ -175,8 +176,8 @@ func TestCompileLayerOrder(t *testing.T) {
 		t.Fatalf("layers = %v, want %v", got, wantLayers)
 	}
 
-	env := plan.Layers[0].Text
-	wantSystem := env + "\n\n" + "global head\n\nproject head\n\nglobal system\n\nproject append" + "\n\n" + prompt.Fixation + "\n\n" + prompt.Base
+	env := plan.Layers[2].Text
+	wantSystem := "global head\n\nproject head\n\n" + env + "\n\n" + prompt.StylePrompt("") + "\n\nglobal system\n\nproject append" + "\n\n" + prompt.Fixation + "\n\n" + prompt.Base
 	if plan.System != wantSystem {
 		t.Fatalf("System = %q, want %q", plan.System, wantSystem)
 	}
@@ -221,6 +222,36 @@ func TestCompileToolingNote(t *testing.T) {
 	}
 }
 
+// TestContextFileRidesInAFrame pins the frame a context file rides in: the
+// model sees the file as project data named by its path, not as a bare block
+// of harness-authored text. The body is the file as read, its trailing
+// newlines trimmed.
+func TestContextFileRidesInAFrame(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	writePromptFile(t, project, "AGENTS.md", "project rules\n\n")
+
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   project,
+		ContextFiles: []string{"AGENTS.md"},
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	for _, layer := range plan.Layers {
+		if layer.Slot != prompt.SlotContext {
+			continue
+		}
+		want := "<context_file name=\"AGENTS.md\">\nproject rules\n</context_file>"
+		if layer.Text != want {
+			t.Fatalf("context layer = %q, want %q", layer.Text, want)
+		}
+		return
+	}
+	t.Fatal("no context layer in the plan")
+}
 func TestCompileContextFiles(t *testing.T) {
 	t.Parallel()
 
@@ -257,9 +288,9 @@ func TestCompileContextFiles(t *testing.T) {
 }
 
 // TestRoleSystemReplacesThePrompt pins the own-context prompt of a child role:
-// the environment and the role text open it, the tool protocol closes it, and
-// nothing of the project's authored slots, context files or language profile
-// rides with it.
+// the role text opens it, the environment facts follow it second, the tool
+// protocol closes it, and nothing of the project's authored slots, context
+// files or language profile rides with it.
 func TestRoleSystemReplacesThePrompt(t *testing.T) {
 	t.Parallel()
 
@@ -294,8 +325,11 @@ func TestRoleSystemReplacesThePrompt(t *testing.T) {
 	if last := plan.Layers[len(plan.Layers)-1]; last.Slot != prompt.SlotTooling {
 		t.Fatalf("last layer = %+v, want the tool protocol to close the prompt", last)
 	}
-	if first := plan.Layers[0]; !strings.Contains(first.Text, "Project root") {
-		t.Fatalf("first layer = %q, want the environment facts to open the prompt", first.Text)
+	if first := plan.Layers[0]; first.Text != "role instructions" {
+		t.Fatalf("first layer = %q, want the role text to open the prompt", first.Text)
+	}
+	if second := plan.Layers[1]; !strings.Contains(second.Text, "Project root") {
+		t.Fatalf("second layer = %q, want the environment facts to follow the role text", second.Text)
 	}
 }
 
@@ -595,17 +629,21 @@ func TestEnvironmentLayer(t *testing.T) {
 		t.Fatalf("Compile() error = %v", err)
 	}
 
-	env := plan.Layers[0]
-	if env.Slot != prompt.SlotSystemHead || env.Scope != prompt.ScopeBuiltin {
-		t.Fatalf("environment layer = %+v, want system_head/builtin", env)
+	// The authored head opens the prompt and the environment facts follow it
+	// second: the authored head replaces the built-in identity text and
+	// nothing else.
+	env := plan.Layers[1]
+	if env.Slot != prompt.SlotSystemHead || env.Scope != prompt.ScopeBuiltin || env.Path != "builtin://environment" {
+		t.Fatalf("second layer = %+v, want the environment facts behind the authored head", env)
+	}
+	if head := plan.Layers[0]; head.Text != "authored head" {
+		t.Fatalf("first layer = %+v, want the authored head to open the prompt", head)
 	}
 	if !env.Pinned {
 		t.Fatal("environment layer is not pinned, so the analytics will read its clock as prefix churn")
 	}
-	// The authored head replaces the built-in identity text and nothing else:
-	// the environment facts survive it.
 	if !strings.Contains(plan.System, "authored head") {
-		t.Fatalf("System = %q, want the authored head after the environment", plan.System)
+		t.Fatalf("System = %q, want the authored head ahead of the environment", plan.System)
 	}
 	if !strings.Contains(env.Text, "Project root: "+root) {
 		t.Fatalf("environment = %q, want the absolute project root", env.Text)
@@ -1055,8 +1093,8 @@ func TestLanguageProfileOpensTheSystemSlot(t *testing.T) {
 		{name: "the go profile joins the slot", lang: "go", wantText: "# Go conventions"},
 		{name: "the golang alias resolves", lang: "Golang", wantText: "# Go conventions"},
 		{name: "kotlin resolves to the android profile", lang: "kotlin", wantText: "# Kotlin / Android conventions"},
-		{name: "sysops is a built-in profile of its own", lang: "sysops", wantText: "Lazy Linux (Debian/Ubuntu) system administration"},
-		{name: "frontend is a built-in profile of its own", lang: "frontend", wantText: "Minimal-diff frontend engineer"},
+		{name: "sysops is a built-in profile of its own", lang: "sysops", wantText: "Linux (Debian/Ubuntu) system administration"},
+		{name: "frontend is a built-in profile of its own", lang: "frontend", wantText: "Frontend engineer: the browser UI"},
 		{name: "a language with no profile adds nothing", lang: "python"},
 		{name: "no language adds nothing", lang: ""},
 	}
@@ -1085,6 +1123,13 @@ func TestLanguageProfileOpensTheSystemSlot(t *testing.T) {
 				}
 			}
 
+			// The style layer always opens the slot, so a profile-less
+			// language still carries it ahead of the authored file.
+			if len(system) < 1 || system[0].Path != "builtin://style/restrained" {
+				t.Fatalf("first system layer = %+v, want the restrained style first", system)
+			}
+			system = system[1:]
+
 			if tc.wantText == "" {
 				if len(system) != 1 || system[0].Text != "authored system" {
 					t.Fatalf("system layers = %+v, want the authored file alone", system)
@@ -1105,6 +1150,87 @@ func TestLanguageProfileOpensTheSystemSlot(t *testing.T) {
 				t.Fatalf("authored layer = %q, want it after the profile", system[1].Text)
 			}
 		})
+	}
+}
+
+// TestStyleLayerOpensTheSystemSlot pins the change style: one of the two
+// scenarios always opens the system slot ahead of the language profile, and
+// an empty style is restrained. The language profiles carry no size
+// prescription of their own, so no later layer overrules the style.
+func TestStyleLayerOpensTheSystemSlot(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		style    string
+		wantPath string
+		wantText string
+	}{
+		{name: "empty style is restrained", style: "", wantPath: "builtin://style/restrained", wantText: "# Change style: restrained"},
+		{name: "restrained names its layer", style: "restrained", wantPath: "builtin://style/restrained", wantText: "# Change style: restrained"},
+		{name: "creative names its layer", style: "Creative", wantPath: "builtin://style/creative", wantText: "# Change style: creative"},
+		{name: "an unknown style falls back to restrained", style: "bold", wantPath: "builtin://style/restrained", wantText: "# Change style: restrained"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			compiler := prompt.New(prompt.Options{
+				ProjectDir:   t.TempDir(),
+				ContextFiles: []string{},
+				PrimaryLang:  "go",
+				Style:        tc.style,
+			})
+			plan, err := compiler.Compile(nil, nil, "")
+			if err != nil {
+				t.Fatalf("Compile() error = %v", err)
+			}
+
+			var system []prompt.Layer
+			for _, layer := range plan.Layers {
+				if layer.Slot == prompt.SlotSystem {
+					system = append(system, layer)
+				}
+			}
+			if len(system) != 2 {
+				t.Fatalf("system layers = %+v, want the style and the language profile", system)
+			}
+			if system[0].Path != tc.wantPath {
+				t.Fatalf("first system layer path = %q, want %q", system[0].Path, tc.wantPath)
+			}
+			if !strings.HasPrefix(system[0].Text, tc.wantText) {
+				t.Fatalf("style layer = %q, want it to open with %q", system[0].Text, tc.wantText)
+			}
+			if strings.Contains(system[1].Text, "Minimal-diff") || strings.Contains(system[1].Text, "Smallest correct") {
+				t.Fatalf("language profile still prescribes a size: %q", system[1].Text)
+			}
+		})
+	}
+}
+
+// TestStylePromptResolvesTheDefault pins the style lookup: every listed style
+// has a layer, and an empty or unknown name resolves to restrained.
+func TestStylePromptResolvesTheDefault(t *testing.T) {
+	t.Parallel()
+
+	names := prompt.Styles()
+	if len(names) != 2 {
+		t.Fatalf("Styles() = %v, want creative and restrained", names)
+	}
+	for _, name := range names {
+		if prompt.StylePrompt(name) == "" {
+			t.Fatalf("StylePrompt(%q) = empty, want the layer text", name)
+		}
+	}
+	if got := prompt.StylePrompt(""); !strings.HasPrefix(got, "# Change style: restrained") {
+		t.Fatalf("StylePrompt(\"\") = %q, want the restrained layer", got)
+	}
+	if got := prompt.StylePrompt("bold"); !strings.HasPrefix(got, "# Change style: restrained") {
+		t.Fatalf("StylePrompt(bold) = %q, want the restrained layer", got)
+	}
+	if !prompt.ValidStyle("") || !prompt.ValidStyle("Creative") || prompt.ValidStyle("bold") {
+		t.Fatal("ValidStyle disagrees with the built-in styles")
 	}
 }
 

@@ -1146,7 +1146,7 @@ func testReport() analysis.Report {
 		},
 		Tools:   analysis.ToolsStat{Count: 3, Tokens: 900, Share: 0.30, Top: []analysis.ToolWeight{{Name: "read", Tokens: 500}}},
 		History: analysis.HistoryStat{Messages: 4, Tokens: 800, Share: 0.27},
-		Cache:   analysis.CacheStat{PrefixHash: "abcdef1234567890", CacheableTokens: 2100, Format: "openai"},
+		Cache:   analysis.CacheStat{PrefixHash: "abcdef1234567890", CacheableTokens: 2100},
 		Signals: []analysis.Signal{
 			{Code: "K003", Severity: analysis.SeverityWarn, Section: "tools", Message: "tool schemas dominate the prompt", Fix: "drop the unused tools", Tokens: 900},
 			{Code: "K007", Severity: analysis.SeverityInfo, Section: "history", Message: "recent reads are repeated", Tokens: 120},

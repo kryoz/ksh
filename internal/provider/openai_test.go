@@ -562,12 +562,13 @@ func TestOpenAIMeasuredSpeed(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name          string
-		body          string
-		wantCacheRead int
-		wantSource    string
-		wantDecode    bool
-		wantNoPrefill bool
+		name           string
+		body           string
+		wantCacheRead  int
+		wantCacheWrite int
+		wantSource     string
+		wantDecode     bool
+		wantNoPrefill  bool
 	}{
 		{
 			name: "a plain answer measures both rates",
@@ -600,6 +601,17 @@ func TestOpenAIMeasuredSpeed(t *testing.T) {
 			wantDecode:    true,
 		},
 		{
+			name: "vLLM names the cache writes by another key",
+			body: sseBody(
+				`{"choices":[{"delta":{"content":"ok"}}]}`,
+				`{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":80,"created_cache_tokens":20}}}`,
+			),
+			wantCacheRead:  80,
+			wantCacheWrite: 20,
+			wantSource:     "measured",
+			wantDecode:     true,
+		},
+		{
 			name:       "a stream with no tokens measures nothing",
 			body:       sseBody(`{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":0}}`),
 			wantSource: "",
@@ -621,6 +633,9 @@ func TestOpenAIMeasuredSpeed(t *testing.T) {
 			}
 			if tt.wantCacheRead != 0 && usage.Usage.CacheReadTokens != tt.wantCacheRead {
 				t.Fatalf("cache read = %d, want %d", usage.Usage.CacheReadTokens, tt.wantCacheRead)
+			}
+			if tt.wantCacheWrite != 0 && usage.Usage.CacheWriteTokens != tt.wantCacheWrite {
+				t.Fatalf("cache write = %d, want %d", usage.Usage.CacheWriteTokens, tt.wantCacheWrite)
 			}
 			if usage.Speed.Source != tt.wantSource {
 				t.Fatalf("speed source = %q, want %q", usage.Speed.Source, tt.wantSource)

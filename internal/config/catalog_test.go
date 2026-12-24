@@ -25,7 +25,7 @@ func TestLoadCatalog(t *testing.T) {
 	t.Setenv("KSH_TEST_KEY", "secret-from-env")
 
 	write(t, dir, "models-global.json", `{"default":"qwen-flash","models":[
-		{"id":"qwen-flash","provider":"qwen","baseURL":"https://example.test/v1","apiKey":"$KSH_TEST_KEY","contextWindow":262144,"maxOutput":4096,"cacheFormat":"qwen"},
+		{"id":"qwen-flash","provider":"qwen","baseURL":"https://example.test/v1","apiKey":"$KSH_TEST_KEY","contextWindow":262144,"maxOutput":4096},
 		{"id":"local","provider":"llama.cpp","baseURL":"http://127.0.0.1:8080/v1","contextWindow":8192}
 	]}`)
 	write(t, dir, "models-project.json", `{"models":[

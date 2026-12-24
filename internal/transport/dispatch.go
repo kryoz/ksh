@@ -75,13 +75,6 @@ type Compactor interface {
 	Compact(ctx context.Context) (json.RawMessage, error)
 }
 
-// LangDetector answers the /detect-lang command: scan the project for its
-// primary programming language and store it in the project config. It is the
-// app's method, injected so the transport does not import the app.
-type LangDetector interface {
-	DetectLang(ctx context.Context) (json.RawMessage, error)
-}
-
 // ModelCatalog answers the model commands of the open project. It is a
 // point-of-use interface because a project switch replaces the catalog the
 // models come from: the dispatcher reads the current one through the app.
@@ -107,6 +100,8 @@ type ProjectSwitcher interface {
 type Settings interface {
 	Lang() (string, []string)
 	SetLang(language string) (json.RawMessage, error)
+	Style() (string, []string)
+	SetStyle(style string) (json.RawMessage, error)
 	SetEffort(effort string) (json.RawMessage, error)
 	// SetDefaultModel stores a model as the default of the global catalog.
 	SetDefaultModel(id string) (json.RawMessage, error)
@@ -120,21 +115,20 @@ type FileLister interface {
 }
 
 // Deps is what a dispatcher needs: one agent, its model catalog, and the app
-// methods the extra commands call. Sessions, rtk, doctor, researcher, detector,
+// methods the extra commands call. Sessions, rtk, doctor, researcher,
 // compaction, files and projects may be nil, which leaves their commands
 // unsupported.
 type Deps struct {
-	Agent      *core.Agent
-	Catalog    ModelCatalog
-	Sessions   SessionRotator
-	RTK        RTKReporter
-	Doctor     DoctorReporter
-	Research   Researcher
-	DetectLang LangDetector
-	Compact    Compactor
-	Files      FileLister
-	Project    ProjectSwitcher
-	Settings   Settings
+	Agent    *core.Agent
+	Catalog  ModelCatalog
+	Sessions SessionRotator
+	RTK      RTKReporter
+	Doctor   DoctorReporter
+	Research Researcher
+	Compact  Compactor
+	Files    FileLister
+	Project  ProjectSwitcher
+	Settings Settings
 	// Memory answers the /remember command: the project memory of the open
 	// project. It is nil for a project that never turned the memory on.
 	Memory MemoryWriter
@@ -216,6 +210,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.settings()
 	case protocol.CmdSetLang:
 		return d.setLang(cmd)
+	case protocol.CmdSetStyle:
+		return d.setStyle(cmd)
 	case protocol.CmdSetEffort:
 		return d.setEffort(cmd)
 	case protocol.CmdBash:
@@ -234,8 +230,6 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.remember(ctx, cmd)
 	case protocol.CmdMemoryReview:
 		return d.memoryReview(ctx, cmd)
-	case protocol.CmdDetectLang:
-		return d.runDetectLang(ctx, cmd)
 	case protocol.CmdCompact:
 		return d.runCompact(ctx)
 	case protocol.CmdNewSession:
@@ -442,8 +436,8 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
 			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdDoctor, protocol.CmdResearch,
-			protocol.CmdDetectLang, protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject,
-			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetEffort, protocol.CmdRemember,
+			protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject,
+			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetStyle, protocol.CmdSetEffort, protocol.CmdRemember,
 			protocol.CmdMemoryReview,
 			protocol.CmdSkills, protocol.CmdUsage,
 			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
@@ -565,10 +559,13 @@ func (d *Dispatcher) settings() (any, string, string) {
 		return nil, "unsupported", "settings are not available in this server"
 	}
 	language, languages := d.deps.Settings.Lang()
+	style, styles := d.deps.Settings.Style()
 
 	return map[string]any{
 		"language":  language,
 		"languages": languages,
+		"style":     style,
+		"styles":    styles,
 		"effort":    d.deps.Agent.Model().ReasoningEffort,
 		"efforts":   provider.Efforts(),
 	}, "", ""
@@ -591,6 +588,28 @@ func (d *Dispatcher) setLang(cmd protocol.Command) (any, string, string) {
 	report, err := d.deps.Settings.SetLang(strings.TrimSpace(params.Language))
 	if err != nil {
 		return nil, "set_lang_failed", err.Error()
+	}
+
+	return json.RawMessage(report), "", ""
+}
+
+// setStyle picks the change style of the system prompt and rebuilds the prompt
+// of the running session. An empty style asks for the restrained default. A
+// turn in flight keeps the prompt it started with: the swap lands when the run
+// ends.
+func (d *Dispatcher) setStyle(cmd protocol.Command) (any, string, string) {
+	if d.deps.Settings == nil {
+		return nil, "unsupported", "settings are not available in this server"
+	}
+	var params protocol.SetStyleParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+	report, err := d.deps.Settings.SetStyle(strings.TrimSpace(params.Style))
+	if err != nil {
+		return nil, "set_style_failed", err.Error()
 	}
 
 	return json.RawMessage(report), "", ""
@@ -820,22 +839,6 @@ func (d *Dispatcher) runResearch(ctx context.Context, cmd protocol.Command, sink
 	report, err := d.deps.Research.Research(ctx, params.Goal, params.Scope, params.Report, emit)
 	if err != nil {
 		return nil, "research_failed", err.Error()
-	}
-
-	return json.RawMessage(report), "", ""
-}
-
-// runDetectLang answers the language detection command: the app scans the
-// project, stores the language in its config and renders the report, so a
-// client shows the evidence without knowing the scan.
-func (d *Dispatcher) runDetectLang(ctx context.Context, cmd protocol.Command) (any, string, string) {
-	if d.deps.DetectLang == nil {
-		return nil, "unsupported", "language detection is not active in this server"
-	}
-
-	report, err := d.deps.DetectLang.DetectLang(ctx)
-	if err != nil {
-		return nil, "detect_lang_failed", err.Error()
 	}
 
 	return json.RawMessage(report), "", ""

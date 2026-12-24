@@ -187,21 +187,20 @@ func printMCPReport(application *app.App) {
 // many projects side by side.
 func serveDeps(application *app.App, switcher transport.ProjectSwitcher) transport.Deps {
 	return transport.Deps{
-		Agent:      application.Agent,
-		Catalog:    projectCatalog{app: application},
-		Sessions:   application,
-		RTK:        application,
-		Doctor:     application,
-		Research:   application,
-		DetectLang: application,
-		Compact:    application,
-		Files:      application,
-		Project:    switcher,
-		Settings:   application,
-		Memory:     application,
-		Skills:     application,
-		Usage:      application,
-		Git:        application,
+		Agent:    application.Agent,
+		Catalog:  projectCatalog{app: application},
+		Sessions: application,
+		RTK:      application,
+		Doctor:   application,
+		Research: application,
+		Compact:  application,
+		Files:    application,
+		Project:  switcher,
+		Settings: application,
+		Memory:   application,
+		Skills:   application,
+		Usage:    application,
+		Git:      application,
 	}
 }
 
@@ -528,8 +527,8 @@ func (c *cli) modelsCommand() *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			for _, model := range application.Catalog().List() {
-				_, _ = fmt.Fprintf(out, "%s\t%s\twindow=%d\tcache=%s\tvision=%t\n",
-					model.ID, model.Provider, model.ContextWindow, model.CacheFormat, model.Vision)
+				_, _ = fmt.Fprintf(out, "%s\t%s\twindow=%d\tvision=%t\n",
+					model.ID, model.Provider, model.ContextWindow, model.Vision)
 			}
 			return nil
 		},
