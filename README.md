@@ -81,6 +81,7 @@ ksh                      TUI-клиент
 ksh serve                web-клиент на 0.0.0.0:8787
 ksh serve --stdio        JSONL-протокол на stdin/stdout
 ksh print -p "text"      one-shot прогон, ответ на stdout
+ksh acp                  внешний агент для редактора: ACP v1 на stdin/stdout (Zed, JetBrains)
 ksh doctor               внешние программы этой машины
 ```
 

@@ -42,6 +42,10 @@ type Options struct {
 	Continue    bool
 	LenientVars bool
 	Analyze     core.Analyzer
+	// ToolDecorator optionally wraps every tool of every project the options
+	// build. A decorator must keep Name, Description and Schema and wrap
+	// Execute alone: the schema is part of the cached prefix.
+	ToolDecorator func(tools.Tool) tools.Tool
 }
 
 // App owns the running agent and its parts. Agent and Todos are stable for the

@@ -6,14 +6,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"sync"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
+	"github.com/kryoz/ksh/internal/acp"
 	"github.com/kryoz/ksh/internal/app"
 	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/httpsrv"
@@ -65,6 +69,7 @@ func newRootCommand() *cobra.Command {
 		c.modelsCommand(),
 		c.doctorCommand(),
 		c.memoryCommand(),
+		c.acpCommand(),
 	)
 
 	// Runtime failures are operational, not usage mistakes: printing the
@@ -355,6 +360,94 @@ func (c *cli) serveCommand() *cobra.Command {
 	cmd.Flags().StringVar(&token, "token", "", "access token for the web client (generated when empty)")
 	cmd.Flags().BoolVar(&allowBash, "allow-bash", false, "let the web client run shell commands")
 	return cmd
+}
+
+// acpCommand is the entry point an editor launches: `ksh acp` speaks Agent
+// Client Protocol v1 on stdin/stdout. The project is the cwd of session/new,
+// not --root: the editor names the directory of the worktree it opened. Every
+// mutating tool asks the editor for permission before it runs.
+func (c *cli) acpCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "acp",
+		Short: "Serve Agent Client Protocol (ACP) v1 on stdin/stdout for an editor (Zed, JetBrains)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			// The gate is built before the registry: the tools of every project
+			// the registry opens are wrapped in it, and the server binds the
+			// gate to the connection for the life of the run.
+			gate := acp.NewGate()
+			registry := app.NewRegistry(app.Options{
+				ModelID:       c.model,
+				LenientVars:   c.lenient,
+				ToolDecorator: gate.Decorate,
+			})
+			defer func() { _ = registry.Close() }()
+
+			server := acp.NewServer(acp.Options{
+				Opener:    &acpOpener{registry: registry, errOut: cmd.ErrOrStderr()},
+				Gate:      gate,
+				AgentInfo: acp.AgentInfo{Name: "ksh", Version: buildVersion()},
+				ErrOut:    cmd.ErrOrStderr(),
+			}, os.Stdin, os.Stdout)
+
+			return server.Serve(ctx)
+		},
+	}
+}
+
+// acpOpener opens the project of a session/new cwd through the registry, the
+// way the web server opens a project: built once, kept for the life of the
+// process, its events fanned out by one hub for the life of the connection.
+type acpOpener struct {
+	mu       sync.Mutex
+	registry *app.Registry
+	errOut   io.Writer
+	opened   bool
+}
+
+// Open implements acp.Opener. One connection opens one project: a second call
+// is refused rather than building a second hub on the agent's event channel.
+func (o *acpOpener) Open(ctx context.Context, cwd string) (acp.Project, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.opened {
+		return acp.Project{}, fmt.Errorf("the project of this connection is already open")
+	}
+	o.opened = true
+	application, err := o.registry.Open(cwd)
+	if err != nil {
+		return acp.Project{}, err
+	}
+	for _, line := range application.MCPReport() {
+		_, _ = fmt.Fprintln(o.errOut, line)
+	}
+
+	return acp.Project{
+		Root:       application.Root(),
+		Dispatcher: transport.NewDispatcher(serveDeps(application, nil)),
+		Hub:        transport.NewHub(ctx, application.Agent.Events()),
+	}, nil
+}
+
+// buildVersion names the binary in the initialize answer: the version the
+// module was built as, else the revision it was built from.
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	if info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs.revision" && setting.Value != "" {
+			return setting.Value
+		}
+	}
+
+	return "dev"
 }
 
 // resolveServeTransports turns the two transport flags into what a run opens.

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Agent Client Protocol (ACP) v1 as a third transport: `ksh acp` serves an
+  editor (Zed, JetBrains) over stdin/stdout with session creation from `cwd`,
+  streamed text, reasoning and tool calls, cancellation and a permission gate
+  over the mutating tools.
+- `app.Options.ToolDecorator` wraps every tool of a project; the ACP gate uses
+  it and keeps the tool schemas of the cached prefix unchanged.
+
+### Changed
+
+- `prompt` accepts a message that is an image attachment alone.
+
 ## v0.2 - 2026-12-24
 
 ### Added

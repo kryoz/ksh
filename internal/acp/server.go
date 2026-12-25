@@ -1,0 +1,897 @@
+package acp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/transport"
+)
+
+// Options configures one ACP server.
+type Options struct {
+	// Opener opens the project a session/new names. Required.
+	Opener Opener
+	// Gate is the permission gate the tools of the opened project were wrapped
+	// in (app.Options.ToolDecorator). The server binds itself to it for the
+	// life of Serve. Nil leaves every gated call refused.
+	Gate *Gate
+	// AgentInfo names the agent in the initialize answer.
+	AgentInfo AgentInfo
+	// ErrOut takes the diagnostics: stdout is the protocol. Nil is os.Stderr.
+	ErrOut io.Writer
+}
+
+// Server speaks ACP v1 over an input and an output stream: one connection,
+// one project, one active session and one open session/prompt at a time.
+type Server struct {
+	opts   Options
+	reader *protocol.Reader
+	conn   *conn
+	errOut io.Writer
+	// gone is closed when Serve ends, so every goroutine waiting on the
+	// client stops waiting.
+	gone     chan struct{}
+	goneOnce sync.Once
+
+	mu sync.Mutex
+	// initialized is set once initialize was answered.
+	initialized bool
+	// proj is the open project; nil until the first session/new.
+	proj *Project
+	// sessions maps every session id the connection issued to its file, and
+	// sessionID names the one that answers now.
+	sessions  map[string]string
+	sessionID string
+	// turn is the open session/prompt; nil when no prompt runs.
+	turn *turn
+	// pending holds the permission questions the client has not answered.
+	pending map[string]chan permissionOutcome
+	// announcedSeq counts the tool calls whose tool_call update went out,
+	// lastCall is the latest of them and announce signals that one did. The
+	// core runs calls one at a time, so a gated call asking for permission is
+	// the call announced after the previous question: the question waits for
+	// that announcement and carries its id, and the client reads the call first.
+	announcedSeq int
+	askedSeq     int
+	lastCall     *protocol.ToolStartData
+	announce     chan struct{}
+	// sub is the pump's subscription, so a prompt can tell when the queue lost
+	// the settled event its answer waits for. droppedLogged is the last drop
+	// count the pump said out loud.
+	sub           *transport.Subscription
+	droppedLogged int64
+	// reqSeq numbers the permission questions.
+	reqSeq int
+}
+
+// NewServer returns a server reading ACP records from in and writing them to
+// out, one JSON object per LF-terminated line.
+func NewServer(opts Options, in io.Reader, out io.Writer) *Server {
+	errOut := opts.ErrOut
+	if errOut == nil {
+		errOut = os.Stderr
+	}
+
+	return &Server{
+		opts:     opts,
+		reader:   protocol.NewReader(in),
+		conn:     &conn{writer: protocol.NewWriter(out)},
+		errOut:   errOut,
+		gone:     make(chan struct{}),
+		sessions: map[string]string{},
+		pending:  map[string]chan permissionOutcome{},
+		announce: make(chan struct{}, 1),
+	}
+}
+
+// Serve reads the client until the stream ends or the context does. A prompt
+// runs on its own goroutine, so the loop keeps reading and session/cancel
+// reaches the agent while the run is in flight. It returns nil on a clean end
+// and the stream error otherwise.
+func (s *Server) Serve(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	if gate := s.opts.Gate; gate != nil {
+		gate.bind(s)
+		defer gate.unbind()
+	}
+	defer s.close()
+
+	// The read runs on its own goroutine: a blocked stdin must not keep Serve
+	// alive past the context, the way a signal ends it.
+	records := make(chan readResult, 1)
+	go func() {
+		for {
+			record, err := s.reader.Read()
+			records <- readResult{record: record, err: err}
+			if err != nil && !errors.Is(err, protocol.ErrInvalidRecord) {
+				return
+			}
+		}
+	}()
+
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case next := <-records:
+			if errors.Is(next.err, io.EOF) {
+				return nil
+			}
+			if next.err != nil {
+				if errors.Is(next.err, protocol.ErrInvalidRecord) {
+					s.fail(nil, newError(codeParseError, next.err.Error()))
+
+					continue
+				}
+				// A record over the size limit leaves the scanner spent: the
+				// stream cannot be resynced, so the connection ends with the
+				// error said.
+				if errors.Is(next.err, protocol.ErrRecordTooLarge) {
+					s.fail(nil, newError(codeParseError, next.err.Error()))
+				}
+
+				return fmt.Errorf("reading acp record: %w", next.err)
+			}
+
+			msg, rpcErr := decodeWire(next.record)
+			if rpcErr != nil {
+				s.fail(answerableID(msg), rpcErr)
+
+				continue
+			}
+			req, isRequest := msg.request()
+			if req.method == "" {
+				s.resolve(msg)
+
+				continue
+			}
+			s.dispatch(ctx, req, isRequest)
+		}
+	}
+}
+
+// readResult is one read of the input stream: the record, or the error that
+// ended it.
+type readResult struct {
+	record []byte
+	err    error
+}
+
+// conn serializes the writes of the goroutines that share the output stream.
+type conn struct {
+	mu     sync.Mutex
+	writer *protocol.Writer
+}
+
+// dispatch routes one client call to its handler.
+func (s *Server) dispatch(ctx context.Context, req request, isRequest bool) {
+	if !s.isInitialized() && req.method != methodInitialize {
+		if isRequest {
+			s.fail(req.id, newError(codeInvalidRequest, "initialize must be answered before "+req.method))
+		}
+
+		return
+	}
+
+	switch req.method {
+	case methodInitialize:
+		if isRequest {
+			s.initialize(req)
+		}
+	case methodSessionNew:
+		if isRequest {
+			s.newSession(ctx, req)
+		}
+	case methodSessionPrompt:
+		if isRequest {
+			s.prompt(ctx, req)
+		}
+	case methodSessionCancel:
+		s.cancel(ctx, req.params)
+	default:
+		if isRequest {
+			s.fail(req.id, newError(codeMethodNotFound, fmt.Sprintf("method %q is not supported", req.method)))
+		}
+	}
+}
+
+// initialize negotiates the protocol version and states what the agent can do.
+// Everything the agent does not state, a client reads as unsupported, which is
+// the ordinary state of an ACP agent.
+func (s *Server) initialize(req request) {
+	if s.isInitialized() {
+		s.fail(req.id, newError(codeInvalidRequest, "initialize was already answered"))
+
+		return
+	}
+	var params initializeParams
+	if rpcErr := decodeParams(req.params, &params); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if params.ProtocolVersion == "" {
+		s.fail(req.id, newError(codeInvalidParams, "protocolVersion is required"))
+
+		return
+	}
+	if params.ProtocolVersion != protocolVersion {
+		s.logf("the client speaks ACP %s; the agent answers with %s\n", params.ProtocolVersion, protocolVersion)
+	}
+	s.mu.Lock()
+	s.initialized = true
+	s.mu.Unlock()
+
+	s.reply(req.id, initializeResult{
+		ProtocolVersion: protocolVersion,
+		AgentCapabilities: agentCapabilities{
+			LoadSession:        false,
+			PromptCapabilities: promptCapabilities{Image: true},
+		},
+		AgentInfo:   s.opts.AgentInfo,
+		AuthMethods: []authMethod{},
+	})
+}
+
+// newSession opens the project of cwd and answers the id of its session. The
+// first call builds the project, and the build starts a fresh session; a later
+// call on the same directory starts another session in place, the way
+// new_session does. One connection serves one project: another directory is
+// refused, because the tools and the prompt of the open one are bound to it.
+func (s *Server) newSession(ctx context.Context, req request) {
+	var params newSessionParams
+	if rpcErr := decodeParams(req.params, &params); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if len(params.McpServers) > 0 {
+		s.fail(req.id, newError(codeInvalidParams,
+			"mcpServers is not supported: the project reads its MCP servers from its configuration"))
+
+		return
+	}
+	if strings.TrimSpace(params.Cwd) == "" {
+		s.fail(req.id, newError(codeInvalidParams, "cwd is required"))
+
+		return
+	}
+	abs, err := filepath.Abs(params.Cwd)
+	if err != nil {
+		s.fail(req.id, newError(codeInvalidParams, fmt.Sprintf("cwd %q does not resolve: %v", params.Cwd, err)))
+
+		return
+	}
+
+	if s.project() == nil {
+		info, err := os.Stat(abs)
+		if err != nil || !info.IsDir() {
+			s.fail(req.id, newError(codeInvalidParams, fmt.Sprintf("cwd %q is not a directory", abs)))
+
+			return
+		}
+		proj, err := s.opts.Opener.Open(ctx, abs)
+		if err != nil {
+			s.fail(req.id, newError(codeInternal, "opening the project: "+err.Error()))
+
+			return
+		}
+		s.mu.Lock()
+		s.proj = &proj
+		s.mu.Unlock()
+		sub := proj.Hub.Subscribe()
+		s.mu.Lock()
+		s.sub = sub
+		s.mu.Unlock()
+		go s.pump(ctx, sub)
+	}
+	if root := s.project().Root; !samePath(root, abs) {
+		s.fail(req.id, newError(codeInvalidParams,
+			fmt.Sprintf("one connection serves one project: %s is open, %s was asked for", root, abs)))
+
+		return
+	}
+	if s.openTurn() != nil {
+		s.fail(req.id, newError(codeInvalidParams, "a prompt is running: cancel it before starting a new session"))
+
+		return
+	}
+
+	if !s.projectOpened() {
+		// The build the opener made already started a fresh session.
+		s.adoptSession(req)
+
+		return
+	}
+	_, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdNewSession}, nil)
+	if code != "" {
+		s.fail(req.id, dispatchError(code, message))
+
+		return
+	}
+	s.adoptSession(req)
+}
+
+// adoptSession reads the file of the session the agent writes to and issues
+// the id the client addresses it by.
+func (s *Server) adoptSession(req request) {
+	data, code, message := s.project().Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil)
+	if code != "" {
+		s.fail(req.id, dispatchError(code, message))
+
+		return
+	}
+	var state struct {
+		SessionPath string `json:"session_path"`
+	}
+	if err := json.Unmarshal(toRaw(data), &state); err != nil {
+		s.fail(req.id, newError(codeInternal, "reading the session of the project: "+err.Error()))
+
+		return
+	}
+	id, err := newSessionID()
+	if err != nil {
+		s.fail(req.id, newError(codeInternal, "naming the session: "+err.Error()))
+
+		return
+	}
+	s.mu.Lock()
+	// One active session: the id that was replaced stops answering.
+	if previous := s.sessionID; previous != "" {
+		delete(s.sessions, previous)
+	}
+	s.sessions[id] = state.SessionPath
+	s.sessionID = id
+	s.mu.Unlock()
+
+	s.reply(req.id, newSessionResult{SessionID: id})
+}
+
+// prompt starts a turn and holds the request open until the run settles. The
+// turn is opened here, in the read loop, so a second prompt that arrives
+// while the first runs is refused and never turned into a steer.
+func (s *Server) prompt(ctx context.Context, req request) {
+	var params promptParams
+	if rpcErr := decodeParams(req.params, &params); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	message, images, rpcErr := promptPayload(params.Prompt)
+	if rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if s.project() == nil || s.currentSession() == "" {
+		s.fail(req.id, newError(codeInvalidParams, "no session is open: call session/new first"))
+
+		return
+	}
+	if rpcErr := s.checkSession(params.SessionID); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+
+	// The turn opens here, in the read loop, before the prompt leaves: a
+	// second prompt that arrives while this one runs finds it and is refused.
+	s.mu.Lock()
+	if s.turn != nil {
+		s.mu.Unlock()
+		s.fail(req.id, newError(codeInvalidParams, "a prompt is already running: session/cancel it first"))
+
+		return
+	}
+	t := newTurn()
+	s.turn = t
+	s.mu.Unlock()
+	go s.runPrompt(ctx, req.id, t, protocol.PromptParams{Message: message, Images: images})
+}
+
+// runPrompt dispatches the prompt and answers it when the run settles.
+func (s *Server) runPrompt(ctx context.Context, id json.RawMessage, t *turn, params protocol.PromptParams) {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		s.endTurn(t)
+		s.fail(id, newError(codeInternal, "encoding the prompt: "+err.Error()))
+
+		return
+	}
+	_, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdPrompt, Params: raw}, nil)
+	if code != "" {
+		s.endTurn(t)
+		s.fail(id, dispatchError(code, message))
+
+		return
+	}
+
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case reason := <-t.done:
+			s.reply(id, promptResult{StopReason: reason})
+
+			return
+		case <-ctx.Done():
+			s.endTurn(t)
+
+			return
+		case <-s.gone:
+			return
+		case <-ticker.C:
+			// The subscription queue drops its oldest events, and a dropped
+			// agent_settled would leave the request open forever. A settled
+			// run that the pump never saw is answered from the state it left
+			// behind instead.
+			if s.settledLost() {
+				s.settleLost(t)
+			}
+		}
+	}
+}
+
+// settledLost reports that the run ended without the pump seeing the settled
+// event: events were dropped and the agent no longer runs.
+func (s *Server) settledLost() bool {
+	s.mu.Lock()
+	sub := s.sub
+	s.mu.Unlock()
+	if sub == nil || sub.Dropped() == 0 {
+		return false
+	}
+
+	return !s.agentRunning()
+}
+
+// agentRunning asks the dispatcher for the state of the agent.
+func (s *Server) agentRunning() bool {
+	proj := s.project()
+	if proj == nil {
+		return false
+	}
+	data, code, _ := proj.Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil)
+	if code != "" {
+		return true
+	}
+	var state struct {
+		Running bool `json:"running"`
+	}
+	if err := json.Unmarshal(toRaw(data), &state); err != nil {
+		return true
+	}
+
+	return state.Running
+}
+
+// settleLost closes the open turn the way settle does, for a run whose settled
+// event the queue dropped. It reports whether it closed the turn.
+func (s *Server) settleLost(t *turn) bool {
+	s.mu.Lock()
+	if s.turn != t {
+		s.mu.Unlock()
+
+		return false
+	}
+	reason := t.stopReason()
+	s.turn = nil
+	s.mu.Unlock()
+
+	t.done <- reason
+
+	return true
+}
+
+// cancel aborts the running turn. The notification is answered by nothing;
+// the open session/prompt answers cancelled once the run settles.
+func (s *Server) cancel(ctx context.Context, raw json.RawMessage) {
+	var params sessionIDParams
+	if decodeParams(raw, &params) != nil || s.checkSession(params.SessionID) != nil {
+		s.logf("session/cancel for a session this connection does not serve was ignored\n")
+
+		return
+	}
+	s.mu.Lock()
+	if s.turn != nil {
+		s.turn.cancelled = true
+	}
+	s.mu.Unlock()
+	if proj := s.project(); proj != nil {
+		_, _, _ = proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdAbort}, nil)
+	}
+}
+
+// pump forwards the events of the agent until the connection ends.
+func (s *Server) pump(ctx context.Context, sub *transport.Subscription) {
+	defer sub.Close()
+
+	events := sub.Events()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sub.Done():
+			return
+		case event := <-events:
+			s.onEvent(event)
+			if dropped := sub.Dropped(); dropped > s.droppedLogged {
+				s.droppedLogged = dropped
+				s.logf("the event queue dropped %d events; the stream may have gaps\n", dropped)
+			}
+		}
+	}
+}
+
+// onEvent maps one agent event onto the wire.
+func (s *Server) onEvent(event protocol.Event) {
+	switch event.Type {
+	case protocol.EventTurnEnd:
+		var data protocol.TurnEndData
+		if json.Unmarshal(event.Data, &data) != nil {
+			return
+		}
+		s.mu.Lock()
+		if s.turn != nil {
+			s.turn.lastStop = data.StopReason
+		}
+		s.mu.Unlock()
+	case protocol.EventAgentSettled:
+		s.settle()
+	case protocol.EventLog:
+		var data protocol.LogData
+		if json.Unmarshal(event.Data, &data) == nil && (data.Level == "error" || data.Level == "warn") {
+			s.logf("%s: %s\n", data.Level, data.Message)
+		}
+	case protocol.EventToolStart:
+		var data protocol.ToolStartData
+		if json.Unmarshal(event.Data, &data) != nil {
+			return
+		}
+		s.forwardUpdate(event)
+		s.mu.Lock()
+		s.lastCall = &data
+		s.announcedSeq++
+		s.mu.Unlock()
+		select {
+		case s.announce <- struct{}{}:
+		default:
+		}
+	case protocol.EventTextDelta, protocol.EventThinkingDelta, protocol.EventToolUpdate, protocol.EventToolEnd:
+		s.forwardUpdate(event)
+	}
+}
+
+// forwardUpdate maps an event onto its session update and puts it on the wire.
+func (s *Server) forwardUpdate(event protocol.Event) {
+	s.mu.Lock()
+	id, root := s.sessionID, ""
+	if s.proj != nil {
+		root = s.proj.Root
+	}
+	s.mu.Unlock()
+
+	if update, ok := updateFor(event, root); ok {
+		s.notify(methodSessionUpdate, sessionUpdateParams{SessionID: id, Update: update})
+	}
+}
+
+// announceWait bounds how long a permission question waits for the tool_call
+// update of its call: the pump is a goroutine of its own, and a client must
+// never be left without the question because an event was lost.
+const announceWait = time.Second
+
+// awaitAnnouncement returns the id of the call announced after the previous
+// permission question, once it is the call asking: the same name and the same
+// arguments. The core runs calls one at a time, so that announcement is the
+// gated call. The id is empty when nothing matching was announced within the
+// bound, and a call the stream never announced does not wait for another.
+func (s *Server) awaitAnnouncement(ctx context.Context, name string, args json.RawMessage) string {
+	timer := time.NewTimer(announceWait)
+	defer timer.Stop()
+
+	for {
+		s.mu.Lock()
+		seq, asked, last := s.announcedSeq, s.askedSeq, s.lastCall
+		s.mu.Unlock()
+		if seq > asked && last != nil && last.Name == name && bytes.Equal(last.Args, args) {
+			s.mu.Lock()
+			s.askedSeq = seq
+			s.mu.Unlock()
+
+			return last.ID
+		}
+
+		select {
+		case <-s.announce:
+		case <-timer.C:
+			s.logf("the tool_call update of %s did not arrive before its permission question\n", name)
+
+			return ""
+		case <-ctx.Done():
+			return ""
+		case <-s.gone:
+			return ""
+		}
+	}
+}
+
+// settle closes the open turn with the reason the run ended by.
+func (s *Server) settle() {
+	s.mu.Lock()
+	t := s.turn
+	s.turn = nil
+	// The reason is read under the lock: cancel and the last turn_end write
+	// the same fields, and a late read would answer end_turn for a cancel.
+	var reason string
+	if t != nil {
+		reason = t.stopReason()
+	}
+	s.mu.Unlock()
+	if t == nil {
+		return
+	}
+
+	t.done <- reason
+}
+
+// requestPermission asks the client about one gated call and waits for the
+// answer, the end of the turn or the end of the connection.
+func (s *Server) requestPermission(ctx context.Context, name string, args json.RawMessage) (permissionOutcome, error) {
+	s.mu.Lock()
+	id := fmt.Sprintf("permission-%d", s.reqSeq)
+	s.reqSeq++
+	sessionID, root := s.sessionID, ""
+	if s.proj != nil {
+		root = s.proj.Root
+	}
+	answer := make(chan permissionOutcome, 1)
+	s.pending[id] = answer
+	s.mu.Unlock()
+	defer s.dropPending(id)
+
+	call := describe(name, args, root)
+	call.ToolCallID = s.awaitAnnouncement(ctx, name, args)
+	call.Status = statusPending
+	s.send(outgoingRequest{
+		JSONRPC: jsonRPCVersion,
+		ID:      id,
+		Method:  methodRequestPermission,
+		Params: requestPermissionParams{
+			SessionID: sessionID,
+			ToolCall:  call,
+			Options: []permissionOption{
+				{OptionID: optionAllowOnce, Name: "Allow", Kind: optionAllowOnce},
+				{OptionID: optionRejectOnce, Name: "Reject", Kind: optionRejectOnce},
+			},
+		},
+	})
+
+	select {
+	case outcome := <-answer:
+		return outcome, nil
+	case <-ctx.Done():
+		return permissionOutcome{}, fmt.Errorf("the turn ended before the client answered: %w", ctx.Err())
+	case <-s.gone:
+		return permissionOutcome{}, errors.New("the client connection is closed")
+	}
+}
+
+// resolve hands a client response to the permission question it answers.
+func (s *Server) resolve(msg wire) {
+	key := responseKey(msg.ID)
+	s.mu.Lock()
+	answer := s.pending[key]
+	delete(s.pending, key)
+	s.mu.Unlock()
+	if answer == nil {
+		s.logf("a response names no pending request: %s\n", string(msg.ID))
+
+		return
+	}
+
+	outcome := permissionOutcome{Outcome: outcomeCancelled}
+	switch {
+	case msg.Error != nil:
+		s.logf("the client refused to answer a permission request: %d %s\n", msg.Error.Code, msg.Error.Message)
+	case json.Unmarshal(msg.Result, &outcome) != nil, outcome.Outcome != outcomeSelected && outcome.Outcome != outcomeCancelled:
+		s.logf("a permission answer is not an outcome: %s\n", string(msg.Result))
+		outcome = permissionOutcome{Outcome: outcomeCancelled}
+	}
+
+	answer <- outcome
+}
+
+// checkSession validates the session a call names: absent is a bad parameter,
+// another id is an unknown session.
+func (s *Server) checkSession(id string) *rpcError {
+	if id == "" {
+		return newError(codeInvalidParams, "sessionId is required")
+	}
+	if id != s.currentSession() {
+		return newError(codeUnknownSession, "the session is not served by this connection").
+			withData(sessionIDParams{SessionID: id})
+	}
+
+	return nil
+}
+
+// endTurn drops a turn the dispatcher refused, so the next prompt is not
+// refused as a parallel one.
+func (s *Server) endTurn(t *turn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.turn == t {
+		s.turn = nil
+	}
+}
+
+// dropPending forgets a permission question nobody will answer anymore.
+func (s *Server) dropPending(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.pending, id)
+}
+
+// close ends the connection: the open run is aborted and every waiter is
+// released. It is safe to call more than once.
+func (s *Server) close() {
+	s.goneOnce.Do(func() {
+		if proj := s.project(); proj != nil {
+			_, _, _ = proj.Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdAbort}, nil)
+		}
+		close(s.gone)
+	})
+}
+
+// reply answers a request with a result.
+func (s *Server) reply(id json.RawMessage, result any) {
+	s.send(response{JSONRPC: jsonRPCVersion, ID: id, Result: result})
+}
+
+// fail answers a request with an error.
+func (s *Server) fail(id json.RawMessage, rpcErr *rpcError) {
+	s.send(response{JSONRPC: jsonRPCVersion, ID: id, Error: rpcErr})
+}
+
+// notify sends a message nobody answers.
+func (s *Server) notify(method string, params any) {
+	s.send(notification{JSONRPC: jsonRPCVersion, Method: method, Params: params})
+}
+
+// send writes one record. A stream that cannot be written to is a connection
+// that is gone: the waiters are released instead of parking on it.
+func (s *Server) send(v any) {
+	s.conn.mu.Lock()
+	err := s.conn.writer.Write(v)
+	s.conn.mu.Unlock()
+	if err != nil {
+		s.logf("writing to the client: %v\n", err)
+		s.close()
+	}
+}
+
+// logf writes a diagnostic to the error stream.
+func (s *Server) logf(format string, args ...any) {
+	_, _ = fmt.Fprintf(s.errOut, "ksh acp: "+format, args...)
+}
+
+func (s *Server) isInitialized() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.initialized
+}
+
+func (s *Server) project() *Project {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.proj
+}
+
+// projectOpened reports whether a session was already issued: the first
+// session/new adopts the session the build started, later ones create one.
+func (s *Server) projectOpened() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.sessionID != ""
+}
+
+func (s *Server) openTurn() *turn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.turn
+}
+
+func (s *Server) currentSession() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.sessionID
+}
+
+// promptPayload folds the content blocks of a prompt into the message and the
+// images the ksh command carries. Text blocks join with newlines; an image
+// block is base64 with its MIME type, validated where the command validates
+// every attachment. Anything else is a bad parameter.
+func promptPayload(blocks []promptBlock) (string, []protocol.ImagePayload, *rpcError) {
+	var (
+		texts  []string
+		images []protocol.ImagePayload
+	)
+	for i, block := range blocks {
+		switch block.Type {
+		case blockText:
+			if block.Text != "" {
+				texts = append(texts, block.Text)
+			}
+		case blockImage:
+			if block.Data == "" || block.MimeType == "" {
+				return "", nil, newError(codeInvalidParams, fmt.Sprintf("prompt[%d]: an image block needs data and mimeType", i))
+			}
+			images = append(images, protocol.ImagePayload{MIME: block.MimeType, DataB64: block.Data})
+		default:
+			return "", nil, newError(codeInvalidParams, fmt.Sprintf("prompt[%d]: block type %q is not supported", i, block.Type))
+		}
+	}
+	if len(texts) == 0 && len(images) == 0 {
+		return "", nil, newError(codeInvalidParams, "prompt is required")
+	}
+
+	return strings.Join(texts, "\n"), images, nil
+}
+
+// dispatchError maps the failure of a ksh command onto a JSON-RPC error.
+func dispatchError(code, message string) *rpcError {
+	switch code {
+	case "bad_params", "busy", "unknown_command":
+		return newError(codeInvalidParams, message)
+	}
+
+	return newError(codeInternal, message)
+}
+
+// answerableID returns the id an error to a malformed record is sent under:
+// the id the record carried when it is readable, null otherwise.
+func answerableID(msg wire) json.RawMessage {
+	if validID(msg.ID) && !isNullID(msg.ID) {
+		return msg.ID
+	}
+
+	return nil
+}
+
+// samePath compares two directories as the one project they name.
+func samePath(a, b string) bool {
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// toRaw encodes the data of a command answer for the reader that follows.
+func toRaw(data any) json.RawMessage {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil
+	}
+
+	return raw
+}

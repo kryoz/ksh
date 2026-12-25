@@ -269,13 +269,13 @@ func (d *Dispatcher) prompt(ctx context.Context, cmd protocol.Command) (any, str
 	if err := json.Unmarshal(cmd.Params, &params); err != nil {
 		return nil, "bad_params", err.Error()
 	}
-	if params.Message == "" {
-		return nil, "bad_params", "message is required"
-	}
-
 	images, code, message := wireImages(params.Images)
 	if code != "" {
 		return nil, code, message
+	}
+	// An image may be the whole message: the core starts a run on pixels alone.
+	if params.Message == "" && len(images) == 0 {
+		return nil, "bad_params", "message is required"
 	}
 
 	if params.Mode == protocol.ModeSteer {

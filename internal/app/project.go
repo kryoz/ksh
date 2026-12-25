@@ -87,6 +87,10 @@ type project struct {
 	skillsSet *skills.Set
 	compactor *blackhole.Feature
 	runner    *child.Runner
+
+	// decorate is the tool decorator of the options, nil when none was given.
+	// Tools that join the registry after the build go through it as well.
+	decorate func(tools.Tool) tools.Tool
 }
 
 // buildProject assembles the project of opts.Root. Every part of it is read from
@@ -314,28 +318,30 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	reader := tools.NewRead(absRoot, anchors)
 	todoTool := tools.NewTodo(todos)
 	registry := tools.NewRegistry(
-		reader,
-		tools.NewGrep(absRoot, "", anchors).WithEnv(env.Environ()),
-		tools.NewFind(absRoot, "").WithEnv(env.Environ()),
-		tools.NewReplace(absRoot, anchors),
-		tools.NewReplaceMatch(absRoot, anchors),
-		tools.NewInsert(absRoot, anchors),
-		tools.NewUndo(absRoot, anchors),
-		tools.NewWrite(absRoot, anchors),
-		todoTool,
-		tools.NewBash(absRoot, "", 0).WithEnv(env.Environ()).WithRewriter(optimizer.Rewriter()),
+		decorateAll(opts.ToolDecorator,
+			reader,
+			tools.NewGrep(absRoot, "", anchors).WithEnv(env.Environ()),
+			tools.NewFind(absRoot, "").WithEnv(env.Environ()),
+			tools.NewReplace(absRoot, anchors),
+			tools.NewReplaceMatch(absRoot, anchors),
+			tools.NewInsert(absRoot, anchors),
+			tools.NewUndo(absRoot, anchors),
+			tools.NewWrite(absRoot, anchors),
+			todoTool,
+			tools.NewBash(absRoot, "", 0).WithEnv(env.Environ()).WithRewriter(optimizer.Rewriter()),
+		)...,
 	)
 	if servers.Enabled() {
-		registry.Add(tools.NewDiagnostics(absRoot, checks))
+		addTool(opts.ToolDecorator, registry, tools.NewDiagnostics(absRoot, checks))
 	}
 	if pages.Config().Enabled {
-		registry.Add(tools.NewWebFetch(pages))
+		addTool(opts.ToolDecorator, registry, tools.NewWebFetch(pages))
 		if pages.Configured() {
-			registry.Add(tools.NewWebSearch(pages))
+			addTool(opts.ToolDecorator, registry, tools.NewWebSearch(pages))
 		}
 	}
 	for _, tool := range mem.tools() {
-		registry.Add(tool)
+		addTool(opts.ToolDecorator, registry, tool)
 	}
 
 	// The server tools join last: a name a harness tool owns stays with the
@@ -367,6 +373,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		style:           promptStyle,
 		memory:          mem,
 		skillsSet:       skillSet,
+		decorate:        opts.ToolDecorator,
 	}, nil
 }
 
@@ -388,7 +395,7 @@ func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
 	// to. Its tool joins the registry the agent already holds.
 	p.compactor = blackhole.New(p.blackholeConfig, agent.Session)
 	if p.blackholeConfig.Enabled {
-		p.tools.Add(tools.NewRecall(recallSource{feature: p.compactor}))
+		p.addTool(tools.NewRecall(recallSource{feature: p.compactor}))
 	}
 
 	// The child runners ride on the agent they run against, so they are built
@@ -407,7 +414,7 @@ func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
 	}
 	p.runner = child.New(agent, child.ResearchRole(), p.researchConfig, childOpts, nil)
 	if p.researchConfig.Enabled {
-		p.tools.Add(tools.NewResearch(childSource{runner: p.runner}))
+		p.addTool(tools.NewResearch(childSource{runner: p.runner}))
 	}
 	// A todoist edits files, so its run gets the post-edit checks the parent's edits get.
 	todoistOpts := childOpts
@@ -416,6 +423,13 @@ func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
 	if p.todoistConfig.Enabled {
 		p.todoTool.WithRunner(childSource{runner: todoist})
 	}
+}
+
+// addTool joins a tool to the registry through the project's decorator, the way
+// the tools of the build joined it, so a gate set in the options covers a tool
+// that arrives after the build too.
+func (p *project) addTool(tool tools.Tool) {
+	p.tools.Add(decorateTool(p.decorate, tool))
 }
 
 // parts is the agent's view of the project: the pieces a switch swaps together.
@@ -473,6 +487,35 @@ func newWeb(globalDir, projectDir string) (*web.Service, error) {
 	}
 
 	return web.NewService(configured), nil
+}
+
+// decorateTool wraps one tool with the decorator of the options; nil keeps the
+// tool as it is.
+func decorateTool(decorate func(tools.Tool) tools.Tool, tool tools.Tool) tools.Tool {
+	if decorate == nil {
+		return tool
+	}
+
+	return decorate(tool)
+}
+
+// addTool joins a tool to a registry through the decorator of the options.
+func addTool(decorate func(tools.Tool) tools.Tool, registry *tools.Registry, tool tools.Tool) {
+	registry.Add(decorateTool(decorate, tool))
+}
+
+// decorateAll applies the decorator of the options to a tool list.
+func decorateAll(decorate func(tools.Tool) tools.Tool, items ...tools.Tool) []tools.Tool {
+	if decorate == nil {
+		return items
+	}
+
+	out := make([]tools.Tool, len(items))
+	for i, item := range items {
+		out[i] = decorate(item)
+	}
+
+	return out
 }
 
 // newServers loads the language server configuration and builds a manager for

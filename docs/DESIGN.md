@@ -16,7 +16,8 @@
 
 Не входит: расширения кодом и событийная шина, песочница для `bash`,
 авто-компрессия при переполнении окна (компакцию зовёт человек), план-режим,
-база данных и миграции. Единственный публичный контракт — JSONL-протокол.
+база данных и миграции. Публичные контракты - JSONL-протокол и провод ACP v1
+входа `ksh acp`: менять их записи значит ломать клиентов.
 
 ## 2. Процессы и клиенты
 
@@ -24,6 +25,7 @@
 |---|---|
 | `ksh` / `ksh tui` | TUI-клиент (bubbletea): спавнит `ksh serve --stdio`, говорит JSONL |
 | `ksh serve` | голый запуск — web-клиент на `0.0.0.0:8787`; `--stdio` — JSONL на stdin/stdout; `--http <адрес>` — web на адресе; оба транспорта вместе возможны; `--allow-bash` разрешает `bash` из веба; `--token` — токен доступа |
+| `ksh acp` | третий транспорт: Agent Client Protocol (ACP) v1 на stdin/stdout, внешний агент для редактора (Zed, JetBrains); проект открывает `cwd` из `session/new`, одно подключение = один проект, одна активная сессия и один открытый `session/prompt`; мутирующие инструменты спрашивают разрешения у редактора |
 | `ksh print -p ...` | one-shot: промпт -> ответ в stdout (CI) |
 | `ksh analyze` | аналитика следующего запроса без отправки |
 | `ksh models` | список каталога моделей |
@@ -109,10 +111,34 @@ HTTP-транспорт: токен на каждом запросе (посто
 только при привязке к loopback; на wildcard держит сервер один токен.
 `bash` отказывается без `--allow-bash`.
 
+
+ACP-транспорт (`ksh acp`, `internal/acp`): JSON-RPC 2.0 по записи на строку
+через тот же кодек `protocol.Reader`/`protocol.Writer`. Это слой перевода над
+`transport.Dispatcher` и `transport.Hub`, а не новый путь в ядро: `session/new`
+открывает проект через `app.Registry` и командует `new_session`, `session/prompt`
+командует `prompt` и держит запрос открытым до `agent_settled`, `session/cancel`
+командует `abort`. События `text_delta`, `thinking_delta`, `tool_start`,
+`tool_update`, `tool_end` уходят уведомлениями `session/update`; прочие события
+на провод не выводятся. Агент заявляет версию 1, `loadSession: false` и
+`promptCapabilities.image: true`; всё остальное клиент считает неподдержанным.
+Одно подключение обслуживает один проект: второй `cwd` отказывается, а
+параллельный `session/prompt` отказывается ошибкой `-32602`, пока первый ход
+не завершился (ядро превратило бы его в steer).
+
+Гейт разрешений живёт в адаптере, ядро не меняется: `app.Options.ToolDecorator`
+оборачивает каждый инструмент проекта (`bash`, `write`, `replace`,
+`replace_match`, `insert`, `undo_last_change` спрашивают, остальные идут без
+вопроса), сохраняя `Name`, `Description` и `Schema`, так что каноничная
+сериализация схем и кэшируемый префикс не меняются. Перед выполнением агент
+шлёт запрос `session/request_permission` с опциями `allow_once` и `reject_once`
+только после того, как на провод ушёл `tool_call` этого вызова. Отказ пишется в
+результат хода как ошибка инструмента: инвариант «каждый вызов получает
+результат» сохраняется. Инструменты MCP-серверов присоединяются к реестру
+мимо декоратора: их имена неизвестны, вид `other`, гейт их не спрашивает.
 ## 4. Пакеты
 
 ```
-cmd/ksh/             точка входа: tui | serve | print | analyze | models | doctor | mem
+cmd/ksh/             точка входа: tui | serve | print | analyze | models | doctor | mem | acp
 internal/protocol/   записи, JSONL-кодек, id-корреляция, таблица слэш-команд
 internal/core/       цикл агента, очереди steer/follow_up, отмена, бюджет прогона
 internal/session/    append-only JSONL-дерево сессий, ветки, custom-записи
@@ -136,6 +162,7 @@ internal/memory/     проектная память: записи, FTS5-инд�
                      embeddings, устаревание; подпакет analyze (морфология),
                      obs (метрики)
 internal/transport/  диспетчер команд, маршрутизатор проектов, stdio, Hub
+internal/acp/        транспорт ACP v1: конверт JSON-RPC, цикл сервера, сессия, гейт разрешений
 internal/httpsrv/    SSE-поток событий, POST команд, встроенная web-страница
 internal/files/      индекс файлов проекта для @-дополнения (TUI и web)
 internal/config/     ~/.ksh и .ksh, models.json, секции lsp/web/rtk/blackhole/

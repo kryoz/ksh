@@ -142,6 +142,18 @@ change must obey:
   dispatcher, not from a process-wide state.
 - The HTTP transport is loopback-only: a token on every request, an Origin check, a
   Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
+- ACP v1 (`ksh acp`, `internal/acp`) is the third transport and a second public
+  contract next to the JSONL protocol. It is a translation layer over
+  `transport.Dispatcher` and `transport.Hub`, never a new path into the core: a
+  method maps onto a ksh command, an event onto a `session/update`. One
+  connection serves one project (the `cwd` of `session/new`), one active
+  session and one open `session/prompt`; a parallel prompt is refused, not
+  steered. A capability the agent did not state in `initialize` is unsupported
+  by design: state it there before implementing it. The permission gate is the
+  only place a mutating tool is stopped: it rides `app.Options.ToolDecorator`,
+  must keep `Name`, `Description` and `Schema` of the tool it wraps (the schema
+  is the cached prefix), and a refusal is written as a tool result so every
+  call keeps its result. A new gated tool joins `isGated` in `internal/acp`.
 
 ## Conventions
 
