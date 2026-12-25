@@ -147,6 +147,16 @@ func TestPromptPayload(t *testing.T) {
 	if rpcErr != nil || message != "" || len(images) != 1 {
 		t.Fatalf("an image-only prompt = %q %+v %+v, want the image alone", message, images, rpcErr)
 	}
+	message, images, rpcErr = promptPayload([]promptBlock{
+		{Type: blockResourceLink, URI: "file:///proj/notes.txt", Name: "notes.txt"},
+		{Type: blockText, Text: "read it"},
+	})
+	if rpcErr != nil || message != "notes.txt (file:///proj/notes.txt)\nread it" || len(images) != 0 {
+		t.Fatalf("a resource_link prompt = %q %+v %+v, want a text reference", message, images, rpcErr)
+	}
+	if _, _, rpcErr := promptPayload([]promptBlock{{Type: blockResourceLink, Name: "no uri"}}); rpcErr == nil || rpcErr.Code != codeInvalidParams {
+		t.Fatalf("a resource_link without a uri = %+v, want -32602", rpcErr)
+	}
 	for _, blocks := range [][]promptBlock{
 		nil,
 		{{Type: blockText, Text: ""}},

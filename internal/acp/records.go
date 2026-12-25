@@ -64,9 +64,10 @@ const (
 
 // Content block types.
 const (
-	blockText    = "text"
-	blockImage   = "image"
-	blockContent = "content"
+	blockText         = "text"
+	blockImage        = "image"
+	blockContent      = "content"
+	blockResourceLink = "resource_link"
 )
 
 // Finish reasons an endpoint gives when it stopped the answer itself, as the
@@ -177,6 +178,8 @@ type promptBlock struct {
 	Text     string `json:"text"`
 	Data     string `json:"data"`
 	MimeType string `json:"mimeType"`
+	URI      string `json:"uri"`
+	Name     string `json:"name"`
 }
 
 type promptParams struct {

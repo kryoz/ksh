@@ -259,11 +259,11 @@ func (s *Server) newSession(ctx context.Context, req request) {
 
 		return
 	}
+	// Editors send their own MCP servers with every session/new, and the
+	// project reads its servers from its configuration. The list is ignored,
+	// not refused: refusing it leaves the client with no session at all.
 	if len(params.McpServers) > 0 {
-		s.fail(req.id, newError(codeInvalidParams,
-			"mcpServers is not supported: the project reads its MCP servers from its configuration"))
-
-		return
+		s.logf("session/new: ignoring %d client mcpServers; the project reads its MCP servers from its configuration\n", len(params.McpServers))
 	}
 	if strings.TrimSpace(params.Cwd) == "" {
 		s.fail(req.id, newError(codeInvalidParams, "cwd is required"))
@@ -832,7 +832,8 @@ func (s *Server) currentSession() string {
 // promptPayload folds the content blocks of a prompt into the message and the
 // images the ksh command carries. Text blocks join with newlines; an image
 // block is base64 with its MIME type, validated where the command validates
-// every attachment. Anything else is a bad parameter.
+// every attachment. A resource link becomes a text reference the model can
+// read itself. Anything else is a bad parameter.
 func promptPayload(blocks []promptBlock) (string, []protocol.ImagePayload, *rpcError) {
 	var (
 		texts  []string
@@ -849,6 +850,15 @@ func promptPayload(blocks []promptBlock) (string, []protocol.ImagePayload, *rpcE
 				return "", nil, newError(codeInvalidParams, fmt.Sprintf("prompt[%d]: an image block needs data and mimeType", i))
 			}
 			images = append(images, protocol.ImagePayload{MIME: block.MimeType, DataB64: block.Data})
+		case blockResourceLink:
+			if block.URI == "" {
+				return "", nil, newError(codeInvalidParams, fmt.Sprintf("prompt[%d]: a resource_link block needs a uri", i))
+			}
+			if block.Name != "" {
+				texts = append(texts, block.Name+" ("+block.URI+")")
+			} else {
+				texts = append(texts, block.URI)
+			}
 		default:
 			return "", nil, newError(codeInvalidParams, fmt.Sprintf("prompt[%d]: block type %q is not supported", i, block.Type))
 		}

@@ -549,11 +549,13 @@ func TestServerSessionNewAndPrompt(t *testing.T) {
 	if got := rig.client.waitResponse("2"); got.Error == nil || got.Error.Code != codeInvalidParams {
 		t.Fatalf("session/new without cwd = %+v, want -32602", got.Error)
 	}
+	// Editors send their own MCP servers with every session/new: the list is
+	// ignored, not refused, and the session is created.
 	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": methodSessionNew, "params": map[string]any{
 		"cwd": dir, "mcpServers": []any{map[string]any{"name": "x", "command": "x"}},
 	}})
-	if got := rig.client.waitResponse("3"); got.Error == nil || got.Error.Code != codeInvalidParams {
-		t.Fatalf("session/new with mcpServers = %+v, want -32602", got.Error)
+	if got := rig.client.waitResponse("3"); got.Error != nil {
+		t.Fatalf("session/new with mcpServers = %+v, want the session created", got.Error)
 	}
 	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 4, "method": methodSessionNew, "params": map[string]any{"cwd": filepath.Join(dir, "missing")}})
 	if got := rig.client.waitResponse("4"); got.Error == nil || got.Error.Code != codeInvalidParams {
