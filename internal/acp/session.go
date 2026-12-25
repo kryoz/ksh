@@ -29,16 +29,26 @@ type Opener interface {
 // Everything in it is guarded by the server lock.
 type turn struct {
 	// done carries the stop reason to the goroutine holding the request open.
-	done chan string
+	done chan turnOutcome
 	// cancelled is set by session/cancel before the run settles.
 	cancelled bool
 	// lastStop is the stop reason of the last turn_end of the run.
 	lastStop string
+	// failed is the first error log of a run that ended without any turn_end:
+	// the run died before the model answered, and end_turn would hide it.
+	failed string
+}
+
+// turnOutcome is what a settled turn answers with: a stop reason, or the error
+// a run that died before the model answered left behind.
+type turnOutcome struct {
+	reason string
+	failed string
 }
 
 // newTurn returns an open turn.
 func newTurn() *turn {
-	return &turn{done: make(chan string, 1)}
+	return &turn{done: make(chan turnOutcome, 1)}
 }
 
 // stopReason names why the run ended, in the words of ACP.

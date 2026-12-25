@@ -424,9 +424,12 @@ func (s *Server) runPrompt(ctx context.Context, id json.RawMessage, t *turn, par
 	defer ticker.Stop()
 	for {
 		select {
-		case reason := <-t.done:
-			s.reply(id, promptResult{StopReason: reason})
-
+		case outcome := <-t.done:
+			if outcome.failed != "" {
+				s.fail(id, newError(codeInternal, outcome.failed))
+			} else {
+				s.reply(id, promptResult{StopReason: outcome.reason})
+			}
 			return
 		case <-ctx.Done():
 			s.endTurn(t)
@@ -488,11 +491,14 @@ func (s *Server) settleLost(t *turn) bool {
 
 		return false
 	}
-	reason := t.stopReason()
+	outcome := turnOutcome{reason: t.stopReason()}
+	if t.lastStop == "" && t.failed != "" {
+		outcome.failed = t.failed
+	}
 	s.turn = nil
 	s.mu.Unlock()
 
-	t.done <- reason
+	t.done <- outcome
 
 	return true
 }
@@ -555,6 +561,13 @@ func (s *Server) onEvent(event protocol.Event) {
 	case protocol.EventLog:
 		var data protocol.LogData
 		if json.Unmarshal(event.Data, &data) == nil && (data.Level == "error" || data.Level == "warn") {
+			if data.Level == "error" {
+				s.mu.Lock()
+				if s.turn != nil && s.turn.lastStop == "" && s.turn.failed == "" {
+					s.turn.failed = data.Message
+				}
+				s.mu.Unlock()
+			}
 			s.logf("%s: %s\n", data.Level, data.Message)
 		}
 	case protocol.EventToolStart:
@@ -637,16 +650,19 @@ func (s *Server) settle() {
 	s.turn = nil
 	// The reason is read under the lock: cancel and the last turn_end write
 	// the same fields, and a late read would answer end_turn for a cancel.
-	var reason string
+	var outcome turnOutcome
 	if t != nil {
-		reason = t.stopReason()
+		outcome.reason = t.stopReason()
+		if t.lastStop == "" && t.failed != "" {
+			outcome.failed = t.failed
+		}
 	}
 	s.mu.Unlock()
 	if t == nil {
 		return
 	}
 
-	t.done <- reason
+	t.done <- outcome
 }
 
 // requestPermission asks the client about one gated call and waits for the

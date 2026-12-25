@@ -842,11 +842,25 @@ func TestServerCancel(t *testing.T) {
 	// The next prompt is not refused as a parallel one.
 	rig.client.prompt(9, sessionID, "once more")
 	// The script is spent, so the model call fails and the run ends at once:
-	// the prompt is accepted and answered, not refused as a parallel one.
-	var next promptResult
+	// the prompt is accepted and answered with the failure, not refused as a
+	// parallel one.
 	settled = rig.client.waitResponse("9")
-	if err := json.Unmarshal(settled.Result, &next); err != nil || settled.Error != nil {
-		t.Fatalf("a prompt after the cancel = %s %+v, want an answered prompt", settled.Result, settled.Error)
+	if settled.Error == nil || settled.Error.Code != codeInternal || !strings.Contains(settled.Error.Message, "no turns left") {
+		t.Fatalf("a prompt after the cancel = %s %+v, want -32603 naming the failure", settled.Result, settled.Error)
+	}
+}
+
+// TestServerFailedRun pins that a run which dies before the model answers
+// (the endpoint refusing the request, for example) answers the prompt with
+// the error, not with a silent end_turn.
+func TestServerFailedRun(t *testing.T) {
+	rig := startRig(t, nil)
+	rig.mustInitialize()
+	sessionID := rig.mustSession(rig.dir)
+	rig.client.prompt(8, sessionID, "go")
+	if got := rig.client.waitResponse("8"); got.Error == nil || got.Error.Code != codeInternal ||
+		!strings.Contains(got.Error.Message, "no turns left") {
+		t.Fatalf("a prompt on a dead model = %+v, want -32603 naming the failure", got.Error)
 	}
 }
 
