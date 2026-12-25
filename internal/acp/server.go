@@ -225,13 +225,12 @@ func (s *Server) initialize(req request) {
 
 		return
 	}
-	if params.ProtocolVersion == "" {
+	if params.ProtocolVersion == 0 {
 		s.fail(req.id, newError(codeInvalidParams, "protocolVersion is required"))
-
 		return
 	}
 	if params.ProtocolVersion != protocolVersion {
-		s.logf("the client speaks ACP %s; the agent answers with %s\n", params.ProtocolVersion, protocolVersion)
+		s.logf("the client speaks ACP %d; the agent answers with %d\n", params.ProtocolVersion, protocolVersion)
 	}
 	s.mu.Lock()
 	s.initialized = true

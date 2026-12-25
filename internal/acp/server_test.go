@@ -258,7 +258,7 @@ func startRig(t *testing.T, turns [][]provider.Event) *rig {
 func (r *rig) mustInitialize() {
 	r.t.Helper()
 
-	r.client.send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": methodInitialize, "params": map[string]any{"protocolVersion": "1"}})
+	r.client.send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": methodInitialize, "params": map[string]any{"protocolVersion": 1}})
 	response := r.client.waitResponse("1")
 	if response.Error != nil {
 		r.t.Fatalf("initialize error = %d %s", response.Error.Code, response.Error.Message)
@@ -476,7 +476,7 @@ func TestServerInitialize(t *testing.T) {
 	if got := rig.client.waitResponse("9"); got.Error == nil || got.Error.Code != codeInvalidParams {
 		t.Fatalf("initialize without a version = %+v, want -32602", got.Error)
 	}
-	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": methodInitialize, "params": map[string]any{"protocolVersion": "1"}})
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": methodInitialize, "params": map[string]any{"protocolVersion": 1}})
 	response := rig.client.waitResponse("2")
 	if response.Error != nil {
 		t.Fatalf("initialize error = %+v", response.Error)
@@ -486,7 +486,7 @@ func TestServerInitialize(t *testing.T) {
 		t.Fatalf("initialize result = %s", response.Result)
 	}
 	if result.ProtocolVersion != protocolVersion {
-		t.Fatalf("protocolVersion = %q, want %q", result.ProtocolVersion, protocolVersion)
+		t.Fatalf("protocolVersion = %d, want %d", result.ProtocolVersion, protocolVersion)
 	}
 	want := `"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true},"mcpCapabilities":{},"sessionCapabilities":{}}`
 	if !bytes.Contains(response.Result, []byte(want)) {
@@ -496,7 +496,7 @@ func TestServerInitialize(t *testing.T) {
 		t.Fatalf("agentInfo = %+v, authMethods = %+v", result.AgentInfo, result.AuthMethods)
 	}
 	// A second initialize is refused; a method the agent did not state is not found.
-	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": methodInitialize, "params": map[string]any{"protocolVersion": "1"}})
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": methodInitialize, "params": map[string]any{"protocolVersion": 1}})
 	if got := rig.client.waitResponse("3"); got.Error == nil || got.Error.Code != codeInvalidRequest {
 		t.Fatalf("second initialize = %+v, want -32600", got.Error)
 	}

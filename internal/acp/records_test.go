@@ -82,7 +82,7 @@ func TestRecordShapes(t *testing.T) {
 			},
 			AgentInfo:   AgentInfo{Name: "ksh", Version: "dev"},
 			AuthMethods: []authMethod{},
-		}, want: `{"protocolVersion":"1","agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true},"mcpCapabilities":{},"sessionCapabilities":{}},"agentInfo":{"name":"ksh","version":"dev"},"authMethods":[]}`},
+		}, want: `{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true},"mcpCapabilities":{},"sessionCapabilities":{}},"agentInfo":{"name":"ksh","version":"dev"},"authMethods":[]}`},
 		{name: "new session", v: newSessionResult{SessionID: "s-1"}, want: `{"sessionId":"s-1"}`},
 		{name: "stopped", v: promptResult{StopReason: stopMaxTokens}, want: `{"stopReason":"max_tokens"}`},
 		{name: "success", v: response{JSONRPC: jsonRPCVersion, ID: json.RawMessage(`7`), Result: promptResult{StopReason: stopEndTurn}},

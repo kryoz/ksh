@@ -26,7 +26,7 @@ const jsonRPCVersion = "2.0"
 
 // protocolVersion is the ACP version the adapter speaks; v2 is a preview and
 // changes the record shapes.
-const protocolVersion = "1"
+const protocolVersion = 1
 
 // Methods of ACP v1 the adapter handles or emits.
 const (
@@ -133,7 +133,7 @@ type notification struct {
 }
 
 type initializeParams struct {
-	ProtocolVersion    string          `json:"protocolVersion"`
+	ProtocolVersion    int             `json:"protocolVersion"`
 	ClientCapabilities json.RawMessage `json:"clientCapabilities"`
 	ClientInfo         json.RawMessage `json:"clientInfo"`
 }
@@ -156,7 +156,7 @@ type authMethod struct {
 }
 
 type initializeResult struct {
-	ProtocolVersion   string            `json:"protocolVersion"`
+	ProtocolVersion   int               `json:"protocolVersion"`
 	AgentCapabilities agentCapabilities `json:"agentCapabilities"`
 	AgentInfo         AgentInfo         `json:"agentInfo"`
 	AuthMethods       []authMethod      `json:"authMethods"`
