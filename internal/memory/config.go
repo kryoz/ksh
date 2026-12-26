@@ -49,6 +49,11 @@ type WriteConfig struct {
 	// MaxImportPerRun is how many proposals one wiki import may write into
 	// the inbox. Zero removes the ceiling.
 	MaxImportPerRun int
+	// UpdateMinScore is the cosine a note needs against a promoted proposal
+	// for the promote to supersede the note instead of adding a twin. Zero
+	// turns the semantic look off; a project without an embeddings endpoint
+	// keeps the hash dedup alone.
+	UpdateMinScore float64
 }
 
 // ConsolidateConfig is the background pass over the inbox. The model is an
@@ -159,9 +164,10 @@ func DefaultConfig() Config {
 			MaxProposalsPerSession: 20,
 			MaxCaptureOnCompaction: 10,
 			MaxImportPerRun:        40,
+			UpdateMinScore:         0.85,
 		},
 		Consolidate: ConsolidateConfig{
-			TriggerInboxSize: 15,
+			TriggerInboxSize: 7,
 			Timeout:          30 * time.Second,
 		},
 		Embeddings: EmbeddingsConfig{

@@ -26,7 +26,7 @@
 | `research` | `internal/child`, `tools/research` | `enabled`, `budgetRequests`, `reportMaxChars`, `prefixSupportMs` | выключено |
 | `todoist` | `internal/child`, `tools/todo` (`run`) | те же ключи для роли-исполнителя | включено |
 | `mcp` | `internal/mcp`, `internal/app` | `enabled`, серверы (`command`, `args`, `env`, `gate`, `tools`), `timeouts`, `maxResultBytes` | включено; сервер стартует, только когда объявлен и его `gate` прошёл |
-| `memory` | `internal/memory`, `tools/memory_search`, `tools/memory_get`, `tools/memory_propose` | `enabled`, `root`, `recall.mode`, `recall.budgetTokens`, `recall.maxHits`, `recall.minScore`, `recall.sessionBudgetTokens`, `recall.staticFullMaxTokens`, `recall.timeoutMs`, `gate.claimMaxChars`, `gate.requireExistingSourcePath`, `gate.minCyrillicShare`, `write.mode`, `write.maxProposalsPerSession`, `write.maxCaptureOnCompaction`, `write.maxImportPerRun`, `consolidate.model`, `consolidate.triggerInboxSize`, `consolidate.timeoutMs`, `embeddings.enabled`, `embeddings.endpoint`, `embeddings.model`, `embeddings.timeoutMs`, `embeddings.batch`, `metrics.enabled`, `metrics.listen`, `metrics.textfilePath`, `metrics.projectLabel`, `metrics.gaugeRefreshSec` | включено; каталог `.ksh/memory` создаётся при первом запуске, `enabled: false` выключает память и её инструменты |
+| `memory` | `internal/memory`, `tools/memory_search`, `tools/memory_get`, `tools/memory_propose` | `enabled`, `root`, `recall.mode`, `recall.budgetTokens`, `recall.maxHits`, `recall.minScore`, `recall.sessionBudgetTokens`, `recall.staticFullMaxTokens`, `recall.timeoutMs`, `gate.claimMaxChars`, `gate.requireExistingSourcePath`, `gate.minCyrillicShare`, `write.mode`, `write.maxProposalsPerSession`, `write.maxCaptureOnCompaction`, `write.maxImportPerRun`, `write.updateMinScore`, `consolidate.model`, `consolidate.triggerInboxSize`, `consolidate.timeoutMs`, `embeddings.enabled`, `embeddings.endpoint`, `embeddings.model`, `embeddings.timeoutMs`, `embeddings.batch`, `metrics.enabled`, `metrics.listen`, `metrics.textfilePath`, `metrics.projectLabel`, `metrics.gaugeRefreshSec` | включено; каталог `.ksh/memory` создаётся при первом запуске, `enabled: false` выключает память и её инструменты |
 | `skills` | `internal/skills`, `internal/app` | `enabled`, `dirs` (дополнительные корни навыков); каталог `SKILL.md` входит в заметку слоя `tooling` один раз на сессию | включено; корни `.ksh/skills` проекта и `~/.ksh/skills` установки |
 | `editor.command` | `internal/app` (редактор `ctrl+g`) | внешний редактор, строка читается как команда с флагами | `nano` |
 
@@ -109,7 +109,7 @@
   при компакции и фоновую консолидацию на смене сессии выключает.
   Консолидатор читает inbox и оставляет в записях подсказку `suggestion`
   (действие, цель, причина); решение остаётся за человеком: `ksh mem consolidate`
-  или действие `consolidate` ревью. `memory.consolidate.triggerInboxSize` (15) —
+  или действие `consolidate` ревью. `memory.consolidate.triggerInboxSize` (7) —
   размер inbox, при котором смена сессии или проекта запускает консолидацию сама;
   `memory.consolidate.timeoutMs` (30000) ограничивает один вызов модели.
 - Автозахват при компакшене: `/compact` после свёртки истории один раз вызывает
@@ -135,6 +135,11 @@
   потолок записей одного прогона; бюджет сессии он не расходует. Повторный
   прогон безопасен: неизменённая страница даёт дубль (noop), изменившаяся —
   обновление с `update_of` на ревью.
+  `memory.write.updateMinScore` (по умолчанию 0.85) — порог косинусной
+  близости, при котором акцепт записи из inbox (`promote`) вместо новой
+  записи помечает похожую заметку superseded и пишет новую с `supersedes`;
+  поиск идёт по векторному каналу, без эмбеддингов акцепт ведёт себя как
+  раньше, `0` выключает механизм.
 - Эмбеддинги: `memory.embeddings.enabled` (по умолчанию включено) включает
   гибридный поиск — bm25 сливается с векторным каналом через reciprocal rank.
   `memory.embeddings.endpoint` (по умолчанию `http://127.0.0.1:8001`) — адрес

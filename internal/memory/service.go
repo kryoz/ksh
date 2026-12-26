@@ -888,8 +888,25 @@ func (s *Service) Promote(ctx context.Context, id string, edits *Edits, confirmW
 	record.Status = StatusActive
 	// Both fields describe a proposal waiting in the inbox; in the notes they
 	// would name the record itself and advice nobody acts on.
+	// A proposal that updates its own record replaces the file wholesale and
+	// needs no look; the field is cleared below, so it is read before.
+	updatesOwn := record.UpdateOf != ""
 	record.UpdateOf = ""
 	record.Suggestion = nil
+
+	// A paraphrase of a note passes the hash dedup, so the semantic look runs
+	// here, at the accept, where a human already read both texts.
+	replaced := ""
+	if s.cfg.Write.UpdateMinScore > 0 && !updatesOwn {
+		hit, err := s.index.MostSimilar(ctx, record.Text(), Filter{Tier: TierNotes, Status: StatusActive, Type: record.Type})
+		if err != nil {
+			return Record{}, nil, fmt.Errorf("memory: looking for a similar note: %w", err)
+		}
+		if hit != nil && hit.Score >= s.cfg.Write.UpdateMinScore && hit.Record.ID != record.ID {
+			record.Supersedes = append(record.Supersedes, hit.Record.ID)
+			replaced = hit.Record.ID
+		}
+	}
 
 	if err := s.store.Put(TierNotes, record); err != nil {
 		return Record{}, nil, err
@@ -899,6 +916,13 @@ func (s *Service) Promote(ctx context.Context, id string, edits *Edits, confirmW
 	}
 	if err := s.index.Upsert(ctx, record); err != nil {
 		return Record{}, nil, err
+	}
+
+	if replaced != "" {
+		if err := s.Supersede(ctx, replaced, record.ID); err != nil {
+			return Record{}, nil, fmt.Errorf("memory: superseding %s: %w", replaced, err)
+		}
+		fmt.Fprintf(os.Stderr, "memory: promote of %s superseded %s\n", record.ID, replaced)
 	}
 
 	s.rec.Review("promote", waited)

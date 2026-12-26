@@ -42,10 +42,11 @@ type MemoryGate struct {
 
 // MemoryWrite is what bounds the write path.
 type MemoryWrite struct {
-	Mode                   string `json:"mode"`
-	MaxProposalsPerSession *int   `json:"maxProposalsPerSession"`
-	MaxCaptureOnCompaction *int   `json:"maxCaptureOnCompaction"`
-	MaxImportPerRun        *int   `json:"maxImportPerRun"`
+	Mode                   string   `json:"mode"`
+	MaxProposalsPerSession *int     `json:"maxProposalsPerSession"`
+	MaxCaptureOnCompaction *int     `json:"maxCaptureOnCompaction"`
+	MaxImportPerRun        *int     `json:"maxImportPerRun"`
+	UpdateMinScore         *float64 `json:"updateMinScore"`
 }
 
 // MemoryConsolidate is the background pass of the small model over the inbox.
@@ -181,6 +182,9 @@ func mergeMemory(into memory.Config, file MemoryFile) memory.Config {
 		}
 		if file.Write.MaxImportPerRun != nil && *file.Write.MaxImportPerRun >= 0 {
 			into.Write.MaxImportPerRun = *file.Write.MaxImportPerRun
+		}
+		if file.Write.UpdateMinScore != nil && *file.Write.UpdateMinScore > 0 {
+			into.Write.UpdateMinScore = *file.Write.UpdateMinScore
 		}
 	}
 	if file.Consl != nil {

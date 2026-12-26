@@ -28,6 +28,11 @@ type Index interface {
 	// not recalled, and a rebuild would not bring it back.
 	Remove(ctx context.Context, id string) error
 	Search(ctx context.Context, q string, f Filter, limit int) ([]Hit, error)
+	// MostSimilar returns the active note closest to the query by cosine and
+	// its raw similarity, or nil when the embeddings are off. The fused score
+	// of Search mixes ranks and is not a similarity, so a caller that compares
+	// against a threshold asks here.
+	MostSimilar(ctx context.Context, q string, f Filter) (*Hit, error)
 	// SetMarks applies the marks of one check in one write: the batch check of
 	// thousands of records does not write one by one.
 	SetMarks(ctx context.Context, marks map[string]string) error
@@ -472,6 +477,57 @@ LIMIT ?`, match, status, tier, string(recordType), string(recordType), pool)
 // readHits loads the records behind a ranked list, in the order of the list.
 // It takes the lock itself: a hybrid query releases it around the call to
 // the embeddings endpoint.
+// MostSimilar ranks the vectors of one tier by cosine against the query and
+// returns the best record, or nil when the embeddings are off, no vector
+// answers or nothing shares a direction with the query.
+func (ix *FTSIndex) MostSimilar(ctx context.Context, q string, f Filter) (*Hit, error) {
+	ix.mu.Lock()
+	embedder := ix.embedder
+	ix.mu.Unlock()
+	if embedder == nil {
+		return nil, nil
+	}
+
+	tier := string(f.Tier)
+	if tier == "" {
+		tier = string(TierNotes)
+	}
+	status := string(f.Status)
+	if status == "" {
+		status = string(StatusActive)
+	}
+
+	vectors, err := ix.vectorsFor(ctx, tier, status, f.Type)
+	if err != nil {
+		return nil, err
+	}
+	queryVectors, err := embedder.Embed(ctx, []string{q})
+	if err != nil || len(queryVectors) != 1 {
+		return nil, nil
+	}
+
+	best := ""
+	bestScore := float64(0)
+	for id, vector := range vectors {
+		if score := cosine(queryVectors[0], vector); score > bestScore {
+			best, bestScore = id, score
+		}
+	}
+	if best == "" {
+		return nil, nil
+	}
+
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+
+	record, stale, err := ix.read(ctx, best)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Hit{Record: record, Score: bestScore, Stale: stale}, nil
+}
+
 func (ix *FTSIndex) readHits(ctx context.Context, ids []rankedID) ([]Hit, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()

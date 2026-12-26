@@ -585,3 +585,119 @@ func TestDeleteRefusesAProposalInTheInbox(t *testing.T) {
 		t.Fatalf("Inbox() = %+v, want the proposal untouched", inbox)
 	}
 }
+
+// TestPromoteActualizesASimilarNote pins the semantic look at the accept: a
+// proposal that paraphrases an existing note supersedes the note instead of
+// adding a twin, a dissimilar one is added as its own record, and a memory
+// without an embedder keeps the hash dedup alone.
+func TestPromoteActualizesASimilarNote(t *testing.T) {
+	similar := Proposal{
+		Type:    TypeDecision,
+		Key:     "migrations-frozen",
+		Title:   "Накатанные миграции заморожены",
+		Claim:   "Миграции, которые уже на окружениях, менять нельзя.",
+		Why:     "Окружения уже несут применённые миграции, правка ломает схему.",
+		Impact:  "Агент пишет новую миграцию, а не правит старую.",
+		Origin:  OriginAgent,
+		Sources: []Source{{Path: "README.md"}},
+	}
+	dissimilar := Proposal{
+		Type:    TypeGotcha,
+		Key:     "redis-ttl",
+		Title:   "Кеш Редиса и его время жизни",
+		Claim:   "Записи кеша истекают.",
+		Impact:  "Агент проверяет TTL.",
+		Origin:  OriginAgent,
+		Sources: []Source{{Path: "README.md"}},
+	}
+	origin := goodProposal()
+
+	tests := []struct {
+		name          string
+		embedder      Embedder
+		proposal      Proposal
+		wantSupersede bool
+	}{
+		{
+			name: "a paraphrase supersedes the note",
+			embedder: &fakeEmbedder{
+				common: []float32{0.01, 0.01, 0.01, 0.01},
+				vectors: map[string][]float32{
+					proposalText(origin):  {0.9, 0.1, 0, 0},
+					proposalText(similar): {0.9, 0.1, 0, 0},
+				},
+			},
+			proposal:      similar,
+			wantSupersede: true,
+		},
+		{
+			name: "a dissimilar proposal is added",
+			embedder: &fakeEmbedder{
+				common: []float32{0.01, 0.01, 0.01, 0.01},
+				vectors: map[string][]float32{
+					proposalText(origin):     {0.9, 0.1, 0, 0},
+					proposalText(dissimilar): {0, 0.9, 0.1, 0},
+				},
+			},
+			proposal: dissimilar,
+		},
+		{
+			name:     "without an embedder the hash dedup alone rules",
+			embedder: nil,
+			proposal: similar,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			service, _ := hybridService(t, test.embedder)
+
+			ctx := context.Background()
+			if _, err := service.Propose(ctx, "tool", origin); err != nil {
+				t.Fatalf("Propose() error = %v", err)
+			}
+			if _, violations, err := service.Promote(ctx, origin.ID(), nil, false); err != nil || len(violations) > 0 {
+				t.Fatalf("Promote(origin) = %+v, %v", violations, err)
+			}
+			if _, err := service.Propose(ctx, "tool", test.proposal); err != nil {
+				t.Fatalf("Propose() error = %v", err)
+			}
+			record, violations, err := service.Promote(ctx, test.proposal.ID(), nil, false)
+			if err != nil || len(violations) > 0 {
+				t.Fatalf("Promote() = %+v, %v", violations, err)
+			}
+
+			old, err := service.store.Get(origin.ID())
+			if err != nil {
+				t.Fatalf("Get() error = %v", err)
+			}
+			if test.wantSupersede {
+				if old.Status != StatusSuperseded || old.SupersededBy != record.ID {
+					t.Fatalf("old record = %s/%s, want superseded by %s", old.Status, old.SupersededBy, record.ID)
+				}
+				if len(record.Supersedes) != 1 || record.Supersedes[0] != origin.ID() {
+					t.Fatalf("Supersedes = %v, want [%s]", record.Supersedes, origin.ID())
+				}
+			} else {
+				if old.Status != StatusActive {
+					t.Fatalf("old record status = %s, want active", old.Status)
+				}
+				if len(record.Supersedes) != 0 {
+					t.Fatalf("Supersedes = %v, want none", record.Supersedes)
+				}
+			}
+		})
+	}
+}
+
+// proposalText is what the index stores of a proposal once it is a record:
+// the same join of the trimmed fields Text builds for a record.
+func proposalText(p Proposal) string {
+	parts := make([]string, 0, 8)
+	for _, part := range []string{p.Title, p.Claim, p.Why, p.Impact, p.Problem, p.Outcome} {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
