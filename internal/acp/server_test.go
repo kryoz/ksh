@@ -109,16 +109,40 @@ func textTurn(text string, finish string) []provider.Event {
 type opener struct {
 	agent    *core.Agent
 	sessions transport.SessionRotator
+	catalog  *catalog
 	roots    []string
+}
+
+// catalog is the model catalog of a test: two models, so a client can switch.
+type catalog struct {
+	models []provider.Model
+}
+
+func (c *catalog) Get(id string) (provider.Model, bool) {
+	for _, model := range c.models {
+		if model.ID == id {
+			return model, true
+		}
+	}
+
+	return provider.Model{}, false
+}
+
+func (c *catalog) List() []provider.Model {
+	return append([]provider.Model(nil), c.models...)
 }
 
 func (o *opener) Open(ctx context.Context, cwd string) (Project, error) {
 	o.roots = append(o.roots, cwd)
 
 	return Project{
-		Root:       cwd,
-		Dispatcher: transport.NewDispatcher(transport.Deps{Agent: o.agent, Sessions: o.sessions}),
-		Hub:        transport.NewHub(ctx, o.agent.Events()),
+		Root: cwd,
+		Dispatcher: transport.NewDispatcher(transport.Deps{
+			Agent:    o.agent,
+			Sessions: o.sessions,
+			Catalog:  o.catalog,
+		}),
+		Hub: transport.NewHub(ctx, o.agent.Events()),
 	}, nil
 }
 
@@ -209,8 +233,12 @@ func startRig(t *testing.T, turns [][]provider.Event) *rig {
 		Compiler: prompt.New(prompt.Options{ProjectDir: dir, ContextFiles: []string{}, Model: model}),
 	})
 
+	models := []provider.Model{
+		{ID: "test-model", Provider: "script", ContextWindow: 4096, MaxOutput: 256},
+		{ID: "other-model", Provider: "script", ContextWindow: 8192, MaxOutput: 256},
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	open := &opener{agent: agent, sessions: &rotator{agent: agent, dir: dir}}
+	open := &opener{agent: agent, sessions: &rotator{agent: agent, dir: dir}, catalog: &catalog{models: models}}
 	errs := &lockedBuffer{}
 	inReader, inWriter := io.Pipe()
 	outReader, outWriter := io.Pipe()
@@ -280,6 +308,73 @@ func (r *rig) mustSession(dir string) string {
 	}
 
 	return result.SessionID
+}
+
+// TestServerModelOptions covers the model selector: session/options answers
+// without a session, session/new carries the options, set_config_option
+// switches the model, and unknown options or values are refused.
+func TestServerModelOptions(t *testing.T) {
+	rig := startRig(t, nil)
+	rig.mustInitialize()
+
+	// session/options answers before any session exists.
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": methodSessionOptions, "params": map[string]any{"cwd": rig.dir}})
+	response := rig.client.waitResponse("3")
+	if response.Error != nil {
+		t.Fatalf("session/options error = %+v", response.Error)
+	}
+	var listed sessionOptionsResult
+	if err := json.Unmarshal(response.Result, &listed); err != nil || len(listed.ConfigOptions) != 1 {
+		t.Fatalf("session/options result = %s", response.Result)
+	}
+	selector := listed.ConfigOptions[0]
+	if selector.ID != configIDModel || selector.Type != configTypeSelect || selector.CurrentValue != "test-model" || len(selector.Options) != 2 {
+		t.Fatalf("model selector = %+v", selector)
+	}
+
+	// session/new carries the options too; the session it issues is the one
+	// the following calls address.
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 4, "method": methodSessionNew, "params": map[string]any{"cwd": rig.dir}})
+	response = rig.client.waitResponse("4")
+	var created newSessionResult
+	if err := json.Unmarshal(response.Result, &created); err != nil || len(created.ConfigOptions) != 1 || created.ConfigOptions[0].CurrentValue != "test-model" {
+		t.Fatalf("session/new result = %s", response.Result)
+	}
+	sessionID := created.SessionID
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 5, "method": methodSetConfigOption, "params": map[string]any{
+		"sessionId": sessionID, "configId": configIDModel, "value": "other-model",
+	}})
+	response = rig.client.waitResponse("5")
+	if response.Error != nil {
+		t.Fatalf("set_config_option error = %+v", response.Error)
+	}
+	var switched setConfigOptionResult
+	if err := json.Unmarshal(response.Result, &switched); err != nil || switched.ConfigOptions[0].CurrentValue != "other-model" {
+		t.Fatalf("set_config_option result = %s", response.Result)
+	}
+	if got := rig.agent.Model().ID; got != "other-model" {
+		t.Fatalf("agent model = %q, want other-model", got)
+	}
+
+	// An unknown value, an unknown option and a foreign session are refused.
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 6, "method": methodSetConfigOption, "params": map[string]any{
+		"sessionId": sessionID, "configId": configIDModel, "value": "no-such-model",
+	}})
+	if got := rig.client.waitResponse("6"); got.Error == nil || got.Error.Code != codeInvalidParams {
+		t.Fatalf("an unknown model = %+v, want -32602", got.Error)
+	}
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 7, "method": methodSetConfigOption, "params": map[string]any{
+		"sessionId": sessionID, "configId": "effort", "value": "high",
+	}})
+	if got := rig.client.waitResponse("7"); got.Error == nil || got.Error.Code != codeInvalidParams {
+		t.Fatalf("an unknown configId = %+v, want -32602", got.Error)
+	}
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 8, "method": methodSetConfigOption, "params": map[string]any{
+		"sessionId": "s-other", "configId": configIDModel, "value": "test-model",
+	}})
+	if got := rig.client.waitResponse("8"); got.Error == nil || got.Error.Code != codeUnknownSession {
+		t.Fatalf("an unknown session = %+v, want -32002", got.Error)
+	}
 }
 
 // send writes one record to the agent.
@@ -488,7 +583,7 @@ func TestServerInitialize(t *testing.T) {
 	if result.ProtocolVersion != protocolVersion {
 		t.Fatalf("protocolVersion = %d, want %d", result.ProtocolVersion, protocolVersion)
 	}
-	want := `"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true},"mcpCapabilities":{},"sessionCapabilities":{}}`
+	want := `"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true},"mcpCapabilities":{},"sessionCapabilities":{"options":{}}}`
 	if !bytes.Contains(response.Result, []byte(want)) {
 		t.Fatalf("capabilities = %s, want %s", response.Result, want)
 	}
@@ -500,7 +595,7 @@ func TestServerInitialize(t *testing.T) {
 	if got := rig.client.waitResponse("3"); got.Error == nil || got.Error.Code != codeInvalidRequest {
 		t.Fatalf("second initialize = %+v, want -32600", got.Error)
 	}
-	for _, method := range []string{"session/load", "fs/read_text_file", "terminal/create", "session/set_config_option"} {
+	for _, method := range []string{"session/load", "fs/read_text_file", "terminal/create", "session/mode/set"} {
 		rig.client.send(map[string]any{"jsonrpc": "2.0", "id": method, "method": method})
 		if got := rig.client.waitResponse(`"` + method + `"`); got.Error == nil || got.Error.Code != codeMethodNotFound {
 			t.Fatalf("%s = %+v, want -32601", method, got.Error)

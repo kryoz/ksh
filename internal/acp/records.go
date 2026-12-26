@@ -36,6 +36,8 @@ const (
 	methodSessionCancel     = "session/cancel"
 	methodSessionUpdate     = "session/update"
 	methodRequestPermission = "session/request_permission"
+	methodSetConfigOption   = "session/set_config_option"
+	methodSessionOptions    = "session/options"
 )
 
 // Stop reasons of a session/prompt answer.
@@ -144,12 +146,18 @@ type promptCapabilities struct {
 }
 
 type agentCapabilities struct {
-	LoadSession         bool               `json:"loadSession"`
-	PromptCapabilities  promptCapabilities `json:"promptCapabilities"`
-	MCPCapabilities     struct{}           `json:"mcpCapabilities"`
-	SessionCapabilities struct{}           `json:"sessionCapabilities"`
+	LoadSession         bool                `json:"loadSession"`
+	PromptCapabilities  promptCapabilities  `json:"promptCapabilities"`
+	MCPCapabilities     struct{}            `json:"mcpCapabilities"`
+	SessionCapabilities sessionCapabilities `json:"sessionCapabilities"`
 }
 
+// sessionCapabilities states the session features the adapter supports. Only
+// the options of the model selector are advertised; everything else is read
+// by a client as unsupported.
+type sessionCapabilities struct {
+	Options struct{} `json:"options"`
+}
 type authMethod struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -164,13 +172,76 @@ type initializeResult struct {
 }
 
 type newSessionParams struct {
-	Cwd        string            `json:"cwd"`
-	McpServers []json.RawMessage `json:"mcpServers"`
-	ClientInfo json.RawMessage   `json:"clientInfo"`
+	Cwd          string            `json:"cwd"`
+	McpServers   []json.RawMessage `json:"mcpServers"`
+	ConfigValues []configValue     `json:"configOptions,omitempty"`
+	ClientInfo   json.RawMessage   `json:"clientInfo"`
 }
 
 type newSessionResult struct {
+	SessionID     string          `json:"sessionId"`
+	ConfigOptions []sessionConfig `json:"configOptions,omitempty"`
+}
+
+// Config option ids and shapes of the model selector.
+const (
+	configIDModel       = "model"
+	configCategoryModel = "model"
+	configTypeSelect    = "select"
+)
+
+// configValue is one initial value of a session/new configOptions entry: the
+// option and the value it starts with.
+type configValue struct {
+	ConfigID string `json:"configId"`
+	Value    string `json:"value"`
+	Type     string `json:"type,omitempty"`
+}
+
+// setConfigOptionParams is the call that changes one option of a session.
+type setConfigOptionParams struct {
 	SessionID string `json:"sessionId"`
+	ConfigID  string `json:"configId"`
+	Value     string `json:"value"`
+	Type      string `json:"type,omitempty"`
+}
+
+// setConfigOptionResult answers with the complete option state, as the
+// protocol lays it out.
+type setConfigOptionResult struct {
+	ConfigOptions []sessionConfig `json:"configOptions"`
+}
+
+// sessionOptionsParams asks what a session on cwd would start with, without
+// creating one.
+type sessionOptionsParams struct {
+	Cwd                   string   `json:"cwd"`
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
+	SessionID             string   `json:"sessionId,omitempty"`
+}
+
+// sessionOptionsResult answers with the options a session would start with.
+type sessionOptionsResult struct {
+	ConfigOptions []sessionConfig `json:"configOptions"`
+}
+
+// sessionConfig is one selectable option of a session: the model selector
+// the adapter offers.
+type sessionConfig struct {
+	ID           string               `json:"id"`
+	Name         string               `json:"name"`
+	Description  string               `json:"description,omitempty"`
+	Category     string               `json:"category,omitempty"`
+	Type         string               `json:"type"`
+	CurrentValue string               `json:"currentValue"`
+	Options      []configSelectOption `json:"options,omitempty"`
+}
+
+// configSelectOption is one value a select option takes.
+type configSelectOption struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 type promptBlock struct {

@@ -119,8 +119,10 @@ ACP-транспорт (`ksh acp`, `internal/acp`): JSON-RPC 2.0 по запис
 командует `prompt` и держит запрос открытым до `agent_settled`, `session/cancel`
 командует `abort`. События `text_delta`, `thinking_delta`, `tool_start`,
 `tool_update`, `tool_end` уходят уведомлениями `session/update`; прочие события
-на провод не выводятся. Агент заявляет версию 1, `loadSession: false` и
-`promptCapabilities.image: true`; всё остальное клиент считает неподдержанным.
+на провод не выводятся. Агент заявляет версию 1, `loadSession: false`,
+`promptCapabilities.image: true` и `sessionCapabilities.options` (селектор
+модели: `session/options`, `configOptions` в `session/new`,
+`session/set_config_option`); всё остальное клиент считает неподдержанным.
 Одно подключение обслуживает один проект: второй `cwd` отказывается, а
 параллельный `session/prompt` отказывается ошибкой `-32602`, пока первый ход
 не завершился (ядро превратило бы его в steer).

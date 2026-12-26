@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/transport"
 )
 
@@ -197,6 +198,14 @@ func (s *Server) dispatch(ctx context.Context, req request, isRequest bool) {
 		if isRequest {
 			s.newSession(ctx, req)
 		}
+	case methodSessionOptions:
+		if isRequest {
+			s.sessionOptions(ctx, req)
+		}
+	case methodSetConfigOption:
+		if isRequest {
+			s.setConfigOption(ctx, req)
+		}
 	case methodSessionPrompt:
 		if isRequest {
 			s.prompt(ctx, req)
@@ -239,8 +248,9 @@ func (s *Server) initialize(req request) {
 	s.reply(req.id, initializeResult{
 		ProtocolVersion: protocolVersion,
 		AgentCapabilities: agentCapabilities{
-			LoadSession:        false,
-			PromptCapabilities: promptCapabilities{Image: true},
+			LoadSession:         false,
+			PromptCapabilities:  promptCapabilities{Image: true},
+			SessionCapabilities: sessionCapabilities{Options: struct{}{}},
 		},
 		AgentInfo:   s.opts.AgentInfo,
 		AuthMethods: []authMethod{},
@@ -278,26 +288,11 @@ func (s *Server) newSession(ctx context.Context, req request) {
 	}
 
 	if s.project() == nil {
-		info, err := os.Stat(abs)
-		if err != nil || !info.IsDir() {
-			s.fail(req.id, newError(codeInvalidParams, fmt.Sprintf("cwd %q is not a directory", abs)))
+		if rpcErr := s.openProject(ctx, abs); rpcErr != nil {
+			s.fail(req.id, rpcErr)
 
 			return
 		}
-		proj, err := s.opts.Opener.Open(ctx, abs)
-		if err != nil {
-			s.fail(req.id, newError(codeInternal, "opening the project: "+err.Error()))
-
-			return
-		}
-		s.mu.Lock()
-		s.proj = &proj
-		s.mu.Unlock()
-		sub := proj.Hub.Subscribe()
-		s.mu.Lock()
-		s.sub = sub
-		s.mu.Unlock()
-		go s.pump(ctx, sub)
 	}
 	if root := s.project().Root; !samePath(root, abs) {
 		s.fail(req.id, newError(codeInvalidParams,
@@ -313,7 +308,7 @@ func (s *Server) newSession(ctx context.Context, req request) {
 
 	if !s.projectOpened() {
 		// The build the opener made already started a fresh session.
-		s.adoptSession(req)
+		s.adoptSession(req, params.ConfigValues)
 
 		return
 	}
@@ -323,12 +318,12 @@ func (s *Server) newSession(ctx context.Context, req request) {
 
 		return
 	}
-	s.adoptSession(req)
+	s.adoptSession(req, params.ConfigValues)
 }
 
 // adoptSession reads the file of the session the agent writes to and issues
 // the id the client addresses it by.
-func (s *Server) adoptSession(req request) {
+func (s *Server) adoptSession(req request, initial []configValue) {
 	data, code, message := s.project().Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil)
 	if code != "" {
 		s.fail(req.id, dispatchError(code, message))
@@ -358,7 +353,137 @@ func (s *Server) adoptSession(req request) {
 	s.sessionID = id
 	s.mu.Unlock()
 
-	s.reply(req.id, newSessionResult{SessionID: id})
+	for _, value := range initial {
+		// An entry the option does not know is ignored, not refused: the
+		// protocol asks the session to start on its default instead.
+		if value.ConfigID != configIDModel {
+			s.logf("session/new: configOption %q is not a known option\n", value.ConfigID)
+
+			continue
+		}
+		raw, err := json.Marshal(protocol.SetModelParams{Model: value.Value})
+		if err != nil {
+			continue
+		}
+		if _, code, message := s.project().Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdSetModel, Params: raw}, nil); code != "" {
+			s.logf("session/new: configOption model=%s ignored: %s\n", value.Value, message)
+		}
+	}
+
+	s.reply(req.id, newSessionResult{SessionID: id, ConfigOptions: s.modelOptions()})
+}
+
+// openProject opens the project of a directory and starts the event pump for
+// it. It is the shared body of every call that needs the project built.
+func (s *Server) openProject(ctx context.Context, abs string) *rpcError {
+	info, err := os.Stat(abs)
+	if err != nil || !info.IsDir() {
+		return newError(codeInvalidParams, fmt.Sprintf("cwd %q is not a directory", abs))
+	}
+	proj, err := s.opts.Opener.Open(ctx, abs)
+	if err != nil {
+		return newError(codeInternal, "opening the project: "+err.Error())
+	}
+	s.mu.Lock()
+	s.proj = &proj
+	sub := proj.Hub.Subscribe()
+	s.sub = sub
+	s.mu.Unlock()
+	go s.pump(ctx, sub)
+
+	return nil
+}
+
+// sessionOptions answers what a session on cwd would start with. The catalog
+// lives in the project build, so answering builds the project; no session id
+// is issued and the conversation is left untouched.
+func (s *Server) sessionOptions(ctx context.Context, req request) {
+	var params sessionOptionsParams
+	if rpcErr := decodeParams(req.params, &params); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if s.project() == nil && strings.TrimSpace(params.Cwd) != "" {
+		if abs, err := filepath.Abs(params.Cwd); err == nil {
+			_ = s.openProject(ctx, abs)
+		}
+	}
+
+	s.reply(req.id, sessionOptionsResult{ConfigOptions: s.modelOptions()})
+}
+
+// setConfigOption changes one option of the open session. The model is the
+// option the adapter offers; anything else is a bad parameter.
+func (s *Server) setConfigOption(ctx context.Context, req request) {
+	var params setConfigOptionParams
+	if rpcErr := decodeParams(req.params, &params); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if rpcErr := s.checkSession(params.SessionID); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if params.ConfigID != configIDModel {
+		s.fail(req.id, newError(codeInvalidParams, fmt.Sprintf("configId %q is not a known option", params.ConfigID)))
+
+		return
+	}
+	raw, err := json.Marshal(protocol.SetModelParams{Model: params.Value})
+	if err != nil {
+		s.fail(req.id, newError(codeInternal, "encoding the command: "+err.Error()))
+
+		return
+	}
+	_, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdSetModel, Params: raw}, nil)
+	if code != "" {
+		s.fail(req.id, dispatchError(code, message))
+
+		return
+	}
+
+	s.reply(req.id, setConfigOptionResult{ConfigOptions: s.modelOptions()})
+}
+
+// modelOptions builds the model selector out of the catalog of the open
+// project and the model the agent runs on.
+func (s *Server) modelOptions() []sessionConfig {
+	proj := s.project()
+	if proj == nil {
+		return []sessionConfig{}
+	}
+
+	var models []provider.Model
+	if data, code, _ := proj.Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdListModels}, nil); code == "" && data != nil {
+		if raw, err := json.Marshal(data); err == nil {
+			_ = json.Unmarshal(raw, &models)
+		}
+	}
+	var state struct {
+		Model string `json:"model"`
+	}
+	if data, code, _ := proj.Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil); code == "" && data != nil {
+		if raw, err := json.Marshal(data); err == nil {
+			_ = json.Unmarshal(raw, &state)
+		}
+	}
+
+	options := make([]configSelectOption, 0, len(models))
+	for _, model := range models {
+		options = append(options, configSelectOption{Value: model.ID, Name: model.ID, Description: model.Provider})
+	}
+
+	return []sessionConfig{{
+		ID:           configIDModel,
+		Name:         "Model",
+		Category:     configCategoryModel,
+		Type:         configTypeSelect,
+		CurrentValue: state.Model,
+		Options:      options,
+	}}
 }
 
 // prompt starts a turn and holds the request open until the run settles. The
@@ -889,7 +1014,7 @@ func promptPayload(blocks []promptBlock) (string, []protocol.ImagePayload, *rpcE
 // dispatchError maps the failure of a ksh command onto a JSON-RPC error.
 func dispatchError(code, message string) *rpcError {
 	switch code {
-	case "bad_params", "busy", "unknown_command":
+	case "bad_params", "busy", "unknown_command", "unknown_model":
 		return newError(codeInvalidParams, message)
 	}
 

@@ -59,7 +59,9 @@
 | Метод | Поведение |
 |---|---|
 | `initialize` | согласовать версию 1, заявить возможности, вернуть `agentInfo` и пустой `authMethods` |
-| `session/new` | по `cwd` открыть проект (`app.Registry`), создать сессию (`App.NewSession`), вернуть `sessionId` |
+| `session/new` | по `cwd` открыть проект (`app.Registry`), создать сессию (`App.NewSession`), вернуть `sessionId` и `configOptions` (селектор модели); начальные `configOptions` применяются к сессии |
+| `session/options` | вернуть `configOptions`, которые сессия на `cwd` получила бы при создании, без выдачи `sessionId` |
+| `session/set_config_option` | сменить модель сессии (`configId: "model"`, значение — id из `models.json`), вернуть полный список опций |
 | `session/prompt` | запустить ход (`CmdPrompt`), держать запрос открытым до `agent_settled`, вернуть `stopReason` |
 | `session/cancel` (уведомление) | отменить ход (`CmdAbort`), завершить открытый `session/prompt` с `stopReason: cancelled` |
 
@@ -77,7 +79,7 @@ agentCapabilities:
   loadSession: false
   promptCapabilities: { image: true }
   mcpCapabilities: {}
-  sessionCapabilities: {}   # без list/resume/close/delete/title/options
+  sessionCapabilities: { options: {} }   # селектор модели; без list/resume/close/delete/title
 authMethods: []
 ```
 
@@ -214,8 +216,8 @@ authMethods: []
 `session/new`; `available_commands_update` из таблицы слэш-команд; запоминание
 решений разрешений (`allow_always`, `reject_always`).
 
-**Этап 3.** `session/set_config_option` и режимы (модель, усилие размышления —
-Zed показывает их в композере); `usage_update`; `plan` из списка задач;
+**Этап 3.** Прочие config options (усилие размышления — Zed показывает их в
+композере); `usage_update`; `plan` из списка задач;
 `notice`; `compaction_update`; вложенные прогоны (`subagent_update`);
 `fs/*` и `terminal/*` через клиента.
 
