@@ -44,6 +44,7 @@ var script = []string{
 	"status.js",
 	"memory.js",
 	"skills.js",
+	"permission.js",
 	"inspector.js",
 	"header.js",
 	"input.js",

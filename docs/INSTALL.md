@@ -167,6 +167,7 @@ ksh mem reindex
 ksh serve                            # веб-клиент на 0.0.0.0:8787
 ksh serve --http 127.0.0.1:8787      # только эта машина
 ksh serve --allow-bash               # разрешить веб-клиенту shell
+ksh serve --approve                  # спрашивать окно перед правками и shell
 ksh                                  # TUI в текущем каталоге проекта
 ksh --root DIR --continue            # другой проект, последняя сессия
 ksh print -p "text"                  # один запрос, ответ в stdout

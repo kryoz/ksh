@@ -141,12 +141,22 @@ type Deps struct {
 	// state a client polls carries beside the project name. It is nil for a
 	// project with no git wiring, and the answer carries an empty branch.
 	Git BranchReader
+	// Permissions answers the answer_permission command: the gate that put the
+	// request to the clients. It is nil for a project that asks no permission,
+	// and the command is refused.
+	Permissions PermissionAnswerer
 }
 
 // BranchReader reads the branch of the project working tree. It is the app's
 // method, injected so the transport does not shell out on its own.
 type BranchReader interface {
 	Branch(ctx context.Context) string
+}
+
+// PermissionAnswerer settles one permission request a client answered. It is
+// the gate of the project, injected so the dispatcher owns no pending map.
+type PermissionAnswerer interface {
+	Answer(ctx context.Context, requestID, decision string) error
 }
 
 // MemoryWriter answers the /remember command. It is the app's method, injected
@@ -242,9 +252,34 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.deleteSession(cmd)
 	case protocol.CmdDeleteAllSessions:
 		return d.deleteAllSessions()
+	case protocol.CmdAnswerPermission:
+		return d.answerPermission(ctx, cmd)
 	default:
 		return nil, "unknown_command", fmt.Sprintf("command %q is not supported", cmd.Type)
 	}
+}
+
+// answerPermission settles the permission request a client answered from its
+// modal. The gate answers a request once, so a second window that clicked the
+// same request learns the answer of the first stands.
+func (d *Dispatcher) answerPermission(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if d.deps.Permissions == nil {
+		return nil, "gate_off", "this project asks no permission: start the server with --approve"
+	}
+
+	var params protocol.AnswerPermissionParams
+	if err := json.Unmarshal(cmd.Params, &params); err != nil {
+		return nil, "bad_params", fmt.Sprintf("decoding answer_permission: %v", err)
+	}
+	if strings.TrimSpace(params.RequestID) == "" {
+		return nil, "bad_params", "answer_permission needs a request_id"
+	}
+
+	if err := d.deps.Permissions.Answer(ctx, params.RequestID, params.Decision); err != nil {
+		return nil, "answer_failed", err.Error()
+	}
+
+	return protocol.PermissionSettledData(params), "", ""
 }
 
 // state is the agent snapshot with the branch of the project working tree added.
@@ -439,7 +474,7 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject,
 			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetStyle, protocol.CmdSetEffort, protocol.CmdRemember,
 			protocol.CmdMemoryReview,
-			protocol.CmdSkills, protocol.CmdUsage,
+			protocol.CmdSkills, protocol.CmdUsage, protocol.CmdAnswerPermission,
 			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
 			protocol.CmdResumeSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
 		},

@@ -1,0 +1,327 @@
+package transport
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/tools"
+)
+
+// permissionWait bounds how long a gated call waits for an answer. A request
+// nobody saw - a window that was never opened - must not park the turn, so the
+// wait ends and the call is refused.
+const permissionWait = 2 * time.Minute
+
+// The results a gated call returns without running. They are tool results, so
+// every call the model asked for still gets one, and the words tell the model
+// the call did not happen.
+const (
+	rejectedResult = "[rejected: the user refused this call, so it did not run. " +
+		"Do not repeat it unless the user asks for it.]"
+	unboundResult = "[rejected: no client is connected to approve this call, so it did not run.]"
+	expiredResult = "[rejected: the user did not answer the approval request in time, so it did not run.]"
+)
+
+// permissionOutcome is what a request came to.
+type permissionOutcome int
+
+const (
+	permissionAllowed permissionOutcome = iota
+	permissionRefused
+	permissionUnbound
+	permissionExpired
+	permissionCancelled
+)
+
+// PermissionSet is the permission gate of every project one server runs: a root
+// gets its gate the first time its tools are decorated, and the dispatcher of
+// that project answers through the same gate. One gate per project keeps the
+// decisions a user made always inside the project they were made for.
+type PermissionSet struct {
+	mu    sync.Mutex
+	gates map[string]*Permissions
+}
+
+// NewPermissionSet returns a set with no project in it yet.
+func NewPermissionSet() *PermissionSet {
+	return &PermissionSet{gates: map[string]*Permissions{}}
+}
+
+// DecorateFor is the app.Options.ToolDecorator of the set: it returns the
+// decorator of the project the root names.
+func (s *PermissionSet) DecorateFor(root string) func(tools.Tool) tools.Tool {
+	return s.For(root).Decorate
+}
+
+// For returns the gate of one project, opening it the first time the root is
+// named. An empty root is its own key: a client that names no project shares
+// one gate, the way it shares one project.
+func (s *PermissionSet) For(root string) *Permissions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	gate, ok := s.gates[root]
+	if !ok {
+		gate = NewPermissions()
+		s.gates[root] = gate
+	}
+
+	return gate
+}
+
+// PermissionEmitter publishes one event to the clients of a project. It is the
+// agent's method, injected so the gate owns no channel of its own.
+type PermissionEmitter interface {
+	Announce(ctx context.Context, typ string, data any)
+}
+
+// Permissions is the permission gate of one project: a mutating tool asks the
+// clients before it runs, and the dispatcher of that same project answers. The
+// decisions the user made always are remembered for the life of the project;
+// nothing is written to disk.
+type Permissions struct {
+	mu sync.Mutex
+	// emitter is nil until the app of the project is built and bound: a gated
+	// call that arrives with nobody to ask is refused, never run.
+	emitter  PermissionEmitter
+	pending  map[string]chan string
+	naming   map[string]string
+	allowed  map[string]bool
+	rejected map[string]bool
+}
+
+// NewPermissions returns a gate with no client bound to it yet.
+func NewPermissions() *Permissions {
+	return &Permissions{
+		pending:  map[string]chan string{},
+		naming:   map[string]string{},
+		allowed:  map[string]bool{},
+		rejected: map[string]bool{},
+	}
+}
+
+// Bind makes emitter the way this gate reaches the clients of its project.
+func (p *Permissions) Bind(emitter PermissionEmitter) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.emitter = emitter
+}
+
+// Decorate implements app.Options.ToolDecorator: a mutating tool is wrapped,
+// every other tool is returned as it is. The wrapper keeps Name, Description
+// and Schema, so the tool schema of the cached prefix is byte-identical.
+func (p *Permissions) Decorate(tool tools.Tool) tools.Tool {
+	if !tools.IsGated(tool.Name()) {
+		return tool
+	}
+
+	return &gatedTool{tool: tool, gate: p}
+}
+
+// Answer settles one pending request with the decision a client sent. The
+// request is answered once: a second window that clicks the same button is
+// told so, and the answer of the first stands.
+func (p *Permissions) Answer(ctx context.Context, requestID, decision string) error {
+	if !knownDecision(decision) {
+		return fmt.Errorf("unknown permission decision %q", decision)
+	}
+
+	p.mu.Lock()
+	answer, ok := p.pending[requestID]
+	name := p.naming[requestID]
+	if ok {
+		delete(p.pending, requestID)
+		delete(p.naming, requestID)
+	}
+	emitter := p.emitter
+	p.mu.Unlock()
+
+	if !ok {
+		return fmt.Errorf("the permission request %s is not pending", requestID)
+	}
+
+	// An always is remembered for the tools the user answered for, the way the
+	// ACP gate remembers it: the next call of that tool is settled without a
+	// question.
+	if decision == protocol.DecisionAllowAlways || decision == protocol.DecisionRejectAlways {
+		p.remember(name, decision)
+	}
+
+	answer <- decision
+
+	if emitter != nil {
+		emitter.Announce(ctx, protocol.EventPermissionSettled,
+			protocol.PermissionSettledData{RequestID: requestID, Decision: decision})
+	}
+
+	return nil
+}
+
+// ask puts the request to the clients of the project and waits for the answer.
+// A decision the user made always answers the next call of the same tool
+// without a question.
+func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage) permissionOutcome {
+	p.mu.Lock()
+	emitter := p.emitter
+	allowed, rejected := p.allowed[name], p.rejected[name]
+	p.mu.Unlock()
+
+	switch {
+	case rejected:
+		return permissionRefused
+	case allowed:
+		return permissionAllowed
+	case emitter == nil:
+		return permissionUnbound
+	}
+
+	request := protocol.PermissionRequestData{
+		RequestID: newRequestID(name),
+		Tool:      name,
+		Title:     tools.CallTitle(name, args),
+		Args:      args,
+		Options:   protocol.PermissionOptions(),
+	}
+	answer := make(chan string, 1)
+
+	p.mu.Lock()
+	p.pending[request.RequestID] = answer
+	p.naming[request.RequestID] = name
+	p.mu.Unlock()
+
+	defer p.forget(request.RequestID)
+	emitter.Announce(ctx, protocol.EventPermissionRequest, request)
+
+	ctx, cancel := context.WithTimeout(ctx, permissionWait)
+	defer cancel()
+
+	select {
+	case <-ctx.Done():
+		// A request nobody answered is settled as well: the call is refused, so
+		// the modal of every window watching the project has nothing left to
+		// answer, and the badge of a window that saw it must stop counting it.
+		if ctx.Err() == context.DeadlineExceeded {
+			announceSettled(ctx, emitter, request.RequestID, protocol.DecisionExpired)
+
+			return permissionExpired
+		}
+
+		announceSettled(ctx, emitter, request.RequestID, protocol.DecisionCancelled)
+
+		return permissionCancelled
+	case decision := <-answer:
+		return settled(decision)
+	}
+}
+
+// settled is the outcome of one decision: only an explicit allow runs the call.
+func settled(decision string) permissionOutcome {
+	if decision == protocol.DecisionAllowOnce || decision == protocol.DecisionAllowAlways {
+		return permissionAllowed
+	}
+
+	return permissionRefused
+}
+
+// forget drops a request that is answered, expired or cancelled: an answer for
+// it is nothing to settle any more.
+func (p *Permissions) forget(requestID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	delete(p.pending, requestID)
+	delete(p.naming, requestID)
+}
+
+// remember stores the answer the user made always for one tool.
+func (p *Permissions) remember(name, decision string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if decision == protocol.DecisionAllowAlways {
+		p.allowed[name] = true
+
+		return
+	}
+
+	p.rejected[name] = true
+}
+
+// gatedTool is a mutating tool behind the permission gate.
+type gatedTool struct {
+	tool tools.Tool
+	gate *Permissions
+}
+
+var _ tools.Tool = (*gatedTool)(nil)
+
+// Name implements tools.Tool.
+func (t *gatedTool) Name() string { return t.tool.Name() }
+
+// Description implements tools.Tool.
+func (t *gatedTool) Description() string { return t.tool.Description() }
+
+// Schema implements tools.Tool.
+func (t *gatedTool) Schema() json.RawMessage { return t.tool.Schema() }
+
+// Execute implements tools.Tool: the question goes to the clients first, and
+// the tool runs only on an allow. A refusal is a tool result like any other, so
+// every call the model asked for still gets its result.
+func (t *gatedTool) Execute(ctx context.Context, args json.RawMessage, emit func(string)) (tools.Result, error) {
+	switch t.gate.ask(ctx, t.tool.Name(), args) {
+	case permissionAllowed:
+		return t.tool.Execute(ctx, args, emit)
+	case permissionUnbound:
+		return tools.Result{Content: unboundResult, IsError: true}, nil
+	case permissionExpired:
+		return tools.Result{Content: expiredResult, IsError: true}, nil
+	case permissionCancelled:
+		// The turn was cancelled under the question: the core words it.
+		return tools.Result{}, ctx.Err()
+	default:
+		return tools.Result{Content: rejectedResult, IsError: true}, nil
+	}
+}
+
+// announceSettled closes one request in front of every window watching the
+// project. A request that expired or was cancelled is already past the context
+// of its call, and a done context drops an event, so the announcement rides a
+// detached one: the windows must hear it even though the call is over.
+func announceSettled(ctx context.Context, emitter PermissionEmitter, requestID, decision string) {
+	if emitter == nil {
+		return
+	}
+
+	emitter.Announce(context.WithoutCancel(ctx), protocol.EventPermissionSettled,
+		protocol.PermissionSettledData{RequestID: requestID, Decision: decision})
+}
+
+// knownDecision reports whether a client sent one of the answers the server
+// offers.
+func knownDecision(decision string) bool {
+	switch decision {
+	case protocol.DecisionAllowOnce, protocol.DecisionRejectOnce,
+		protocol.DecisionAllowAlways, protocol.DecisionRejectAlways:
+		return true
+	default:
+		return false
+	}
+}
+
+// newRequestID names one request: the tool it is about, so an answer that came
+// late says what it was answering.
+func newRequestID(name string) string {
+	var raw [6]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "perm-" + name
+	}
+
+	return "perm-" + name + "-" + hex.EncodeToString(raw[:])
+}

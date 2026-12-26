@@ -19,8 +19,8 @@ function listen() {
   // event type is registered as a named listener.
   ["agent_start", "turn_start", "text_delta", "thinking_delta", "toolcall_delta",
    "message_end", "tool_start", "tool_update", "tool_end", "turn_end", "agent_end",
-   "agent_settled", "request_report", "speed_report", "queue_update",
-   "model_change", "project_change", "memory_inbox", "log"].forEach((type) => {
+   "model_change", "project_change", "memory_inbox", "log",
+   "permission_request", "permission_settled"].forEach((type) => {
     source.addEventListener(type, (event) => apply(JSON.parse(event.data)));
   });
 }
@@ -128,6 +128,14 @@ function apply(event) {
           $("modal").open && !memoryPane.querySelector(".memory-edit")) {
         drawMemoryTab(memoryPane);
       }
+      break;
+    case "permission_request":
+      // The agent is waiting on this window: nothing runs until the answer
+      // lands, so the modal opens over whatever the reader was doing.
+      showPermission(data);
+      break;
+    case "permission_settled":
+      settlePermission(data);
       break;
     default:
       break;

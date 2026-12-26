@@ -24,7 +24,7 @@
 | Команда | Что делает |
 |---|---|
 | `ksh` / `ksh tui` | TUI-клиент (bubbletea): спавнит `ksh serve --stdio`, говорит JSONL |
-| `ksh serve` | голый запуск — web-клиент на `0.0.0.0:8787`; `--stdio` — JSONL на stdin/stdout; `--http <адрес>` — web на адресе; оба транспорта вместе возможны; `--allow-bash` разрешает `bash` из веба; `--token` — токен доступа |
+| `ksh serve` | голый запуск — web-клиент на `0.0.0.0:8787`; `--stdio` — JSONL на stdin/stdout; `--http <адрес>` — web на адресе; оба транспорта вместе возможны; `--allow-bash` разрешает `bash` из веба; `--approve` спрашивает веб-клиент перед мутирующим инструментом (только web); `--token` — токен доступа |
 | `ksh acp` | третий транспорт: Agent Client Protocol (ACP) v1 на stdin/stdout, внешний агент для редактора (Zed, JetBrains); проект открывает `cwd` из `session/new`, одно подключение = один проект, одна активная сессия и один открытый `session/prompt`; мутирующие инструменты спрашивают разрешения у редактора |
 | `ksh print -p ...` | one-shot: промпт -> ответ в stdout (CI) |
 | `ksh analyze` | аналитика следующего запроса без отправки |
@@ -84,7 +84,8 @@ delete_session, delete_all_sessions, remember, memory_review, skills, usage
 `agent_settled`, `text_delta`, `thinking_delta`,
 `toolcall_delta`, `message_end`, `tool_start`, `tool_update`, `tool_end`,
 `request_report`, `cache_report`, `speed_report`, `queue_update`,
-`model_change`, `project_change`, `memory_inbox`, `log`. `request_report`
+`model_change`, `project_change`, `memory_inbox`, `permission_request`,
+`permission_settled`, `log`. `request_report`
 предшествует каждому обращению к модели, `cache_report` следует за ответом.
 `toolcall_delta` несёт фрагменты аргументов вызова, который модель ещё пишет;
 `tool_update` — последнюю строку вывода идущего вызова. `speed_report` шлётся
@@ -110,6 +111,18 @@ HTTP-транспорт: токен на каждом запросе (посто
 проверка `Origin` и `Host`. `Host`-allowlist против DNS-rebinding действует
 только при привязке к loopback; на wildcard держит сервер один токен.
 `bash` отказывается без `--allow-bash`.
+
+Гейт разрешений веба (`internal/transport`, `--approve`, по умолчанию выкл):
+мутирующие инструменты — те же, что у ACP, одна таблица в `internal/tools` —
+спрашивают окно событием `permission_request` и ждут ответа командой
+`answer_permission` (опции те же: `allow_once`/`allow_always`/`reject_once`/
+`reject_always`, «всегда» помнятся на жизнь проекта). Ответ уносит
+`permission_settled`, чтобы второе окно закрыло свою модалку. Запрос, на который
+никто не ответил, через две минуты кончается отказом и тем же `permission_settled`
+с решением `expired` (при снятом ходе — `cancelled`): ход не должен висеть на окне,
+которого нет, а модалка — считать вызов, на который ответа уже не будет. Эти два id
+только сервер; клиент их не отправляет. Гейт отвечает только через диспетчер своего
+проекта — запросы разных проектов не смешиваются.
 
 
 ACP-транспорт (`ksh acp`, `internal/acp`): JSON-RPC 2.0 по записи на строку

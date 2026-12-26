@@ -29,8 +29,8 @@ func TestAppToolDecoratorWrapsEveryTool(t *testing.T) {
 
 	application, err := app.New(app.Options{
 		Root: root,
-		ToolDecorator: func(tool tools.Tool) tools.Tool {
-			return &markedTool{Tool: tool}
+		ToolDecorator: func(string) func(tools.Tool) tools.Tool {
+			return func(tool tools.Tool) tools.Tool { return &markedTool{Tool: tool} }
 		},
 	})
 	if err != nil {
@@ -114,8 +114,8 @@ func TestAppKeepsBuildOptionsAcrossReopen(t *testing.T) {
 
 	application, err := app.New(app.Options{
 		Root: root,
-		ToolDecorator: func(tool tools.Tool) tools.Tool {
-			return &markedTool{Tool: tool}
+		ToolDecorator: func(string) func(tools.Tool) tools.Tool {
+			return func(tool tools.Tool) tools.Tool { return &markedTool{Tool: tool} }
 		},
 	})
 	if err != nil {

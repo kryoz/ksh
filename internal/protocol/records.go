@@ -77,6 +77,10 @@ const (
 	// CmdUsage reports the token spend of the open session: the totals per
 	// model and the per-request rows the session recorded.
 	CmdUsage = "usage"
+	// CmdAnswerPermission answers one permission request the agent is waiting
+	// on. It is a picker command and not a slash command: a client answers from
+	// the modal the request opened, the way it answers a row of the file list.
+	CmdAnswerPermission = "answer_permission"
 )
 
 // Event types emitted by the core.
@@ -110,7 +114,13 @@ const (
 	// EventMemoryInbox reports that a proposal landed in the memory inbox: a
 	// client refreshes its inbox count without waiting for a reload.
 	EventMemoryInbox = "memory_inbox"
-	EventLog         = "log"
+	// EventPermissionRequest asks the user before a mutating tool runs: the
+	// client opens a modal and answers with the answer_permission command.
+	EventPermissionRequest = "permission_request"
+	// EventPermissionSettled reports the answer a request got, so a second
+	// window closes the modal the first one already answered.
+	EventPermissionSettled = "permission_settled"
+	EventLog               = "log"
 )
 
 // ResponseType is the discriminator value of a response record.
@@ -120,6 +130,24 @@ const ResponseType = "response"
 const (
 	ModeSteer    = "steer"
 	ModeFollowUp = "follow_up"
+)
+
+// Permission decisions. The ids are the ACP option ids, so the answer a web
+// client gives and the answer an editor gives name the same thing: only an
+// explicit allow runs the call, and every always is remembered for the life of
+// the project.
+const (
+	DecisionAllowOnce    = "allow_once"
+	DecisionRejectOnce   = "reject_once"
+	DecisionAllowAlways  = "allow_always"
+	DecisionRejectAlways = "reject_always"
+)
+
+// Decisions no client sends: they close a request nobody answered, so the modal
+// of every window watching the project drops a call that is already refused.
+const (
+	DecisionExpired   = "expired"
+	DecisionCancelled = "cancelled"
 )
 
 // Command is a request from a client to the core.
@@ -581,6 +609,48 @@ type ProjectChangeData struct {
 // the whole inbox to learn that something did.
 type MemoryInboxData struct {
 	Records []string `json:"records,omitempty"`
+}
+
+// PermissionOption is one answer a client offers for a permission request.
+type PermissionOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+// PermissionRequestData is the payload of EventPermissionRequest: the call the
+// user is asked about, with the answers the server accepts for it.
+type PermissionRequestData struct {
+	RequestID string             `json:"request_id"`
+	Tool      string             `json:"tool"`
+	Title     string             `json:"title"`
+	Args      json.RawMessage    `json:"args,omitempty"`
+	Options   []PermissionOption `json:"options"`
+}
+
+// PermissionSettledData is the payload of EventPermissionSettled: the decision
+// a request got.
+type PermissionSettledData struct {
+	RequestID string `json:"request_id"`
+	Decision  string `json:"decision"`
+}
+
+// AnswerPermissionParams is the payload of CmdAnswerPermission.
+type AnswerPermissionParams struct {
+	RequestID string `json:"request_id"`
+	Decision  string `json:"decision"`
+}
+
+// PermissionOptions returns the answers a permission request carries. The list
+// is the server's vocabulary: a client draws its buttons from it and does not
+// invent decision ids of its own.
+func PermissionOptions() []PermissionOption {
+	return []PermissionOption{
+		{ID: DecisionAllowOnce, Name: "Allow once", Kind: "allow_once"},
+		{ID: DecisionAllowAlways, Name: "Always allow", Kind: "allow_always"},
+		{ID: DecisionRejectOnce, Name: "Reject once", Kind: "reject_once"},
+		{ID: DecisionRejectAlways, Name: "Always reject", Kind: "reject_always"},
+	}
 }
 
 // NewResponse encodes data into a successful response for cmd.

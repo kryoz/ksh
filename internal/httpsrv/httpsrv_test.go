@@ -543,7 +543,8 @@ func TestPageShipsTheProjectPicker(t *testing.T) {
 		"showProject(s.project, s.branch);",
 		`document.title = titleFor(name);`,
 		`case "project_change":`,
-		`"model_change", "project_change", "memory_inbox", "log"]`,
+		`"model_change", "project_change", "memory_inbox", "log",`,
+		`"permission_request", "permission_settled"].forEach`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {

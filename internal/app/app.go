@@ -42,10 +42,12 @@ type Options struct {
 	Continue    bool
 	LenientVars bool
 	Analyze     core.Analyzer
-	// ToolDecorator optionally wraps every tool of every project the options
-	// build. A decorator must keep Name, Description and Schema and wrap
-	// Execute alone: the schema is part of the cached prefix.
-	ToolDecorator func(tools.Tool) tools.Tool
+	// ToolDecorator optionally returns the wrapper of one project's tools. It is
+	// asked once per project the options build and gets that project's root, so
+	// a gate that keys its state by project - a permission gate - answers the
+	// project that asked. A decorator must keep Name, Description and Schema and
+	// wrap Execute alone: the schema is part of the cached prefix.
+	ToolDecorator func(root string) func(tools.Tool) tools.Tool
 	// ExtraMCP carries the MCP servers a client named on the session setup:
 	// an ACP editor hands its own servers over, and they are merged over the
 	// configuration of the project, a client entry winning a name collision.

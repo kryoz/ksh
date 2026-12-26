@@ -267,6 +267,14 @@ func (a *Agent) AnnounceMemoryInbox(ctx context.Context, records []string) {
 	a.emitCtx(ctx, protocol.EventMemoryInbox, protocol.MemoryInboxData{Records: records})
 }
 
+// Announce publishes one event to the clients of this agent. It is how a part
+// that is not the run itself - the permission gate of a transport - reaches the
+// wire. A cancelled context drops the announcement instead of parking it on a
+// full event channel.
+func (a *Agent) Announce(ctx context.Context, typ string, data any) {
+	a.emitCtx(ctx, typ, data)
+}
+
 // Prompt starts a run, or steers the running one.
 func (a *Agent) Prompt(ctx context.Context, text string) error {
 	return a.PromptImages(ctx, text, nil)

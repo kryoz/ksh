@@ -151,9 +151,15 @@ change must obey:
   steered. A capability the agent did not state in `initialize` is unsupported
   by design: state it there before implementing it. The permission gate is the
   only place a mutating tool is stopped: it rides `app.Options.ToolDecorator`,
+  a factory asked once per project with that project's root, and it
   must keep `Name`, `Description` and `Schema` of the tool it wraps (the schema
   is the cached prefix), and a refusal is written as a tool result so every
-  call keeps its result. A new gated tool joins `isGated` in `internal/acp`.
+  call keeps its result. A new gated tool joins the one gated table in
+  `internal/tools` (`tools.IsGated`): the ACP gate and the web gate ask the
+  same set, and a second table is a drift bug. The web gate (`--approve`,
+  `internal/transport`) asks the web client with a `permission_request` event
+  and takes the answer through the `answer_permission` command; its decisions
+  are per project.
   The build options of a project (`ToolDecorator`, `ExtraMCP`, `ModelID`,
   `LenientVars`) live on `app.App` and every reopen (`new_session`,
   `resume_session`, project switch) rebuilds with them, so the gate never drops

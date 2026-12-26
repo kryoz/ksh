@@ -141,6 +141,11 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
+// titleLimit mirrors the limit of the tools package: the title of a call is cut
+// to this many runes, so the test names the number rather than reaching into
+// another package for an unexported constant.
+const titleLimit = 120
+
 func repeat(text string, n int) string {
 	out := make([]byte, 0, n*len(text))
 	for i := 0; i < n; i++ {
@@ -254,7 +259,7 @@ func TestTitleArgsCoverEveryGatedTool(t *testing.T) {
 
 	// Every gated tool has an argument its title is read from.
 	for _, name := range []string{"bash", "write", "edit", "replace_match", "insert", "undo_last_change"} {
-		key := titleArgs[0]
+		key := "command"
 		if name != "bash" {
 			key = "path"
 		}

@@ -313,12 +313,17 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	anchors := anchor.NewRegistry()
 	checks := &languageChecks{servers: servers}
 
+	// The decorator is asked for per project: a gate that keys its state by the
+	// project it guards gets this project's root, and a server that runs many
+	// projects never shares one gate's answers between them.
+	decorate := decorateFor(opts.ToolDecorator, absRoot)
+
 	// The read tool is built out of the registry list because its vision reader
 	// points at the agent, which is wired after the registry exists.
 	reader := tools.NewRead(absRoot, anchors)
 	todoTool := tools.NewTodo(todos)
 	registry := tools.NewRegistry(
-		decorateAll(opts.ToolDecorator,
+		decorateAll(decorate,
 			reader,
 			tools.NewGrep(absRoot, "", anchors).WithEnv(env.Environ()),
 			tools.NewFind(absRoot, "").WithEnv(env.Environ()),
@@ -332,16 +337,16 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		)...,
 	)
 	if servers.Enabled() {
-		addTool(opts.ToolDecorator, registry, tools.NewDiagnostics(absRoot, checks))
+		addTool(decorate, registry, tools.NewDiagnostics(absRoot, checks))
 	}
 	if pages.Config().Enabled {
-		addTool(opts.ToolDecorator, registry, tools.NewWebFetch(pages))
+		addTool(decorate, registry, tools.NewWebFetch(pages))
 		if pages.Configured() {
-			addTool(opts.ToolDecorator, registry, tools.NewWebSearch(pages))
+			addTool(decorate, registry, tools.NewWebSearch(pages))
 		}
 	}
 	for _, tool := range mem.tools() {
-		addTool(opts.ToolDecorator, registry, tool)
+		addTool(decorate, registry, tool)
 	}
 
 	// The server tools join last: a name a harness tool owns stays with the
@@ -373,7 +378,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		style:           promptStyle,
 		memory:          mem,
 		skillsSet:       skillSet,
-		decorate:        opts.ToolDecorator,
+		decorate:        decorate,
 	}, nil
 }
 
@@ -487,6 +492,16 @@ func newWeb(globalDir, projectDir string) (*web.Service, error) {
 	}
 
 	return web.NewService(configured), nil
+}
+
+// decorateFor asks the decorator factory of the options for the wrapper of one
+// project; a factory that was never given leaves every tool as it is.
+func decorateFor(factory func(root string) func(tools.Tool) tools.Tool, root string) func(tools.Tool) tools.Tool {
+	if factory == nil {
+		return nil
+	}
+
+	return factory(root)
 }
 
 // decorateTool wraps one tool with the decorator of the options; nil keeps the

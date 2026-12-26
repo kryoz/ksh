@@ -60,6 +60,10 @@ $("memoryBtn").appendChild(icon("brain"));
 // The skills of the project are a mark too: the book is the mark a skill carries
 // on its chip and on its card.
 $("skillsBtn").appendChild(icon("book"));
+// The approval gate is a mark too: the shield is the mark of a call the agent
+// will not run on its own. The button counts what waits and opens it again.
+$("approvalBtn").appendChild(icon("shield"));
+$("approvalBtn").onclick = reopenApproval;
 $("send").onclick = submit;
 // The @ popup owns the arrows, enter, tab and escape while it is open, and the
 // draft owns every other key: the popup takes a key only when it answers it.

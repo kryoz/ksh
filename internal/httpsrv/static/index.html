@@ -661,12 +661,20 @@ header .prompt-pick #style { flex: 0 0 auto; }
 /* The attachment mark is a square like its neighbours of the footer, and its
    badge counts the pictures the draft carries. */
 #attach { position: relative; }
-#memoryBtn { position: relative; }
-#memoryBtn .count {
+#memoryBtn, #approvalBtn { position: relative; }
+#memoryBtn .count, #approvalBtn .count {
   position: absolute; top: -6px; right: -6px; min-width: 15px; padding: 0 3px;
   border-radius: 999px; background: var(--warn); color: var(--bg);
   font: 600 10px/15px var(--sans); text-align: center;
 }
+
+/* The approval modal: the call the agent asks about, and the note that says
+   the call stays waiting until the reader answers it. */
+.approval-call {
+  display: block; padding: 8px 10px; font: 600 13px/1.4 var(--mono);
+  background: var(--sunken); border-radius: var(--radius); word-break: break-all;
+}
+.approval-note { margin: 8px 0 0; color: var(--dim); font-size: 12px; }
 #attach svg { color: var(--dim); }
 #attach.has { border-color: var(--accent); }
 #attach.has svg { color: var(--accent); }
@@ -1051,6 +1059,8 @@ header .prompt-pick #style { flex: 0 0 auto; }
       <button id="menu" class="icon" title="Model settings" aria-label="Model settings"></button>
       <button id="memoryBtn" class="icon" title="Project memory" aria-label="Project memory"></button>
       <button id="skillsBtn" class="icon" title="Skills" aria-label="Skills"></button>
+      <button id="approvalBtn" class="icon" title="Calls waiting for your approval"
+              aria-label="Calls waiting for your approval" hidden></button>
     </span>
     <span class="tools-aux">
       <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"></button>
@@ -3771,6 +3781,134 @@ function plainBlock(text) {
   return box;
 }
 
+// The approval gate: a mutating tool asks the user before it runs, and this
+// window is one of the places the answer is given. The server waits for the
+// answer, so a request that is never answered ends as a refusal on its own.
+
+// approvalShown is the request the one dialog of the page carries now.
+// approvalQueue holds the requests that arrived while that dialog was busy with
+// something else, in the order they arrived: a call the agent waits on must not
+// be lost behind an open panel.
+let approvalShown = null;
+const approvalQueue = [];
+
+// showPermission takes one request: the dialog is free, the call is drawn and
+// answered from it; the dialog is busy, the request waits in the queue and the
+// header badge counts it.
+function showPermission(data) {
+  if (!data || !data.request_id) return;
+  if (approvalShown || approvalQueue.length || $("modal").open) approvalQueue.push(data);
+  else approvalShown = data;
+  paintApprovalBadge();
+  if (approvalShown) drawApproval();
+}
+
+// settlePermission drops a request this window no longer owns: the answer came
+// from the server - from this window or from another one watching the same
+// project, or the call expired on its own - and the second pair of eyes has
+// nothing left to answer.
+function settlePermission(data) {
+  if (!data || !data.request_id) return;
+  const known = (approvalShown && approvalShown.request_id === data.request_id) ||
+    approvalQueue.some((item) => item.request_id === data.request_id);
+  if (!known) return;
+
+  if (approvalShown && approvalShown.request_id === data.request_id) {
+    approvalShown = null;
+    $("modal").close();
+    showNextApproval();
+    return;
+  }
+  dropApproval(data.request_id);
+}
+
+// answerPermission sends the decision and retires the request: the answer of the
+// first window stands, so this window stops asking about it. A refusal from the
+// server means the same - the call is no longer this window's to answer - so the
+// request leaves the dialog either way, and a dead modal is not left behind.
+function answerPermission(request, decision) {
+  command("answer_permission", { request_id: request.request_id, decision: decision }).then((r) => {
+    if (!r.success) meta("approval: " + r.error.code + ": " + r.error.message, "error");
+    else meta((decision.indexOf("allow") === 0 ? "allowed " : "refused ") + (request.title || request.tool));
+    dropApproval(request.request_id);
+    $("modal").close();
+    showNextApproval();
+  });
+}
+
+// drawApproval fills the dialog with the call the agent asks about: what runs,
+// the arguments in full, and the answers the server accepts. The answers come
+// from the request, so the page invents no decision of its own.
+function drawApproval() {
+  const request = approvalShown;
+  if (!request) return;
+
+  openPanel("Approval: " + request.tool, (body) => {
+    body.appendChild(mkText("code", "approval-call", request.title || request.tool));
+    if (request.args) body.appendChild(mkText("pre", "approval-args", JSON.stringify(request.args, null, 2)));
+
+    const actions = mk("div", "memory-actions");
+    (request.options || []).forEach((option) => {
+      const allows = option.kind && option.kind.indexOf("allow") === 0;
+      actions.appendChild(memoryButton(option.name, option.id,
+        () => answerPermission(request, option.id), allows ? "" : "danger"));
+    });
+    body.appendChild(actions);
+    body.appendChild(mkText("p", "approval-note", "Nothing runs until you allow it. Closing this dialog leaves the call waiting."));
+  });
+}
+
+// showNextApproval opens the request that waited longest.
+function showNextApproval() {
+  if (approvalShown || $("modal").open) return;
+  approvalShown = approvalQueue.shift() || null;
+  paintApprovalBadge();
+  if (approvalShown) drawApproval();
+}
+
+// reopenApproval is the click of the badge: a dialog the reader closed leaves its
+// call waiting, and the badge is how the window opens it again. A closed dialog
+// clears approvalShown from nothing, so the call drawn there is drawn again.
+function reopenApproval() {
+  if (!approvalShown) {
+    showNextApproval();
+
+    return;
+  }
+  if ($("modal").open) return;
+  drawApproval();
+}
+
+// dropApproval takes one request out of the queue and the dialog, and repaints
+// the badge that counts what is still waiting.
+function dropApproval(requestID) {
+  const at = approvalQueue.findIndex((item) => item.request_id === requestID);
+  if (at >= 0) approvalQueue.splice(at, 1);
+  if (approvalShown && approvalShown.request_id === requestID) approvalShown = null;
+  paintApprovalBadge();
+}
+
+// paintApprovalBadge counts the calls this window is holding the answer for. A
+// dialog the reader closed leaves a call waiting, and the badge is how the
+// window says so: without it an unanswered call is invisible.
+function paintApprovalBadge() {
+  const el = $("approvalBtn");
+  if (!el) return;
+  const waiting = approvalQueue.length + (approvalShown ? 1 : 0);
+  el.hidden = waiting === 0;
+
+  let badge = el.querySelector(".count");
+  if (!waiting) {
+    if (badge) badge.remove();
+    return;
+  }
+  if (!badge) {
+    badge = mk("span", "count");
+    el.appendChild(badge);
+  }
+  badge.textContent = String(waiting);
+}
+
 // The request inspector: the pre-flight analytics of the request the agent is about
 // to send. Every number is taken from the analysis report as the core measured it,
 // so the panel and the terminal read one measurement; the panel only draws it, and
@@ -4347,6 +4485,7 @@ function refreshState() {
       s.follow_up ? "queue " + s.follow_up : "",
       s.usage ? "tok " + (s.usage.prompt_tokens || 0) + "/" + (s.usage.completion_tokens || 0) : "",
     ].filter(Boolean).join("  |  ");
+  });
 }
 
 // paintModelSelect marks the model the agent runs on in the select of the settings
@@ -5646,6 +5785,10 @@ $("memoryBtn").appendChild(icon("brain"));
 // The skills of the project are a mark too: the book is the mark a skill carries
 // on its chip and on its card.
 $("skillsBtn").appendChild(icon("book"));
+// The approval gate is a mark too: the shield is the mark of a call the agent
+// will not run on its own. The button counts what waits and opens it again.
+$("approvalBtn").appendChild(icon("shield"));
+$("approvalBtn").onclick = reopenApproval;
 $("send").onclick = submit;
 // The @ popup owns the arrows, enter, tab and escape while it is open, and the
 // draft owns every other key: the popup takes a key only when it answers it.
@@ -5740,8 +5883,8 @@ function listen() {
   // event type is registered as a named listener.
   ["agent_start", "turn_start", "text_delta", "thinking_delta", "toolcall_delta",
    "message_end", "tool_start", "tool_update", "tool_end", "turn_end", "agent_end",
-   "agent_settled", "request_report", "speed_report", "queue_update",
-   "model_change", "project_change", "memory_inbox", "log"].forEach((type) => {
+   "model_change", "project_change", "memory_inbox", "log",
+   "permission_request", "permission_settled"].forEach((type) => {
     source.addEventListener(type, (event) => apply(JSON.parse(event.data)));
   });
 }
@@ -5849,6 +5992,14 @@ function apply(event) {
           $("modal").open && !memoryPane.querySelector(".memory-edit")) {
         drawMemoryTab(memoryPane);
       }
+      break;
+    case "permission_request":
+      // The agent is waiting on this window: nothing runs until the answer
+      // lands, so the modal opens over whatever the reader was doing.
+      showPermission(data);
+      break;
+    case "permission_settled":
+      settlePermission(data);
       break;
     default:
       break;

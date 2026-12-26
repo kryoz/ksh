@@ -653,12 +653,20 @@ header .prompt-pick #style { flex: 0 0 auto; }
 /* The attachment mark is a square like its neighbours of the footer, and its
    badge counts the pictures the draft carries. */
 #attach { position: relative; }
-#memoryBtn { position: relative; }
-#memoryBtn .count {
+#memoryBtn, #approvalBtn { position: relative; }
+#memoryBtn .count, #approvalBtn .count {
   position: absolute; top: -6px; right: -6px; min-width: 15px; padding: 0 3px;
   border-radius: 999px; background: var(--warn); color: var(--bg);
   font: 600 10px/15px var(--sans); text-align: center;
 }
+
+/* The approval modal: the call the agent asks about, and the note that says
+   the call stays waiting until the reader answers it. */
+.approval-call {
+  display: block; padding: 8px 10px; font: 600 13px/1.4 var(--mono);
+  background: var(--sunken); border-radius: var(--radius); word-break: break-all;
+}
+.approval-note { margin: 8px 0 0; color: var(--dim); font-size: 12px; }
 #attach svg { color: var(--dim); }
 #attach.has { border-color: var(--accent); }
 #attach.has svg { color: var(--accent); }

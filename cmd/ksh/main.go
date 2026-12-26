@@ -23,6 +23,7 @@ import (
 	"github.com/kryoz/ksh/internal/httpsrv"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/tools"
 	"github.com/kryoz/ksh/internal/transport"
 	"github.com/kryoz/ksh/internal/tui"
 )
@@ -38,6 +39,10 @@ type cli struct {
 	session string
 	cont    bool
 	lenient bool
+	// decorate is the tool decorator of the run: a server that asks the user
+	// before a mutating tool runs sets it before it builds its app, and every
+	// other run leaves it nil.
+	decorate func(root string) func(tools.Tool) tools.Tool
 }
 
 func main() {
@@ -162,11 +167,12 @@ func (c *cli) backendFlags() []string {
 
 func (c *cli) newApp() (*app.App, error) {
 	application, err := app.New(app.Options{
-		Root:        c.root,
-		ModelID:     c.model,
-		SessionPath: c.session,
-		Continue:    c.cont,
-		LenientVars: c.lenient,
+		Root:          c.root,
+		ModelID:       c.model,
+		SessionPath:   c.session,
+		Continue:      c.cont,
+		LenientVars:   c.lenient,
+		ToolDecorator: c.decorate,
 	})
 	if err != nil {
 		return nil, err
@@ -190,32 +196,45 @@ func printMCPReport(application *app.App) {
 // that reach its parts; the project switcher is the app for a client that owns
 // the process and switches in place, and the registry for a server that runs
 // many projects side by side.
-func serveDeps(application *app.App, switcher transport.ProjectSwitcher) transport.Deps {
+func serveDeps(application *app.App, switcher transport.ProjectSwitcher,
+	permissions transport.PermissionAnswerer) transport.Deps {
 	return transport.Deps{
-		Agent:    application.Agent,
-		Catalog:  projectCatalog{app: application},
-		Sessions: application,
-		RTK:      application,
-		Doctor:   application,
-		Research: application,
-		Compact:  application,
-		Files:    application,
-		Project:  switcher,
-		Settings: application,
-		Memory:   application,
-		Skills:   application,
-		Usage:    application,
-		Git:      application,
+		Agent:       application.Agent,
+		Catalog:     projectCatalog{app: application},
+		Sessions:    application,
+		RTK:         application,
+		Doctor:      application,
+		Research:    application,
+		Compact:     application,
+		Files:       application,
+		Project:     switcher,
+		Settings:    application,
+		Memory:      application,
+		Skills:      application,
+		Usage:       application,
+		Git:         application,
+		Permissions: permissions,
 	}
 }
 
 // serveProject wires one project into what the router routes to: its dispatcher
 // and the event fan-out of its agent. The hub is the only consumer of the agent's
 // event channel, so a project gets exactly one of them.
-func serveProject(ctx context.Context, application *app.App, switcher transport.ProjectSwitcher) *transport.Project {
+func serveProject(ctx context.Context, application *app.App, switcher transport.ProjectSwitcher,
+	gates *transport.PermissionSet) *transport.Project {
+	// The gate of this project answers through its dispatcher and reaches the
+	// clients through its agent: a server that runs many projects never answers
+	// one project's request through another's window.
+	var permissions transport.PermissionAnswerer
+	if gates != nil {
+		gate := gates.For(application.Root())
+		gate.Bind(application.Agent)
+		permissions = gate
+	}
+
 	return &transport.Project{
 		Root:       application.Root(),
-		Dispatcher: transport.NewDispatcher(serveDeps(application, switcher)),
+		Dispatcher: transport.NewDispatcher(serveDeps(application, switcher, permissions)),
 		Hub:        transport.NewHub(ctx, application.Agent.Events()),
 	}
 }
@@ -263,6 +282,7 @@ func (c *cli) serveCommand() *cobra.Command {
 		httpAddr  string
 		token     string
 		allowBash bool
+		approve   bool
 	)
 
 	cmd := &cobra.Command{
@@ -274,6 +294,14 @@ func (c *cli) serveCommand() *cobra.Command {
 				return err
 			}
 
+			// The gate is a web thing: a stdio client is a program the user
+			// started, and an approval modal has no window to open in.
+			var gates *transport.PermissionSet
+			if approve && !stdio {
+				gates = transport.NewPermissionSet()
+				c.decorate = gates.DecorateFor
+			}
+
 			// The server runs many projects. The one it started on carries the
 			// flags of the run, session file included; the registry adopts it, so
 			// a client that names its root addresses the running app and not a
@@ -283,14 +311,18 @@ func (c *cli) serveCommand() *cobra.Command {
 				return err
 			}
 
-			registry := app.NewRegistry(app.Options{ModelID: c.model, LenientVars: c.lenient})
+			registry := app.NewRegistry(app.Options{
+				ModelID:       c.model,
+				LenientVars:   c.lenient,
+				ToolDecorator: c.decorate,
+			})
 			registry.Adopt(application)
 			defer func() { _ = registry.Close() }()
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			base := serveProject(ctx, application, registry.Switcher(application.Root()))
+			base := serveProject(ctx, application, registry.Switcher(application.Root()), gates)
 			// The router lives as long as the server: a project it opens for one
 			// request keeps its event fan-out after that request is answered.
 			router := transport.NewRouter(ctx, application.Root(), func(life context.Context, root string) (*transport.Project, error) {
@@ -300,7 +332,7 @@ func (c *cli) serveCommand() *cobra.Command {
 				}
 				printMCPReport(opened)
 
-				return serveProject(life, opened, registry.Switcher(opened.Root())), nil
+				return serveProject(life, opened, registry.Switcher(opened.Root()), gates), nil
 			})
 			router.Seed(base)
 
@@ -349,7 +381,7 @@ func (c *cli) serveCommand() *cobra.Command {
 			// running project in place - and the switch reports where it went, which
 			// is what keeps a web window on the project it addressed.
 			server := transport.NewServer(
-				serveDeps(application, &localSwitch{app: application, registry: registry, router: router, base: base}),
+				serveDeps(application, &localSwitch{app: application, registry: registry, router: router, base: base}, nil),
 				base.Hub, os.Stdin, os.Stdout,
 			)
 			return server.Serve(ctx)
@@ -359,6 +391,8 @@ func (c *cli) serveCommand() *cobra.Command {
 	cmd.Flags().StringVar(&httpAddr, "http", "", "serve the web client on this address, e.g. 127.0.0.1:8787 (a bare serve listens on 0.0.0.0:8787)")
 	cmd.Flags().StringVar(&token, "token", "", "access token for the web client (generated when empty)")
 	cmd.Flags().BoolVar(&allowBash, "allow-bash", false, "let the web client run shell commands")
+	cmd.Flags().BoolVar(&approve, "approve", false,
+		"ask the web client for approval before a mutating tool runs (web transport only)")
 	return cmd
 }
 
@@ -379,9 +413,11 @@ func (c *cli) acpCommand() *cobra.Command {
 			// gate to the connection for the life of the run.
 			gate := acp.NewGate()
 			registry := app.NewRegistry(app.Options{
-				ModelID:       c.model,
-				LenientVars:   c.lenient,
-				ToolDecorator: gate.Decorate,
+				ModelID:     c.model,
+				LenientVars: c.lenient,
+				// One ACP connection serves one project, so the root the factory is
+				// asked for is the one the gate already answers.
+				ToolDecorator: func(string) func(tools.Tool) tools.Tool { return gate.Decorate },
 			})
 			defer func() { _ = registry.Close() }()
 
@@ -442,8 +478,9 @@ func (o *acpOpener) Open(ctx context.Context, cwd string, servers []acp.MCPServe
 	}
 
 	return acp.Project{
-		Root:       application.Root(),
-		Dispatcher: transport.NewDispatcher(serveDeps(application, nil)),
+		Root: application.Root(),
+		// The ACP connection asks through its own gate, not the web one.
+		Dispatcher: transport.NewDispatcher(serveDeps(application, nil, nil)),
 		Hub:        transport.NewHub(ctx, application.Agent.Events()),
 	}, nil
 }
