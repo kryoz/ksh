@@ -119,10 +119,26 @@ ACP-транспорт (`ksh acp`, `internal/acp`): JSON-RPC 2.0 по запис
 командует `prompt` и держит запрос открытым до `agent_settled`, `session/cancel`
 командует `abort`. События `text_delta`, `thinking_delta`, `tool_start`,
 `tool_update`, `tool_end` уходят уведомлениями `session/update`; прочие события
-на провод не выводятся. Агент заявляет версию 1, `loadSession: false`,
-`promptCapabilities.image: true` и `sessionCapabilities.options` (селектор
-модели: `session/options`, `configOptions` в `session/new`,
-`session/set_config_option`); всё остальное клиент считает неподдержанным.
+на провод не выводятся. Агент заявляет версию 1, `loadSession: true`,
+`promptCapabilities.image: true` и `sessionCapabilities` с `options`
+(селектор модели: `session/options`, `configOptions` в `session/new`,
+`session/set_config_option`), `list`, `resume`, `close` и `delete`:
+`session/list` отвечает семейство сессий проекта, `session/load` и
+`session/resume` переводят агента на файл через `resume_session`, причём
+`load` воспроизводит историю уведомлениями `session/update`, а `resume`
+отвечает молча; `session/delete` удаляет файл семейства, открытая сессия
+отказывается; `session/close` отменяет ход и освобождает идентификатор.
+Идентификатор сессии — непрозрачный хеш пути её файла: он стабилен между
+подключениями, поэтому `session/load` находит сессию и после перезапуска.
+Слэш-команды поверх ACP не исполняются, поэтому `available_commands_update`
+не отправляется. MCP-серверы клиента из `session/new`/`session/load`/`session/resume`
+вливаются в сборку проекта поверх конфигурации (только stdio, с проверкой
+имени и команды); опции сборки, включая декоратор инструментов и MCP клиента,
+App хранит и переиспользует при смене сессии и проекта, так что гейт не
+пропадает после `new_session` или `resume_session`. Решения разрешений
+`allow_always` и `reject_always` запоминаются на жизнь подключения и
+сбрасываются при новом связывании гейта. Всё остальное клиент считает
+неподдержанным.
 Одно подключение обслуживает один проект: второй `cwd` отказывается, а
 параллельный `session/prompt` отказывается ошибкой `-32602`, пока первый ход
 не завершился (ядро превратило бы его в steer).
@@ -132,7 +148,7 @@ ACP-транспорт (`ksh acp`, `internal/acp`): JSON-RPC 2.0 по запис
 `replace_match`, `insert`, `undo_last_change` спрашивают, остальные идут без
 вопроса), сохраняя `Name`, `Description` и `Schema`, так что каноничная
 сериализация схем и кэшируемый префикс не меняются. Перед выполнением агент
-шлёт запрос `session/request_permission` с опциями `allow_once` и `reject_once`
+шлёт запрос `session/request_permission` с опциями `allow_once`, `allow_always`, `reject_once` и `reject_always`
 только после того, как на провод ушёл `tool_call` этого вызова. Отказ пишется в
 результат хода как ошибка инструмента: инвариант «каждый вызов получает
 результат» сохраняется. Инструменты MCP-серверов присоединяются к реестру

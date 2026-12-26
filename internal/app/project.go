@@ -221,7 +221,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	// join the tool schema and their guidance rides in the tooling layer, so the
 	// tool set of the session has to be settled before the prefix is built. A
 	// server that does not come up is reported at the boundary and left out.
-	mcpServers, err := newMCP(globalDir, projectDir, absRoot)
+	mcpServers, err := newMCP(globalDir, projectDir, absRoot, opts.ExtraMCP)
 	if err != nil {
 		return nil, err
 	}
@@ -535,14 +535,27 @@ func newServers(globalDir, projectDir, root string, env []string) (*lsp.Manager,
 }
 
 // newMCP loads the MCP section and builds the manager of the project. The
-// servers are declared, never discovered: an empty section costs nothing.
-func newMCP(globalDir, projectDir, root string) (*mcp.Manager, error) {
+// servers are declared, never discovered: an empty section costs nothing. The
+// overrides of a client are merged last: an editor that names a server with
+// the same name replaces the configured one whole.
+func newMCP(globalDir, projectDir, root string, overrides []MCPServerOverride) (*mcp.Manager, error) {
 	configured, err := config.LoadMCP(
 		filepath.Join(globalDir, "config.json"),
 		filepath.Join(projectDir, "config.json"),
 	)
 	if err != nil {
 		return nil, err
+	}
+	for _, override := range overrides {
+		if configured.Servers == nil {
+			configured.Servers = map[string]mcp.ServerDef{}
+		}
+		configured.Servers[override.Name] = mcp.ServerDef{
+			Name:    override.Name,
+			Command: override.Command,
+			Args:    override.Args,
+			Env:     override.Env,
+		}
 	}
 
 	return mcp.NewManager(root, configured), nil

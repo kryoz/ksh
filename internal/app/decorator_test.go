@@ -3,6 +3,8 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/kryoz/ksh/internal/app"
@@ -78,4 +80,56 @@ func TestAppToolDecoratorWrapsEveryTool(t *testing.T) {
 			break
 		}
 	}
+}
+
+// assertToolsDecorated fails unless every tool in the registry is the wrapper.
+func assertToolsDecorated(t *testing.T, application *app.App) {
+	t.Helper()
+
+	registry := application.Agent.Tools()
+	for _, name := range registry.Names() {
+		tool, ok := registry.Get(name)
+		if !ok {
+			t.Fatalf("tool %q is listed and missing", name)
+		}
+		if _, marked := tool.(*markedTool); !marked {
+			t.Fatalf("tool %q = %T, want the decorator's wrapper", name, tool)
+		}
+	}
+}
+
+// TestAppKeepsBuildOptionsAcrossReopen pins that a session rotation and a
+// project switch rebuild the project with the options the app started with:
+// the permission gate must not drop out after /new or /resume.
+func TestAppKeepsBuildOptionsAcrossReopen(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	second := filepath.Join(t.TempDir(), "second")
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	writeProject(t, second, "demo")
+
+	application, err := app.New(app.Options{
+		Root: root,
+		ToolDecorator: func(tool tools.Tool) tools.Tool {
+			return &markedTool{Tool: tool}
+		},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	assertToolsDecorated(t, application)
+	if _, err := application.NewSession(); err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+	assertToolsDecorated(t, application)
+	if _, err := application.SetProject(second); err != nil {
+		t.Fatalf("SetProject() error = %v", err)
+	}
+	assertToolsDecorated(t, application)
 }

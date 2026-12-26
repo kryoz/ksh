@@ -46,6 +46,19 @@ type Options struct {
 	// build. A decorator must keep Name, Description and Schema and wrap
 	// Execute alone: the schema is part of the cached prefix.
 	ToolDecorator func(tools.Tool) tools.Tool
+	// ExtraMCP carries the MCP servers a client named on the session setup:
+	// an ACP editor hands its own servers over, and they are merged over the
+	// configuration of the project, a client entry winning a name collision.
+	ExtraMCP []MCPServerOverride
+}
+
+// MCPServerOverride is one client-named MCP server in the words the app
+// merges it in: a stdio command line with its environment.
+type MCPServerOverride struct {
+	Name    string
+	Command string
+	Args    []string
+	Env     map[string]string
 }
 
 // App owns the running agent and its parts. Agent and Todos are stable for the
@@ -54,8 +67,8 @@ type Options struct {
 type App struct {
 	Agent *core.Agent
 
-	// Todos holds the session todo list the todo tool reads and commits; it
-	// hydrates from the active session branch on every session switch, and from
+	// Todos holds the session todo list the todo tool reads and commits; the todo
+	// tool hydrates from the active session branch on every session switch, and from
 	// the session of every project a switch opens.
 	Todos *tools.TodoStore
 
@@ -67,11 +80,11 @@ type App struct {
 	// analyzer is the pre-flight hook the child runners of every project share.
 	analyzer core.Analyzer
 
-	// branch is the git branch of the project working tree, read for the state a
-	// client polls and cached for gitBranchTTL. branchRoot names the directory the
-	// cache was read from, so a project switch misses it. gitMu guards the three
-	// fields on its own: the git call must not run under the lock the transport
-	// reads the project by.
+	// build keeps the project options a reopen must reuse: the tool decorator,
+	// the client MCP servers and the flags of the run, without the session the
+	// first build opened.
+	build Options
+
 	gitMu      sync.Mutex
 	branch     string
 	branchRoot string
@@ -172,7 +185,9 @@ func New(opts Options) (*App, error) {
 	proj.wire(agent, analyzer)
 	recordProject(proj.globalDir, proj.root)
 
-	app := &App{Agent: agent, Todos: todos, proj: proj, analyzer: analyzer}
+	base := opts
+	base.Root, base.SessionPath, base.Continue = "", "", false
+	app := &App{Agent: agent, Todos: todos, proj: proj, analyzer: analyzer, build: base}
 	memoryHook.app = app
 	root.app = app
 

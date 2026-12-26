@@ -49,6 +49,14 @@ func NewRegistry(base Options) *Registry {
 // environment files to the process, so two projects must not open at once, and
 // two clients that name the same new root in one moment get one app, not two.
 func (r *Registry) Open(root string) (*App, error) {
+	return r.OpenWith(root, nil)
+}
+
+// OpenWith returns the app of root like Open does, but builds it over the
+// base options a caller amends first. A project that is open already ignores
+// the amendment: its configuration, MCP servers included, was settled when it
+// was built, and a rebuild would move the prefix under a running client.
+func (r *Registry) OpenWith(root string, amend func(*Options)) (*App, error) {
 	abs, err := resolveProject(root)
 	if err != nil {
 		return nil, err
@@ -63,6 +71,9 @@ func (r *Registry) Open(root string) (*App, error) {
 
 	opts := r.base
 	opts.Root = abs
+	if amend != nil {
+		amend(&opts)
+	}
 
 	application, err := New(opts)
 	if err != nil {

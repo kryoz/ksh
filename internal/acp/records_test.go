@@ -78,11 +78,12 @@ func TestRecordShapes(t *testing.T) {
 		{name: "initialize", v: initializeResult{
 			ProtocolVersion: protocolVersion,
 			AgentCapabilities: agentCapabilities{
+				LoadSession:        true,
 				PromptCapabilities: promptCapabilities{Image: true},
 			},
 			AgentInfo:   AgentInfo{Name: "ksh", Version: "dev"},
 			AuthMethods: []authMethod{},
-		}, want: `{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true},"mcpCapabilities":{},"sessionCapabilities":{"options":{}}},"agentInfo":{"name":"ksh","version":"dev"},"authMethods":[]}`},
+		}, want: `{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{},"sessionCapabilities":{"options":{},"list":{},"resume":{},"close":{},"delete":{}}},"agentInfo":{"name":"ksh","version":"dev"},"authMethods":[]}`},
 		{name: "new session", v: newSessionResult{SessionID: "s-1"}, want: `{"sessionId":"s-1"}`},
 		{name: "stopped", v: promptResult{StopReason: stopMaxTokens}, want: `{"stopReason":"max_tokens"}`},
 		{name: "success", v: response{JSONRPC: jsonRPCVersion, ID: json.RawMessage(`7`), Result: promptResult{StopReason: stopEndTurn}},
@@ -98,9 +99,11 @@ func TestRecordShapes(t *testing.T) {
 			ToolCall:  toolCall{ToolCallID: "c", Title: "bash: ls", Kind: kindExecute, Status: statusPending, RawInput: json.RawMessage(`{"command":"ls"}`)},
 			Options: []permissionOption{
 				{OptionID: optionAllowOnce, Name: "Allow", Kind: optionAllowOnce},
+				{OptionID: optionAllowAlways, Name: "Always allow", Kind: optionAllowAlways},
 				{OptionID: optionRejectOnce, Name: "Reject", Kind: optionRejectOnce},
+				{OptionID: optionRejectAlways, Name: "Always reject", Kind: optionRejectAlways},
 			},
-		}}, want: `{"jsonrpc":"2.0","id":"permission-1","method":"session/request_permission","params":{"sessionId":"s-1","toolCall":{"toolCallId":"c","title":"bash: ls","kind":"execute","status":"pending","rawInput":{"command":"ls"}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}`},
+		}}, want: `{"jsonrpc":"2.0","id":"permission-1","method":"session/request_permission","params":{"sessionId":"s-1","toolCall":{"toolCallId":"c","title":"bash: ls","kind":"execute","status":"pending","rawInput":{"command":"ls"}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"allow_always","name":"Always allow","kind":"allow_always"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"},{"optionId":"reject_always","name":"Always reject","kind":"reject_always"}]}}`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

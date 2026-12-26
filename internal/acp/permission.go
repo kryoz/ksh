@@ -31,15 +31,23 @@ var _ permissionTransport = (*Server)(nil)
 // Gate is the permission gate of the adapter: it wraps the mutating tools so
 // each of them asks the client before it runs. One gate serves one connection:
 // the server binds itself for the life of its Serve, and a gated call that
-// arrives with nobody bound is refused rather than run.
+// arrives with nobody bound is refused rather than run. The decisions the
+// client made always are remembered for the life of the connection; nothing
+// is written to disk.
 type Gate struct {
 	mu        sync.Mutex
 	transport permissionTransport
+	// allowed and rejected are the tools the client answered always for.
+	allowed  map[string]bool
+	rejected map[string]bool
 }
 
 // NewGate returns a gate no client is bound to yet.
 func NewGate() *Gate {
-	return &Gate{}
+	return &Gate{
+		allowed:  map[string]bool{},
+		rejected: map[string]bool{},
+	}
 }
 
 // Decorate implements app.Options.ToolDecorator: a mutating tool is wrapped,
@@ -59,6 +67,8 @@ func (g *Gate) bind(transport permissionTransport) {
 	defer g.mu.Unlock()
 
 	g.transport = transport
+	g.allowed = map[string]bool{}
+	g.rejected = map[string]bool{}
 }
 
 // unbind forgets the client: a question still waiting ends unanswered.
@@ -69,11 +79,20 @@ func (g *Gate) unbind() {
 	g.transport = nil
 }
 
-// ask puts the question to the bound client and reads the option it chose.
+// ask puts the question to the bound client and reads the option it chose. A
+// decision the client made always answers the next call of the same tool
+// without a question.
 func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool, error) {
 	g.mu.Lock()
 	transport := g.transport
+	allowed, rejected := g.allowed[name], g.rejected[name]
 	g.mu.Unlock()
+	if rejected {
+		return false, nil
+	}
+	if allowed {
+		return true, nil
+	}
 	if transport == nil {
 		return false, errors.New("no client is connected to answer the permission request")
 	}
@@ -82,11 +101,33 @@ func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool
 	if err != nil {
 		return false, fmt.Errorf("asking the client for permission: %w", err)
 	}
+	switch {
+	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionAllowAlways:
+		g.remember(name, true)
+
+		return true, nil
+	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionRejectAlways:
+		g.remember(name, false)
+
+		return false, nil
+	}
 	// Only an explicit allow_once runs the tool. A cancelled question, an
 	// unknown option id or a refusal all leave it unrun.
-	allowed := outcome.Outcome == outcomeSelected && outcome.OptionID == optionAllowOnce
+	allowed = outcome.Outcome == outcomeSelected && outcome.OptionID == optionAllowOnce
 
 	return allowed, nil
+}
+
+// remember stores the answer the client gave always for one tool.
+func (g *Gate) remember(name string, allowed bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if allowed {
+		g.allowed[name] = true
+	} else {
+		g.rejected[name] = true
+	}
 }
 
 // gatedTool is a mutating tool behind the permission gate.

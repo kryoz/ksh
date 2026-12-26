@@ -12,13 +12,12 @@ import (
 
 // JSON-RPC 2.0 error codes the adapter answers with.
 const (
-	codeParseError       = -32700
-	codeInvalidRequest   = -32600
-	codeMethodNotFound   = -32601
-	codeInvalidParams    = -32602
-	codeInternal         = -32603
-	codeUnknownSession   = -32002
-	codeRequestCancelled = -32800
+	codeParseError     = -32700
+	codeInvalidRequest = -32600
+	codeMethodNotFound = -32601
+	codeInvalidParams  = -32602
+	codeInternal       = -32603
+	codeUnknownSession = -32002
 )
 
 // jsonRPCVersion is the envelope version of every record.
@@ -38,6 +37,11 @@ const (
 	methodRequestPermission = "session/request_permission"
 	methodSetConfigOption   = "session/set_config_option"
 	methodSessionOptions    = "session/options"
+	methodSessionList       = "session/list"
+	methodSessionLoad       = "session/load"
+	methodSessionResume     = "session/resume"
+	methodSessionDelete     = "session/delete"
+	methodSessionClose      = "session/close"
 )
 
 // Stop reasons of a session/prompt answer.
@@ -52,6 +56,7 @@ const (
 const (
 	updateAgentMessage = "agent_message_chunk"
 	updateAgentThought = "agent_thought_chunk"
+	updateUserMessage  = "user_message_chunk"
 	updateToolCall     = "tool_call"
 	updateToolCallUpd  = "tool_call_update"
 )
@@ -81,10 +86,12 @@ const (
 
 // Permission option kinds and outcome shapes.
 const (
-	optionAllowOnce  = "allow_once"
-	optionRejectOnce = "reject_once"
-	outcomeSelected  = "selected"
-	outcomeCancelled = "cancelled"
+	optionAllowOnce    = "allow_once"
+	optionRejectOnce   = "reject_once"
+	optionAllowAlways  = "allow_always"
+	optionRejectAlways = "reject_always"
+	outcomeSelected    = "selected"
+	outcomeCancelled   = "cancelled"
 )
 
 // AgentInfo names the agent in the initialize answer.
@@ -152,12 +159,6 @@ type agentCapabilities struct {
 	SessionCapabilities sessionCapabilities `json:"sessionCapabilities"`
 }
 
-// sessionCapabilities states the session features the adapter supports. Only
-// the options of the model selector are advertised; everything else is read
-// by a client as unsupported.
-type sessionCapabilities struct {
-	Options struct{} `json:"options"`
-}
 type authMethod struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -172,10 +173,9 @@ type initializeResult struct {
 }
 
 type newSessionParams struct {
-	Cwd          string            `json:"cwd"`
-	McpServers   []json.RawMessage `json:"mcpServers"`
-	ConfigValues []configValue     `json:"configOptions,omitempty"` // the wire name is fixed by the protocol
-	ClientInfo   json.RawMessage   `json:"clientInfo"`
+	Cwd          string          `json:"cwd"`
+	McpServers   []mcpServerSpec `json:"mcpServers"`
+	ConfigValues []configValue   `json:"configOptions,omitempty"` // the wire name is fixed by the protocol
 }
 
 type newSessionResult struct {
@@ -195,7 +195,6 @@ const (
 type configValue struct {
 	ConfigID string `json:"configId"`
 	Value    string `json:"value"`
-	Type     string `json:"type,omitempty"`
 }
 
 // setConfigOptionParams is the call that changes one option of a session.
@@ -203,7 +202,6 @@ type setConfigOptionParams struct {
 	SessionID string `json:"sessionId"`
 	ConfigID  string `json:"configId"`
 	Value     string `json:"value"`
-	Type      string `json:"type,omitempty"`
 }
 
 // setConfigOptionResult answers with the complete option state, as the
@@ -444,4 +442,76 @@ func decodeParams(raw json.RawMessage, dst any) *rpcError {
 	}
 
 	return nil
+}
+
+// sessionCapabilities states the session features the adapter supports. The
+// options of the model selector, listing, loading, resuming, deleting and
+// closing are advertised; set_title and additionalDirectories are not.
+type sessionCapabilities struct {
+	Options struct{} `json:"options"`
+	List    struct{} `json:"list"`
+	Resume  struct{} `json:"resume"`
+	Close   struct{} `json:"close"`
+	Delete  struct{} `json:"delete"`
+}
+
+// mcpServerSpec is one server a client sends with session/new, session/load
+// or session/resume. Only the stdio transport is supported: the manager of
+// the project starts commands, and an http or sse entry is ignored.
+type mcpServerSpec struct {
+	Type    string        `json:"type,omitempty"`
+	Name    string        `json:"name"`
+	Command string        `json:"command"`
+	Args    []string      `json:"args"`
+	Env     []envVariable `json:"env"`
+	URL     string        `json:"url,omitempty"`
+	Headers []envVariable `json:"headers,omitempty"`
+}
+
+// envVariable is one environment variable or header of a server spec.
+type envVariable struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// sessionListParams asks for the sessions of a project. The cursor is refused:
+// the adapter returns the whole family in one answer and never issues one.
+type sessionListParams struct {
+	Cwd    string `json:"cwd,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// sessionInfo is one session of a list answer: the id a session/load names,
+// the title a picker shows and when the conversation was last touched.
+type sessionInfo struct {
+	SessionID string      `json:"sessionId"`
+	Cwd       string      `json:"cwd"`
+	Title     string      `json:"title,omitempty"`
+	UpdatedAt string      `json:"updatedAt,omitempty"`
+	Meta      sessionMeta `json:"_meta,omitempty"`
+}
+
+// sessionMeta is the agent-specific part of a SessionInfo.
+type sessionMeta struct {
+	MessageCount int `json:"messageCount,omitempty"`
+}
+
+type sessionListResult struct {
+	Sessions []sessionInfo `json:"sessions"`
+}
+
+// setupParams is the shared shape of session/load and session/resume: which
+// session, on which directory, with which client MCP servers and which initial
+// config option values. session/load replays the history, session/resume does
+// not.
+type setupParams struct {
+	SessionID    string          `json:"sessionId"`
+	Cwd          string          `json:"cwd"`
+	McpServers   []mcpServerSpec `json:"mcpServers"`
+	ConfigValues []configValue   `json:"configOptions,omitempty"`
+}
+
+// setupResult answers with the option state the session starts from.
+type setupResult struct {
+	ConfigOptions []sessionConfig `json:"configOptions,omitempty"`
 }

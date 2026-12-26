@@ -2,10 +2,15 @@ package acp
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+
 	"github.com/kryoz/ksh/internal/protocol"
+	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/transport"
 )
 
@@ -18,11 +23,13 @@ type Project struct {
 }
 
 // Opener opens the project of a directory: its configuration, prompt, tools
-// and a fresh session, built the way a `ksh` started there builds them. It is
-// the app registry, injected so the adapter does not import the app. The
-// context bounds the life of the event fan-out the project returns.
+// and a fresh session, built the way a `ksh` started there builds them. The
+// servers are the MCP servers the client named on the setup call, merged into
+// the configuration of the project. It is the app registry, injected so the
+// adapter does not import the app. The context bounds the life of the event
+// fan-out the project returns.
 type Opener interface {
-	Open(ctx context.Context, cwd string) (Project, error)
+	Open(ctx context.Context, cwd string, servers []MCPServer) (Project, error)
 }
 
 // turn is one open session/prompt: what answers it and how the run ended.
@@ -30,6 +37,8 @@ type Opener interface {
 type turn struct {
 	// done carries the stop reason to the goroutine holding the request open.
 	done chan turnOutcome
+	// finished closes once the turn no longer answers: session/close waits on it.
+	finished chan struct{}
 	// cancelled is set by session/cancel before the run settles.
 	cancelled bool
 	// lastStop is the stop reason of the last turn_end of the run.
@@ -48,7 +57,12 @@ type turnOutcome struct {
 
 // newTurn returns an open turn.
 func newTurn() *turn {
-	return &turn{done: make(chan turnOutcome, 1)}
+	return &turn{done: make(chan turnOutcome, 1), finished: make(chan struct{})}
+}
+
+// finish wakes a session/close waiting on the turn to settle.
+func (t *turn) finish() {
+	close(t.finished)
 }
 
 // stopReason names why the run ended, in the words of ACP.
@@ -66,15 +80,95 @@ func (t *turn) stopReason() string {
 	return stopEndTurn
 }
 
-// newSessionID returns an opaque session id: a random name that tells nothing
-// about the file it maps to.
-func newSessionID() (string, error) {
-	buf := make([]byte, 8)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
+// sessionIDForPath returns the opaque id of a session file: a hash of its
+// canonical path, so every connection names the same file by the same id and a
+// client can load a session it kept from an earlier run.
+func sessionIDForPath(path string) string {
+	sum := sha256.Sum256([]byte(filepath.Clean(path)))
+
+	return "s-" + hex.EncodeToString(sum[:12])
+}
+
+// MCPServer is one stdio server a client asked the project to connect: the
+// shape the opener receives, before the app maps it onto its manager.
+type MCPServer struct {
+	Name    string
+	Command string
+	Args    []string
+	Env     map[string]string
+}
+
+// mcpSpecs folds the server specs of a setup call onto the servers the opener
+// gets. Only the stdio transport is supported: an http or sse entry is
+// ignored, because the manager of the project starts commands and nothing
+// else.
+func mcpSpecs(specs []mcpServerSpec) ([]MCPServer, []string) {
+	var servers []MCPServer
+	var skipped []string
+	for i, spec := range specs {
+		if spec.Type != "" && spec.Type != "stdio" {
+			skipped = append(skipped, fmt.Sprintf("mcpServers[%d] %q: transport %q is not supported, only stdio is", i, spec.Name, spec.Type))
+			continue
+		}
+		if strings.TrimSpace(spec.Name) == "" {
+			skipped = append(skipped, fmt.Sprintf("mcpServers[%d]: name is required", i))
+			continue
+		}
+		if strings.TrimSpace(spec.Command) == "" {
+			skipped = append(skipped, fmt.Sprintf("mcpServers[%d] %q: command is required", i, spec.Name))
+			continue
+		}
+		server := MCPServer{Name: spec.Name, Command: spec.Command, Args: spec.Args}
+		for _, variable := range spec.Env {
+			if strings.TrimSpace(variable.Name) == "" {
+				skipped = append(skipped, fmt.Sprintf("mcpServers[%d] %q: an env variable needs a name", i, spec.Name))
+				continue
+			}
+			if server.Env == nil {
+				server.Env = map[string]string{}
+			}
+			server.Env[variable.Name] = variable.Value
+		}
+		servers = append(servers, server)
 	}
 
-	return "s-" + hex.EncodeToString(buf), nil
+	return servers, skipped
+}
+
+// replayFor maps one recorded message onto the session updates a session/load
+// replays: the words of the user, the thinking and the answer of the agent,
+// and the tool calls with their results. Images of the history are skipped:
+// a replay carries pixels no endpoint re-reads, and the text is what the
+// conversation reads by.
+func replayFor(msg provider.Message, root string) []any {
+	var updates []any
+	switch msg.Role {
+	case provider.RoleUser:
+		if msg.Content != "" {
+			updates = append(updates, chunkUpdate{SessionUpdate: updateUserMessage, Content: textBlock{Type: blockText, Text: msg.Content}})
+		}
+	case provider.RoleAssistant:
+		if msg.Thinking != "" {
+			updates = append(updates, chunkUpdate{SessionUpdate: updateAgentThought, Content: textBlock{Type: blockText, Text: msg.Thinking}})
+		}
+		if msg.Content != "" {
+			updates = append(updates, chunkUpdate{SessionUpdate: updateAgentMessage, Content: textBlock{Type: blockText, Text: msg.Content}})
+		}
+		for _, call := range msg.ToolCalls {
+			callUpdate := toolCallUpdate{SessionUpdate: updateToolCall, toolCall: describe(call.Name, json.RawMessage(call.Args), root)}
+			callUpdate.ToolCallID = call.ID
+			callUpdate.Status = statusInProgress
+			updates = append(updates, callUpdate)
+		}
+	case provider.RoleTool:
+		call := toolCall{ToolCallID: msg.ToolCallID, Status: statusCompleted}
+		if msg.Content != "" {
+			call.Content = []toolContent{{Type: blockContent, Content: textBlock{Type: blockText, Text: msg.Content}}}
+		}
+		updates = append(updates, toolCallUpdate{SessionUpdate: updateToolCallUpd, toolCall: call})
+	}
+
+	return updates
 }
 
 // updateFor maps one event of the agent onto the session update it becomes,

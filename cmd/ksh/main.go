@@ -409,14 +409,31 @@ type acpOpener struct {
 
 // Open implements acp.Opener. One connection opens one project: a second call
 // is refused rather than building a second hub on the agent's event channel.
-func (o *acpOpener) Open(ctx context.Context, cwd string) (acp.Project, error) {
+// The client MCP servers ride into the first build; a project that is open
+// already keeps its servers, because a rebuild would move the prefix.
+func (o *acpOpener) Open(ctx context.Context, cwd string, servers []acp.MCPServer) (acp.Project, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.opened {
+		if len(servers) > 0 {
+			_, _ = fmt.Fprintf(o.errOut, "ksh acp: the project is open already; %d client mcpServers were not applied\n", len(servers))
+		}
+
 		return acp.Project{}, fmt.Errorf("the project of this connection is already open")
 	}
 	o.opened = true
-	application, err := o.registry.Open(cwd)
+	overrides := make([]app.MCPServerOverride, 0, len(servers))
+	for _, server := range servers {
+		overrides = append(overrides, app.MCPServerOverride{
+			Name:    server.Name,
+			Command: server.Command,
+			Args:    server.Args,
+			Env:     server.Env,
+		})
+	}
+	application, err := o.registry.OpenWith(cwd, func(opts *app.Options) {
+		opts.ExtraMCP = overrides
+	})
 	if err != nil {
 		return acp.Project{}, err
 	}

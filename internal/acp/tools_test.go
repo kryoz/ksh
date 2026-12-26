@@ -40,6 +40,22 @@ func (f *fakeTransport) requestPermission(ctx context.Context, name string, args
 	return permissionOutcome{}, ctx.Err()
 }
 
+// scriptedTransport answers permission questions from a fixed list.
+type scriptedTransport struct {
+	outcomes []permissionOutcome
+	asked    int
+}
+
+func (s *scriptedTransport) requestPermission(ctx context.Context, name string, args json.RawMessage) (permissionOutcome, error) {
+	if s.asked >= len(s.outcomes) {
+		return permissionOutcome{Outcome: outcomeCancelled}, nil
+	}
+	outcome := s.outcomes[s.asked]
+	s.asked++
+
+	return outcome, nil
+}
+
 func TestToolKind(t *testing.T) {
 	t.Parallel()
 
@@ -175,6 +191,61 @@ func TestGateWithoutClient(t *testing.T) {
 	result, err = tool.Execute(ctx, nil, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("a turn cancelled under the question = %+v %v, want the context error", result, err)
+	}
+}
+
+// TestGateAlwaysDecisions pins the remembered answers: allow_always and
+// reject_always answer the next call of the same tool without a question, and
+// a new connection starts clean.
+func TestGateAlwaysDecisions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		option  string
+		wantRan int
+	}{
+		{name: "allow_always", option: optionAllowAlways, wantRan: 2},
+		{name: "reject_always", option: optionRejectAlways, wantRan: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gate := NewGate()
+			transport := &scriptedTransport{outcomes: []permissionOutcome{{Outcome: outcomeSelected, OptionID: test.option}}}
+			gate.bind(transport)
+			base := &stubTool{name: "write"}
+			tool := gate.Decorate(base).(*gatedTool)
+
+			for i := 0; i < 2; i++ {
+				result, err := tool.Execute(context.Background(), nil, nil)
+				if err != nil {
+					t.Fatalf("Execute() error = %v", err)
+				}
+				if test.wantRan > 0 && result.IsError {
+					t.Fatalf("Execute() = %+v, want it to run", result)
+				}
+				if test.wantRan == 0 && !result.IsError {
+					t.Fatalf("Execute() = %+v, want the refusal", result)
+				}
+			}
+			if base.ran != test.wantRan {
+				t.Fatalf("tool ran %d times, want %d", base.ran, test.wantRan)
+			}
+			if transport.asked != 1 {
+				t.Fatalf("asked %d times, want one question", transport.asked)
+			}
+
+			// A new connection asks again instead of inheriting the answer.
+			gate.unbind()
+			next := &scriptedTransport{outcomes: []permissionOutcome{{Outcome: outcomeSelected, OptionID: optionAllowOnce}}}
+			gate.bind(next)
+			if _, err := tool.Execute(context.Background(), nil, nil); err != nil {
+				t.Fatalf("Execute() on a new connection error = %v", err)
+			}
+			if next.asked != 1 {
+				t.Fatalf("a new connection asked %d times, want 1", next.asked)
+			}
+		})
 	}
 }
 

@@ -115,7 +115,11 @@ func projectReport(root string, proj *project, modelID string) (json.RawMessage,
 func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*project, error) {
 	// The project being left keeps its environment: a project carries its env
 	// files as data, so building the new one cannot take a key out from under it.
-	proj, err := buildProject(Options{Root: root, SessionPath: sessionPath}, a.Todos)
+	opts := a.build
+	opts.Root = root
+	opts.SessionPath = sessionPath
+	opts.Continue = false
+	proj, err := buildProject(opts, a.Todos)
 	if err != nil {
 		return nil, err
 	}

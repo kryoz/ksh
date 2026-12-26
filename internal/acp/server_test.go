@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,7 +133,7 @@ func (c *catalog) List() []provider.Model {
 	return append([]provider.Model(nil), c.models...)
 }
 
-func (o *opener) Open(ctx context.Context, cwd string) (Project, error) {
+func (o *opener) Open(ctx context.Context, cwd string, _ []MCPServer) (Project, error) {
 	o.roots = append(o.roots, cwd)
 
 	return Project{
@@ -173,12 +174,55 @@ func (r *rotator) NewSession() (string, error) {
 }
 
 func (r *rotator) ListSessions() ([]session.Summary, error) {
-	return nil, errors.New("not wired")
+	entries, err := os.ReadDir(r.dir)
+	if err != nil {
+		return nil, err
+	}
+	var summaries []session.Summary
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		summaries = append(summaries, session.Summary{
+			Path:       filepath.Join(r.dir, entry.Name()),
+			Name:       entry.Name(),
+			ModifiedAt: info.ModTime(),
+		})
+	}
+
+	return summaries, nil
 }
 
-func (r *rotator) ResumeSession(string) (string, error) { return "", errors.New("not wired") }
+func (r *rotator) ResumeSession(path string) (string, error) {
+	sess, err := session.Open(path)
+	if err != nil {
+		return "", err
+	}
+	previous, ok := r.agent.TrySetSession(sess)
+	if !ok {
+		_ = sess.Close()
 
-func (r *rotator) DeleteSession(string) (string, error) { return "", errors.New("not wired") }
+		return "", errors.New("a turn is running")
+	}
+	_ = previous.Close()
+
+	return path, nil
+}
+
+func (r *rotator) DeleteSession(path string) (string, error) {
+	if r.agent.Session() != nil && r.agent.Session().Path() == path {
+		return "", errors.New("the open session is refused")
+	}
+	if err := os.Remove(path); err != nil {
+		return "", err
+	}
+
+	return path, nil
+}
 
 func (r *rotator) DeleteSessions() (int, error) { return 0, errors.New("not wired") }
 
@@ -210,8 +254,14 @@ type rig struct {
 func startRig(t *testing.T, turns [][]provider.Event) *rig {
 	t.Helper()
 
-	dir := t.TempDir()
-	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
+	return startRigIn(t, t.TempDir(), "session.jsonl", turns)
+}
+
+// startRigIn builds a rig on the given directory and session file.
+func startRigIn(t *testing.T, dir, sessionFile string, turns [][]provider.Event) *rig {
+	t.Helper()
+
+	sess, err := session.Open(filepath.Join(dir, sessionFile))
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
 	}
@@ -526,8 +576,14 @@ func (c *client) waitPermission() (string, requestPermissionParams) {
 		if err := json.Unmarshal(msg.Params, &params); err != nil {
 			c.t.Fatalf("request_permission params = %s: %v", msg.Params, err)
 		}
-		if len(params.Options) != 2 || params.Options[0].OptionID != optionAllowOnce || params.Options[1].OptionID != optionRejectOnce {
-			c.t.Fatalf("permission options = %+v, want allow_once and reject_once", params.Options)
+		want := []permissionOption{
+			{OptionID: optionAllowOnce, Name: "Allow", Kind: optionAllowOnce},
+			{OptionID: optionAllowAlways, Name: "Always allow", Kind: optionAllowAlways},
+			{OptionID: optionRejectOnce, Name: "Reject", Kind: optionRejectOnce},
+			{OptionID: optionRejectAlways, Name: "Always reject", Kind: optionRejectAlways},
+		}
+		if !reflect.DeepEqual(params.Options, want) {
+			c.t.Fatalf("permission options = %+v, want the four once and always options", params.Options)
 		}
 
 		return id, params
@@ -586,7 +642,7 @@ func TestServerInitialize(t *testing.T) {
 	if result.ProtocolVersion != protocolVersion {
 		t.Fatalf("protocolVersion = %d, want %d", result.ProtocolVersion, protocolVersion)
 	}
-	want := `"agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":true},"mcpCapabilities":{},"sessionCapabilities":{"options":{}}}`
+	want := `"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{},"sessionCapabilities":{"options":{},"list":{},"resume":{},"close":{},"delete":{}}}`
 	if !bytes.Contains(response.Result, []byte(want)) {
 		t.Fatalf("capabilities = %s, want %s", response.Result, want)
 	}
@@ -598,7 +654,7 @@ func TestServerInitialize(t *testing.T) {
 	if got := rig.client.waitResponse("3"); got.Error == nil || got.Error.Code != codeInvalidRequest {
 		t.Fatalf("second initialize = %+v, want -32600", got.Error)
 	}
-	for _, method := range []string{"session/load", "fs/read_text_file", "terminal/create", "session/mode/set"} {
+	for _, method := range []string{"fs/read_text_file", "terminal/create", "session/mode/set"} {
 		rig.client.send(map[string]any{"jsonrpc": "2.0", "id": method, "method": method})
 		if got := rig.client.waitResponse(`"` + method + `"`); got.Error == nil || got.Error.Code != codeMethodNotFound {
 			t.Fatalf("%s = %+v, want -32601", method, got.Error)
@@ -622,8 +678,8 @@ func TestServerInitialize(t *testing.T) {
 		t.Fatalf("an envelope without a method = %+v, want -32600", got.Error)
 	}
 	// A notification the agent does not know is dropped without an answer.
-	rig.client.sendLine(`{"jsonrpc":"2.0","method":"session/set_config_option","params":{}}`)
-	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 33, "method": "session/list"})
+	rig.client.sendLine(`{"jsonrpc":"2.0","method":"session/set_title","params":{}}`)
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 33, "method": "session/set_title"})
 	if got := rig.client.waitResponse("33"); got.Error == nil || got.Error.Code != codeMethodNotFound {
 		t.Fatalf("a request after an unknown notification = %+v, want -32601 on a live connection", got.Error)
 	}
@@ -843,13 +899,13 @@ func TestServerPermissionAnswers(t *testing.T) {
 		answer func(c *client, id string)
 	}{
 		{name: "error response", answer: func(c *client, id string) {
-			c.send(map[string]any{"jsonrpc": jsonRPCVersion, "id": id, "error": map[string]any{"code": codeRequestCancelled, "message": "cancelled"}})
+			c.send(map[string]any{"jsonrpc": jsonRPCVersion, "id": id, "error": map[string]any{"code": -32800, "message": "cancelled"}})
 		}},
 		{name: "cancelled outcome", answer: func(c *client, id string) {
 			c.send(map[string]any{"jsonrpc": jsonRPCVersion, "id": id, "result": map[string]any{"outcome": outcomeCancelled}})
 		}},
 		{name: "unknown option", answer: func(c *client, id string) {
-			c.send(map[string]any{"jsonrpc": jsonRPCVersion, "id": id, "result": map[string]any{"outcome": outcomeSelected, "optionId": "allow_always"}})
+			c.send(map[string]any{"jsonrpc": jsonRPCVersion, "id": id, "result": map[string]any{"outcome": outcomeSelected, "optionId": "bogus"}})
 		}},
 		{name: "malformed result", answer: func(c *client, id string) {
 			c.send(map[string]any{"jsonrpc": jsonRPCVersion, "id": id, "result": "yes"})
@@ -1085,4 +1141,224 @@ func event(t *testing.T, typ string, data any) protocol.Event {
 	}
 
 	return *built
+}
+
+// TestServerSessionLifecycle covers the stage-2 session methods: the list
+// answers the family and refuses another cwd, a load replays the conversation
+// before it answers, a resume answers without the replay, the open session is
+// refused to delete, and a close frees the id.
+func TestServerSessionLifecycle(t *testing.T) {
+	rig := startRig(t, [][]provider.Event{textTurn("answer", "stop")})
+	rig.mustInitialize()
+	dir := rig.dir
+	sessionID := rig.mustSession(dir)
+	// A turn writes history into the session file, so a load has a story.
+	rig.client.prompt(10, sessionID, "say it")
+	if got := rig.client.waitChunk(updateAgentMessage); got != "answer" {
+		t.Fatalf("agent chunk = %q, want answer", got)
+	}
+	if got := rig.client.waitResponse("10"); got.Error != nil {
+		t.Fatalf("prompt error = %+v", got.Error)
+	}
+
+	// The list answers the family with the id the connection issued.
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": "list", "method": methodSessionList, "params": map[string]any{"cwd": dir}})
+	response := rig.client.waitResponse(`"list"`)
+	if response.Error != nil {
+		t.Fatalf("session/list error = %+v", response.Error)
+	}
+	var listed sessionListResult
+	if err := json.Unmarshal(response.Result, &listed); err != nil {
+		t.Fatalf("session/list result = %s", response.Result)
+	}
+	if len(listed.Sessions) == 0 || listed.Sessions[0].SessionID != sessionID || listed.Sessions[0].Cwd != dir {
+		t.Fatalf("sessions = %+v, want the open session of %s", listed.Sessions, dir)
+	}
+
+	// A list for another cwd is refused: one connection serves one project.
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": "list-other", "method": methodSessionList, "params": map[string]any{"cwd": t.TempDir()}})
+	if got := rig.client.waitResponse(`"list-other"`); got.Error == nil || got.Error.Code != codeInvalidParams {
+		t.Fatalf("session/list for another cwd = %+v, want -32602", got.Error)
+	}
+
+	// A load replays the conversation: the user line, then the answer.
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": "load", "method": methodSessionLoad,
+		"params": map[string]any{"sessionId": sessionID, "cwd": dir}})
+	if got := rig.client.waitChunk(updateUserMessage); got != "say it" {
+		t.Fatalf("replayed user chunk = %q, want the prompt", got)
+	}
+	if got := rig.client.waitChunk(updateAgentMessage); got != "answer" {
+		t.Fatalf("replayed agent chunk = %q, want the answer", got)
+	}
+	if got := rig.client.waitResponse(`"load"`); got.Error != nil {
+		t.Fatalf("session/load error = %+v", got.Error)
+	}
+
+	// A resume answers without the replay.
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": "resume", "method": methodSessionResume,
+		"params": map[string]any{"sessionId": sessionID, "cwd": dir}})
+	if got := rig.client.waitResponse(`"resume"`); got.Error != nil {
+		t.Fatalf("session/resume error = %+v", got.Error)
+	}
+
+	// The open session is refused to delete.
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": "delete", "method": methodSessionDelete, "params": map[string]any{"sessionId": sessionID}})
+	if got := rig.client.waitResponse(`"delete"`); got.Error == nil || got.Error.Code != codeInvalidParams {
+		t.Fatalf("session/delete of the open session = %+v, want -32602", got.Error)
+	}
+
+	// A close frees the session: a prompt on it is unknown from then on.
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": "close", "method": methodSessionClose, "params": map[string]any{"sessionId": sessionID}})
+	if got := rig.client.waitResponse(`"close"`); got.Error != nil {
+		t.Fatalf("session/close error = %+v", got.Error)
+	}
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": "close-again", "method": methodSessionClose, "params": map[string]any{"sessionId": sessionID}})
+	if got := rig.client.waitResponse(`"close-again"`); got.Error != nil {
+		t.Fatalf("a second session/close error = %+v, want the idempotent empty answer", got.Error)
+	}
+	rig.client.prompt(11, sessionID, "again")
+	if got := rig.client.waitResponse("11"); got.Error == nil || got.Error.Code != codeUnknownSession {
+		t.Fatalf("prompt on a closed session = %+v, want -32002", got.Error)
+	}
+}
+
+// TestServerAlwaysPermissions pins the remembered permission answers: after
+// allow_always the next call of the same tool runs without a second question.
+func TestServerAlwaysPermissions(t *testing.T) {
+	rig := startRig(t, [][]provider.Event{
+		toolTurn(callArgs{ID: "call-1", Name: "write", Args: map[string]any{"path": "one.txt", "content": "x"}}),
+		toolTurn(callArgs{ID: "call-2", Name: "write", Args: map[string]any{"path": "two.txt", "content": "y"}}),
+		textTurn("done", "stop"),
+	})
+	rig.mustInitialize()
+	sessionID := rig.mustSession(rig.dir)
+	rig.client.prompt(30, sessionID, "write twice")
+	rig.client.waitUpdate(updateToolCall)
+	requestID, _ := rig.client.waitPermission()
+	rig.client.answer(requestID, optionAllowAlways)
+
+	if call := rig.client.waitUpdate(updateToolCall); call.ToolCallID != "call-2" {
+		t.Fatalf("second tool_call = %+v, want call-2 without a second question", call)
+	}
+	if got := rig.client.waitResponse("30"); got.Error != nil {
+		t.Fatalf("prompt error = %+v", got.Error)
+	}
+	if data, err := os.ReadFile(filepath.Join(rig.dir, "two.txt")); err != nil || string(data) != "y" {
+		t.Fatalf("the second write did not land: %q %v", data, err)
+	}
+}
+
+// TestServerCancelImmediately pins that a cancel sent right behind the prompt
+// stops the run: the prompt is dispatched before the next record is read.
+func TestServerCancelImmediately(t *testing.T) {
+	rig := startRig(t, [][]provider.Event{
+		toolTurn(callArgs{ID: "call-1", Name: "bash", Args: map[string]any{"command": "sleep 30"}}),
+	})
+	rig.mustInitialize()
+	sessionID := rig.mustSession(rig.dir)
+	rig.client.prompt(40, sessionID, "run it")
+	rig.client.send(map[string]any{"jsonrpc": jsonRPCVersion, "method": methodSessionCancel, "params": map[string]any{"sessionId": sessionID}})
+
+	got := rig.client.waitResponsesSkipping("40")["40"]
+	var stopped promptResult
+	if err := json.Unmarshal(got.Result, &stopped); err != nil || stopped.StopReason != stopCancelled {
+		t.Fatalf("prompt result = %s, want cancelled", got.Result)
+	}
+	eventually(t, "the agent to stop", func() bool { return !rig.agent.State().Running })
+}
+
+// TestServerLoadAfterReconnect pins the stable session id: a new connection
+// loads the session by the id it kept from the earlier run, after matching it
+// against the session family of the project.
+func TestServerLoadAfterReconnect(t *testing.T) {
+	first := startRig(t, [][]provider.Event{textTurn("answer", "stop")})
+	first.mustInitialize()
+	dir := first.dir
+	sessionID := first.mustSession(dir)
+	first.client.prompt(10, sessionID, "say it")
+	if got := first.client.waitChunk(updateAgentMessage); got != "answer" {
+		t.Fatalf("agent chunk = %q, want answer", got)
+	}
+	if got := first.client.waitResponse("10"); got.Error != nil {
+		t.Fatalf("prompt error = %+v", got.Error)
+	}
+
+	second := startRigIn(t, dir, "fresh.jsonl", nil)
+	second.mustInitialize()
+	second.client.send(map[string]any{"jsonrpc": "2.0", "id": "load", "method": methodSessionLoad,
+		"params": map[string]any{"sessionId": sessionID, "cwd": dir}})
+	if got := second.client.waitChunk(updateUserMessage); got != "say it" {
+		t.Fatalf("replayed user chunk = %q, want the prompt", got)
+	}
+	if got := second.client.waitChunk(updateAgentMessage); got != "answer" {
+		t.Fatalf("replayed agent chunk = %q, want the answer", got)
+	}
+	if got := second.client.waitResponse(`"load"`); got.Error != nil {
+		t.Fatalf("session/load on a new connection = %+v", got.Error)
+	}
+}
+
+// TestServerCloseDuringPrompt pins session/close under a running turn: the
+// prompt answers cancelled, the connection stops getting updates for the
+// closed id, and the next session/new creates a fresh file instead of
+// resurrecting the closed session.
+func TestServerCloseDuringPrompt(t *testing.T) {
+	rig := startRig(t, [][]provider.Event{
+		toolTurn(callArgs{ID: "call-1", Name: "bash", Args: map[string]any{"command": "sleep 30"}}),
+	})
+	rig.mustInitialize()
+	dir := rig.dir
+	sessionID := rig.mustSession(dir)
+	rig.client.prompt(50, sessionID, "run it")
+	rig.client.waitUpdate(updateToolCall)
+	rig.client.waitPermission()
+
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": "close", "method": methodSessionClose, "params": map[string]any{"sessionId": sessionID}})
+	responses := rig.client.waitResponsesSkipping("50", "close")
+	var stopped promptResult
+	if err := json.Unmarshal(responses["50"].Result, &stopped); err != nil || stopped.StopReason != stopCancelled {
+		t.Fatalf("prompt result = %s, want cancelled", responses["50"].Result)
+	}
+	if responses["close"].Error != nil {
+		t.Fatalf("session/close error = %+v", responses["close"].Error)
+	}
+	eventually(t, "the agent to stop", func() bool { return !rig.agent.State().Running })
+
+	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": "new", "method": methodSessionNew, "params": map[string]any{"cwd": dir}})
+	created := rig.client.waitResponse(`"new"`)
+	if created.Error != nil {
+		t.Fatalf("session/new after close error = %+v", created.Error)
+	}
+	var next newSessionResult
+	if err := json.Unmarshal(created.Result, &next); err != nil {
+		t.Fatalf("session/new result = %s", created.Result)
+	}
+	if next.SessionID == sessionID {
+		t.Fatal("session/new after close reused the closed session")
+	}
+}
+
+// waitResponsesSkipping reads until every named response arrived, skipping
+// notifications and updates on the way.
+func (c *client) waitResponsesSkipping(keys ...string) map[string]wire {
+	c.t.Helper()
+
+	want := map[string]bool{}
+	for _, key := range keys {
+		want[key] = true
+	}
+	got := map[string]wire{}
+	for len(got) < len(want) {
+		msg := c.wait()
+		if msg.Method != "" {
+			continue
+		}
+		key := responseKey(msg.ID)
+		if !want[key] {
+			c.t.Fatalf("a response arrived for id %s, want one of %v", msg.ID, keys)
+		}
+		got[key] = msg
+	}
+
+	return got
 }

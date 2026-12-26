@@ -302,3 +302,31 @@ func TestProjectBuildsDoNotShareTheProcessEnv(t *testing.T) {
 		}
 	}
 }
+
+// TestRegistryOpenWithKeepsClientMCP pins the client MCP option: OpenWith
+// merges the servers into the build, and a session rotation keeps them.
+func TestRegistryOpenWithKeepsClientMCP(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	isolateGlobalConfig(t)
+	root := t.TempDir()
+	writeProject(t, root, "demo")
+
+	registry := app.NewRegistry(app.Options{})
+	defer func() { _ = registry.Close() }()
+
+	application, err := registry.OpenWith(root, func(opts *app.Options) {
+		opts.ExtraMCP = []app.MCPServerOverride{{Name: "client", Command: "ksh-no-such-mcp"}}
+	})
+	if err != nil {
+		t.Fatalf("OpenWith() error = %v", err)
+	}
+	if report := strings.Join(application.MCPReport(), "\n"); !strings.Contains(report, `"client"`) {
+		t.Fatalf("MCP report = %q, want the client server in the build", report)
+	}
+	if _, err := application.NewSession(); err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+	if report := strings.Join(application.MCPReport(), "\n"); !strings.Contains(report, `"client"`) {
+		t.Fatalf("MCP report after NewSession = %q, want the client server kept", report)
+	}
+}

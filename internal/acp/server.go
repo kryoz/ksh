@@ -50,9 +50,12 @@ type Server struct {
 	// proj is the open project; nil until the first session/new.
 	proj *Project
 	// sessions maps every session id the connection issued to its file, and
-	// sessionID names the one that answers now.
+	// sessionID names the one that answers now. issued is set once a session was
+	// adopted or loaded: the first session/new adopts the one the build started,
+	// later ones create a new file.
 	sessions  map[string]string
 	sessionID string
+	issued    bool
 	// turn is the open session/prompt; nil when no prompt runs.
 	turn *turn
 	// pending holds the permission questions the client has not answered.
@@ -115,7 +118,11 @@ func (s *Server) Serve(ctx context.Context) error {
 	go func() {
 		for {
 			record, err := s.reader.Read()
-			records <- readResult{record: record, err: err}
+			select {
+			case records <- readResult{record: record, err: err}:
+			case <-ctx.Done():
+				return
+			}
 			if err != nil && !errors.Is(err, protocol.ErrInvalidRecord) {
 				return
 			}
@@ -206,6 +213,26 @@ func (s *Server) dispatch(ctx context.Context, req request, isRequest bool) {
 		if isRequest {
 			s.setConfigOption(ctx, req)
 		}
+	case methodSessionList:
+		if isRequest {
+			s.listSessions(ctx, req)
+		}
+	case methodSessionLoad:
+		if isRequest {
+			s.setup(ctx, req, true)
+		}
+	case methodSessionResume:
+		if isRequest {
+			s.setup(ctx, req, false)
+		}
+	case methodSessionDelete:
+		if isRequest {
+			s.deleteSession(ctx, req)
+		}
+	case methodSessionClose:
+		if isRequest {
+			s.closeSession(ctx, req)
+		}
 	case methodSessionPrompt:
 		if isRequest {
 			s.prompt(ctx, req)
@@ -248,7 +275,7 @@ func (s *Server) initialize(req request) {
 	s.reply(req.id, initializeResult{
 		ProtocolVersion: protocolVersion,
 		AgentCapabilities: agentCapabilities{
-			LoadSession:         false,
+			LoadSession:         true,
 			PromptCapabilities:  promptCapabilities{Image: true},
 			SessionCapabilities: sessionCapabilities{Options: struct{}{}},
 		},
@@ -269,12 +296,6 @@ func (s *Server) newSession(ctx context.Context, req request) {
 
 		return
 	}
-	// Editors send their own MCP servers with every session/new, and the
-	// project reads its servers from its configuration. The list is ignored,
-	// not refused: refusing it leaves the client with no session at all.
-	if len(params.McpServers) > 0 {
-		s.logf("session/new: ignoring %d client mcpServers; the project reads its MCP servers from its configuration\n", len(params.McpServers))
-	}
 	if strings.TrimSpace(params.Cwd) == "" {
 		s.fail(req.id, newError(codeInvalidParams, "cwd is required"))
 
@@ -286,9 +307,14 @@ func (s *Server) newSession(ctx context.Context, req request) {
 
 		return
 	}
+	servers, skipped := mcpSpecs(params.McpServers)
+	for _, line := range skipped {
+		s.logf("session/new: %s\n", line)
+	}
 
-	if s.project() == nil {
-		if rpcErr := s.openProject(ctx, abs); rpcErr != nil {
+	opened := s.project() == nil
+	if opened {
+		if rpcErr := s.openProject(ctx, abs, servers); rpcErr != nil {
 			s.fail(req.id, rpcErr)
 
 			return
@@ -300,13 +326,16 @@ func (s *Server) newSession(ctx context.Context, req request) {
 
 		return
 	}
+	if !opened && len(servers) > 0 {
+		s.logf("session/new: the project is open already; %d client mcpServers were not applied\n", len(servers))
+	}
 	if s.openTurn() != nil {
 		s.fail(req.id, newError(codeInvalidParams, "a prompt is running: cancel it before starting a new session"))
 
 		return
 	}
 
-	if !s.projectOpened() {
+	if !s.sessionIssued() {
 		// The build the opener made already started a fresh session.
 		s.adoptSession(ctx, req, params.ConfigValues)
 
@@ -338,49 +367,34 @@ func (s *Server) adoptSession(ctx context.Context, req request, initial []config
 
 		return
 	}
-	id, err := newSessionID()
-	if err != nil {
-		s.fail(req.id, newError(codeInternal, "naming the session: "+err.Error()))
+	if state.SessionPath == "" {
+		s.fail(req.id, newError(codeInternal, "the project has no session file"))
 
 		return
 	}
+	id := sessionIDForPath(state.SessionPath)
 	s.mu.Lock()
-	// One active session: the id that was replaced stops answering.
-	if previous := s.sessionID; previous != "" {
-		delete(s.sessions, previous)
-	}
+	// The id that was replaced stays mapped: session/list hands ids out
+	// for the whole family, and any of them may be loaded later.
 	s.sessions[id] = state.SessionPath
 	s.sessionID = id
+	s.issued = true
 	s.mu.Unlock()
 
-	for _, value := range initial {
-		// An entry the option does not know is ignored, not refused: the
-		// protocol asks the session to start on its default instead.
-		if value.ConfigID != configIDModel {
-			s.logf("session/new: configOption %q is not a known option\n", value.ConfigID)
-
-			continue
-		}
-		raw, err := json.Marshal(protocol.SetModelParams{Model: value.Value})
-		if err != nil {
-			continue
-		}
-		if _, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdSetModel, Params: raw}, nil); code != "" {
-			s.logf("session/new: configOption model=%s ignored: %s\n", value.Value, message)
-		}
-	}
+	s.applyConfigValues(ctx, initial)
 
 	s.reply(req.id, newSessionResult{SessionID: id, ConfigOptions: s.modelOptions(ctx)})
 }
 
 // openProject opens the project of a directory and starts the event pump for
-// it. It is the shared body of every call that needs the project built.
-func (s *Server) openProject(ctx context.Context, abs string) *rpcError {
+// it. The servers are the MCP servers the setup call carried; it is the shared
+// body of every call that needs the project built.
+func (s *Server) openProject(ctx context.Context, abs string, servers []MCPServer) *rpcError {
 	info, err := os.Stat(abs)
 	if err != nil || !info.IsDir() {
 		return newError(codeInvalidParams, fmt.Sprintf("cwd %q is not a directory", abs))
 	}
-	proj, err := s.opts.Opener.Open(ctx, abs)
+	proj, err := s.opts.Opener.Open(ctx, abs, servers)
 	if err != nil {
 		return newError(codeInternal, "opening the project: "+err.Error())
 	}
@@ -416,7 +430,7 @@ func (s *Server) sessionOptions(ctx context.Context, req request) {
 		return
 	}
 	if s.project() == nil {
-		if rpcErr := s.openProject(ctx, abs); rpcErr != nil {
+		if rpcErr := s.openProject(ctx, abs, nil); rpcErr != nil {
 			s.fail(req.id, rpcErr)
 
 			return
@@ -476,20 +490,21 @@ func (s *Server) modelOptions(ctx context.Context) []sessionConfig {
 	}
 
 	var models []provider.Model
-	if data, code, _ := proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdListModels}, nil); code == "" && data != nil {
-		if raw, err := json.Marshal(data); err == nil {
-			_ = json.Unmarshal(raw, &models)
-		}
+	if data, code, message := proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdListModels}, nil); code != "" {
+		s.logf("model selector: listing models: %s\n", message)
+	} else if list, ok := data.([]provider.Model); ok {
+		models = list
+	} else if err := json.Unmarshal(toRaw(data), &models); err != nil {
+		s.logf("model selector: decoding models: %v\n", err)
 	}
 	var state struct {
 		Model string `json:"model"`
 	}
-	if data, code, _ := proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil); code == "" && data != nil {
-		if raw, err := json.Marshal(data); err == nil {
-			_ = json.Unmarshal(raw, &state)
-		}
+	if data, code, message := proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil); code != "" {
+		s.logf("model selector: reading the state: %s\n", message)
+	} else if err := json.Unmarshal(toRaw(data), &state); err != nil {
+		s.logf("model selector: decoding the state: %v\n", err)
 	}
-
 	options := make([]configSelectOption, 0, len(models))
 	for _, model := range models {
 		options = append(options, configSelectOption{Value: model.ID, Name: model.ID, Description: model.Provider})
@@ -521,19 +536,20 @@ func (s *Server) prompt(ctx context.Context, req request) {
 
 		return
 	}
-	if s.project() == nil || s.currentSession() == "" {
-		s.fail(req.id, newError(codeInvalidParams, "no session is open: call session/new first"))
-
-		return
-	}
 	if rpcErr := s.checkSession(params.SessionID); rpcErr != nil {
 		s.fail(req.id, rpcErr)
 
 		return
 	}
+	if s.project() == nil || s.currentSession() == "" {
+		s.fail(req.id, newError(codeInvalidParams, "no session is open: call session/new first"))
 
-	// The turn opens here, in the read loop, before the prompt leaves: a
-	// second prompt that arrives while this one runs finds it and is refused.
+		return
+	}
+
+	// The turn opens and the prompt leaves here, in the read loop: a second
+	// prompt that arrives while this one runs finds it and is refused, and a
+	// session/cancel that follows finds the run already started.
 	s.mu.Lock()
 	if s.turn != nil {
 		s.mu.Unlock()
@@ -544,26 +560,26 @@ func (s *Server) prompt(ctx context.Context, req request) {
 	t := newTurn()
 	s.turn = t
 	s.mu.Unlock()
-	go s.runPrompt(ctx, req.id, t, protocol.PromptParams{Message: message, Images: images})
-}
 
-// runPrompt dispatches the prompt and answers it when the run settles.
-func (s *Server) runPrompt(ctx context.Context, id json.RawMessage, t *turn, params protocol.PromptParams) {
-	raw, err := json.Marshal(params)
+	raw, err := json.Marshal(protocol.PromptParams{Message: message, Images: images})
 	if err != nil {
 		s.endTurn(t)
-		s.fail(id, newError(codeInternal, "encoding the prompt: "+err.Error()))
+		s.fail(req.id, newError(codeInternal, "encoding the prompt: "+err.Error()))
 
 		return
 	}
-	_, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdPrompt, Params: raw}, nil)
+	_, code, dispatchMsg := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdPrompt, Params: raw}, nil)
 	if code != "" {
 		s.endTurn(t)
-		s.fail(id, dispatchError(code, message))
+		s.fail(req.id, dispatchError(code, dispatchMsg))
 
 		return
 	}
+	go s.waitTurn(ctx, req.id, t)
+}
 
+// waitTurn answers the open session/prompt when the run settles.
+func (s *Server) waitTurn(ctx context.Context, id json.RawMessage, t *turn) {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -643,7 +659,7 @@ func (s *Server) settleLost(t *turn) bool {
 	s.mu.Unlock()
 
 	t.done <- outcome
-
+	t.finish()
 	return true
 }
 
@@ -752,6 +768,9 @@ func (s *Server) forwardUpdate(event protocol.Event) {
 // never be left without the question because an event was lost.
 const announceWait = time.Second
 
+// replayPageSize bounds one page of the history a session/load replays.
+const replayPageSize = 100
+
 // awaitAnnouncement returns the id of the call announced after the previous
 // permission question, once it is the call asking: the same name and the same
 // arguments. The core runs calls one at a time, so that announcement is the
@@ -807,6 +826,7 @@ func (s *Server) settle() {
 	}
 
 	t.done <- outcome
+	t.finish()
 }
 
 // requestPermission asks the client about one gated call and waits for the
@@ -836,7 +856,9 @@ func (s *Server) requestPermission(ctx context.Context, name string, args json.R
 			ToolCall:  call,
 			Options: []permissionOption{
 				{OptionID: optionAllowOnce, Name: "Allow", Kind: optionAllowOnce},
+				{OptionID: optionAllowAlways, Name: "Always allow", Kind: optionAllowAlways},
 				{OptionID: optionRejectOnce, Name: "Reject", Kind: optionRejectOnce},
+				{OptionID: optionRejectAlways, Name: "Always reject", Kind: optionRejectAlways},
 			},
 		},
 	})
@@ -883,11 +905,16 @@ func (s *Server) checkSession(id string) *rpcError {
 		return newError(codeInvalidParams, "sessionId is required")
 	}
 	if id != s.currentSession() {
-		return newError(codeUnknownSession, "the session is not served by this connection").
-			withData(sessionIDParams{SessionID: id})
+		return unknownSession(id)
 	}
 
 	return nil
+}
+
+// unknownSession builds the error of an id this connection does not serve.
+func unknownSession(id string) *rpcError {
+	return newError(codeUnknownSession, "the session is not served by this connection").
+		withData(sessionIDParams{SessionID: id})
 }
 
 // endTurn drops a turn the dispatcher refused, so the next prompt is not
@@ -898,6 +925,7 @@ func (s *Server) endTurn(t *turn) {
 
 	if s.turn == t {
 		s.turn = nil
+		t.finish()
 	}
 }
 
@@ -966,13 +994,13 @@ func (s *Server) project() *Project {
 	return s.proj
 }
 
-// projectOpened reports whether a session was already issued: the first
-// session/new adopts the session the build started, later ones create one.
-func (s *Server) projectOpened() bool {
+// sessionIssued reports whether a session was already adopted or loaded: the
+// first session/new adopts the session the build started, later ones create one.
+func (s *Server) sessionIssued() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.sessionID != ""
+	return s.issued
 }
 
 func (s *Server) openTurn() *turn {
@@ -987,6 +1015,355 @@ func (s *Server) currentSession() string {
 	defer s.mu.Unlock()
 
 	return s.sessionID
+}
+
+// listSessions answers the session files of the project family, newest first.
+// Every file gets an opaque id the connection keeps mapped to its path, so a
+// later session/load can name any of them.
+func (s *Server) listSessions(ctx context.Context, req request) {
+	var params sessionListParams
+	if rpcErr := decodeParams(req.params, &params); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if params.Cursor != "" {
+		s.fail(req.id, newError(codeInvalidParams, "cursor is not supported: the whole family is answered at once"))
+
+		return
+	}
+	cwd := params.Cwd
+	if strings.TrimSpace(cwd) == "" && s.project() != nil {
+		cwd = s.project().Root
+	}
+	if rpcErr := s.ensureProject(ctx, cwd, nil); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	data, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdListSessions}, nil)
+	if code != "" {
+		s.fail(req.id, dispatchError(code, message))
+
+		return
+	}
+	var page struct {
+		Sessions []sessionSummary `json:"sessions"`
+	}
+	if err := json.Unmarshal(toRaw(data), &page); err != nil {
+		s.fail(req.id, newError(codeInternal, "reading the sessions of the project: "+err.Error()))
+
+		return
+	}
+
+	root := s.project().Root
+	infos := make([]sessionInfo, 0, len(page.Sessions))
+	for _, summary := range page.Sessions {
+		id := s.idForPath(summary.Path)
+		infos = append(infos, sessionInfo{
+			SessionID: id,
+			Cwd:       root,
+			Title:     summary.FirstText,
+			UpdatedAt: summary.ModifiedAt.UTC().Format(time.RFC3339),
+			Meta:      sessionMeta{MessageCount: summary.Messages},
+		})
+	}
+
+	s.reply(req.id, sessionListResult{Sessions: infos})
+}
+
+// sessionSummary is one row of the list_sessions answer.
+type sessionSummary struct {
+	Path       string    `json:"path"`
+	FirstText  string    `json:"first_text,omitempty"`
+	ModifiedAt time.Time `json:"modified_at"`
+	Messages   int       `json:"messages"`
+}
+
+// setup is the shared body of session/load and session/resume: the session
+// named by its id is resumed onto the project of cwd, its config options are
+// applied, and session/load replays the conversation before the answer goes
+// out. session/resume answers without the replay.
+func (s *Server) setup(ctx context.Context, req request, replay bool) {
+	var params setupParams
+	if rpcErr := decodeParams(req.params, &params); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if params.SessionID == "" {
+		s.fail(req.id, newError(codeInvalidParams, "sessionId is required"))
+
+		return
+	}
+	if s.openTurn() != nil {
+		s.fail(req.id, newError(codeInvalidParams, "a prompt is running: cancel it before switching sessions"))
+
+		return
+	}
+	servers, skipped := mcpSpecs(params.McpServers)
+	for _, line := range skipped {
+		s.logf("session setup: %s\n", line)
+	}
+	opened := s.project() == nil
+	if rpcErr := s.ensureProject(ctx, params.Cwd, servers); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if !opened && len(servers) > 0 {
+		s.logf("session setup: the project is open already; %d client mcpServers were not applied\n", len(servers))
+	}
+	path, rpcErr := s.resolveSessionPath(ctx, params.SessionID)
+	if rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	raw, err := json.Marshal(protocol.ResumeSessionParams{Path: path})
+	if err != nil {
+		s.fail(req.id, newError(codeInternal, "encoding the command: "+err.Error()))
+
+		return
+	}
+	if _, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdResumeSession, Params: raw}, nil); code != "" {
+		s.fail(req.id, dispatchError(code, message))
+
+		return
+	}
+	s.mu.Lock()
+	s.sessionID = params.SessionID
+	s.issued = true
+	s.mu.Unlock()
+
+	s.applyConfigValues(ctx, params.ConfigValues)
+	if replay {
+		s.replayHistory(ctx, params.SessionID)
+	}
+
+	s.reply(req.id, setupResult{ConfigOptions: s.modelOptions(ctx)})
+}
+
+// deleteSession removes a session file of the family. The open session is
+// refused: the agent writes to it, and a running client must not have its
+// conversation unlinked under it.
+func (s *Server) deleteSession(ctx context.Context, req request) {
+	var params sessionIDParams
+	if rpcErr := decodeParams(req.params, &params); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	path, rpcErr := s.resolveSessionPath(ctx, params.SessionID)
+	if rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if params.SessionID == s.currentSession() {
+		s.fail(req.id, newError(codeInvalidParams, "the session is open: load another one before deleting it"))
+
+		return
+	}
+	raw, err := json.Marshal(protocol.DeleteSessionParams{Path: path})
+	if err != nil {
+		s.fail(req.id, newError(codeInternal, "encoding the command: "+err.Error()))
+
+		return
+	}
+	if _, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdDeleteSession, Params: raw}, nil); code != "" {
+		s.fail(req.id, dispatchError(code, message))
+
+		return
+	}
+	s.mu.Lock()
+	delete(s.sessions, params.SessionID)
+	s.mu.Unlock()
+
+	s.reply(req.id, struct{}{})
+}
+
+// closeSession cancels any work of the session and frees it on this
+// connection. It is idempotent: an id that names nothing still answers empty.
+func (s *Server) closeSession(ctx context.Context, req request) {
+	var params sessionIDParams
+	if rpcErr := decodeParams(req.params, &params); rpcErr != nil {
+		s.fail(req.id, rpcErr)
+
+		return
+	}
+	if _, known := s.sessionPath(params.SessionID); !known {
+		s.reply(req.id, struct{}{})
+
+		return
+	}
+	if params.SessionID == s.currentSession() {
+		s.mu.Lock()
+		t := s.turn
+		if t != nil {
+			t.cancelled = true
+		}
+		s.mu.Unlock()
+		if proj := s.project(); proj != nil {
+			_, _, _ = proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdAbort}, nil)
+		}
+		if t != nil {
+			select {
+			case <-t.finished:
+			case <-ctx.Done():
+			case <-s.gone:
+			}
+		}
+		s.mu.Lock()
+		if s.sessionID == params.SessionID {
+			s.sessionID = ""
+		}
+		s.mu.Unlock()
+	}
+	s.mu.Lock()
+	delete(s.sessions, params.SessionID)
+	s.mu.Unlock()
+
+	s.reply(req.id, struct{}{})
+}
+
+// replayHistory streams the conversation of the active session to the client
+// the way a live turn does, before the session/load answer goes out.
+func (s *Server) replayHistory(ctx context.Context, sessionID string) {
+	proj := s.project()
+	if proj == nil {
+		return
+	}
+	root := proj.Root
+	offset := 0
+	for {
+		params, err := json.Marshal(protocol.MessagesParams{Offset: offset, Limit: replayPageSize})
+		if err != nil {
+			s.logf("session/load: encoding the history page: %v\n", err)
+
+			return
+		}
+		data, code, message := proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdGetMessages, Params: params}, nil)
+		if code != "" || data == nil {
+			s.logf("session/load: the history of the session was not read: %s\n", code+message)
+
+			return
+		}
+		var page protocol.MessagesPage
+		if err := json.Unmarshal(toRaw(data), &page); err != nil {
+			s.logf("session/load: the history of the session was not decoded: %v\n", err)
+
+			return
+		}
+		for _, msg := range page.Messages {
+			for _, update := range replayFor(msg, root) {
+				s.notify(methodSessionUpdate, sessionUpdateParams{SessionID: sessionID, Update: update})
+			}
+		}
+		offset += len(page.Messages)
+		if len(page.Messages) == 0 || offset >= page.Total {
+			return
+		}
+	}
+}
+
+// applyConfigValues applies the initial values a setup call carried, the way
+// session/set_config_option would have. An unknown option is ignored, not
+// refused: the protocol asks the session to start on its default instead.
+func (s *Server) applyConfigValues(ctx context.Context, initial []configValue) {
+	for _, value := range initial {
+		if value.ConfigID != configIDModel {
+			s.logf("configOption %q is not a known option\n", value.ConfigID)
+
+			continue
+		}
+		raw, err := json.Marshal(protocol.SetModelParams{Model: value.Value})
+		if err != nil {
+			continue
+		}
+		if _, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdSetModel, Params: raw}, nil); code != "" {
+			s.logf("configOption model=%s ignored: %s\n", value.Value, message)
+		}
+	}
+}
+
+// ensureProject resolves the directory a call names and opens the project of
+// it, passing the client MCP servers into the build. A project that is open
+// already must match: one connection serves one project.
+func (s *Server) ensureProject(ctx context.Context, cwd string, servers []MCPServer) *rpcError {
+	if strings.TrimSpace(cwd) == "" {
+		return newError(codeInvalidParams, "cwd is required")
+	}
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return newError(codeInvalidParams, fmt.Sprintf("cwd %q does not resolve: %v", cwd, err))
+	}
+	if s.project() == nil {
+		if rpcErr := s.openProject(ctx, abs, servers); rpcErr != nil {
+			return rpcErr
+		}
+	}
+	if root := s.project().Root; !samePath(root, abs) {
+		return newError(codeInvalidParams,
+			fmt.Sprintf("one connection serves one project: %s is open, %s was asked for", root, abs))
+	}
+
+	return nil
+}
+
+// sessionPath returns the file an issued session id names.
+func (s *Server) sessionPath(id string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	path, ok := s.sessions[id]
+
+	return path, ok
+}
+
+// idForPath returns the id a session file answers by and keeps the file mapped
+// to it, so a later session/load or session/delete names it without listing.
+func (s *Server) idForPath(path string) string {
+	id := sessionIDForPath(path)
+	s.mu.Lock()
+	s.sessions[id] = path
+	s.mu.Unlock()
+
+	return id
+}
+
+// resolveSessionPath returns the file an id names. A connection that kept an id
+// from an earlier run does not have it in the map yet: the family of the open
+// project is matched by the deterministic id of each file.
+func (s *Server) resolveSessionPath(ctx context.Context, id string) (string, *rpcError) {
+	if path, known := s.sessionPath(id); known {
+		return path, nil
+	}
+	proj := s.project()
+	if proj == nil {
+		return "", unknownSession(id)
+	}
+	data, code, message := proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdListSessions}, nil)
+	if code != "" {
+		return "", newError(codeInternal, "listing the sessions of the project: "+message)
+	}
+	var page struct {
+		Sessions []sessionSummary `json:"sessions"`
+	}
+	if err := json.Unmarshal(toRaw(data), &page); err != nil {
+		return "", newError(codeInternal, "reading the sessions of the project: "+err.Error())
+	}
+	for _, summary := range page.Sessions {
+		if sessionIDForPath(summary.Path) == id {
+			s.mu.Lock()
+			s.sessions[id] = summary.Path
+			s.mu.Unlock()
+
+			return summary.Path, nil
+		}
+	}
+
+	return "", unknownSession(id)
 }
 
 // promptPayload folds the content blocks of a prompt into the message and the

@@ -154,6 +154,13 @@ change must obey:
   must keep `Name`, `Description` and `Schema` of the tool it wraps (the schema
   is the cached prefix), and a refusal is written as a tool result so every
   call keeps its result. A new gated tool joins `isGated` in `internal/acp`.
+  The build options of a project (`ToolDecorator`, `ExtraMCP`, `ModelID`,
+  `LenientVars`) live on `app.App` and every reopen (`new_session`,
+  `resume_session`, project switch) rebuilds with them, so the gate never drops
+  out. A session id is an opaque hash of its session file path, stable across
+  connections, so a stored id still resolves after a restart. Slash commands are
+  not executed over ACP: the adapter sends no `available_commands_update` until
+  they are.
 
 ## Conventions
 
