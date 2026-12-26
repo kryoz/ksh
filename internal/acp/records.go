@@ -174,7 +174,7 @@ type initializeResult struct {
 type newSessionParams struct {
 	Cwd          string            `json:"cwd"`
 	McpServers   []json.RawMessage `json:"mcpServers"`
-	ConfigValues []configValue     `json:"configOptions,omitempty"`
+	ConfigValues []configValue     `json:"configOptions,omitempty"` // the wire name is fixed by the protocol
 	ClientInfo   json.RawMessage   `json:"clientInfo"`
 }
 

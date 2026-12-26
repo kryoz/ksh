@@ -308,7 +308,7 @@ func (s *Server) newSession(ctx context.Context, req request) {
 
 	if !s.projectOpened() {
 		// The build the opener made already started a fresh session.
-		s.adoptSession(req, params.ConfigValues)
+		s.adoptSession(ctx, req, params.ConfigValues)
 
 		return
 	}
@@ -318,13 +318,13 @@ func (s *Server) newSession(ctx context.Context, req request) {
 
 		return
 	}
-	s.adoptSession(req, params.ConfigValues)
+	s.adoptSession(ctx, req, params.ConfigValues)
 }
 
 // adoptSession reads the file of the session the agent writes to and issues
 // the id the client addresses it by.
-func (s *Server) adoptSession(req request, initial []configValue) {
-	data, code, message := s.project().Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil)
+func (s *Server) adoptSession(ctx context.Context, req request, initial []configValue) {
+	data, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil)
 	if code != "" {
 		s.fail(req.id, dispatchError(code, message))
 
@@ -365,12 +365,12 @@ func (s *Server) adoptSession(req request, initial []configValue) {
 		if err != nil {
 			continue
 		}
-		if _, code, message := s.project().Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdSetModel, Params: raw}, nil); code != "" {
+		if _, code, message := s.project().Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdSetModel, Params: raw}, nil); code != "" {
 			s.logf("session/new: configOption model=%s ignored: %s\n", value.Value, message)
 		}
 	}
 
-	s.reply(req.id, newSessionResult{SessionID: id, ConfigOptions: s.modelOptions()})
+	s.reply(req.id, newSessionResult{SessionID: id, ConfigOptions: s.modelOptions(ctx)})
 }
 
 // openProject opens the project of a directory and starts the event pump for
@@ -404,13 +404,32 @@ func (s *Server) sessionOptions(ctx context.Context, req request) {
 
 		return
 	}
-	if s.project() == nil && strings.TrimSpace(params.Cwd) != "" {
-		if abs, err := filepath.Abs(params.Cwd); err == nil {
-			_ = s.openProject(ctx, abs)
+	if strings.TrimSpace(params.Cwd) == "" {
+		s.fail(req.id, newError(codeInvalidParams, "cwd is required"))
+
+		return
+	}
+	abs, err := filepath.Abs(params.Cwd)
+	if err != nil {
+		s.fail(req.id, newError(codeInvalidParams, fmt.Sprintf("cwd %q does not resolve: %v", params.Cwd, err)))
+
+		return
+	}
+	if s.project() == nil {
+		if rpcErr := s.openProject(ctx, abs); rpcErr != nil {
+			s.fail(req.id, rpcErr)
+
+			return
 		}
 	}
+	if root := s.project().Root; !samePath(root, abs) {
+		s.fail(req.id, newError(codeInvalidParams,
+			fmt.Sprintf("one connection serves one project: %s is open, %s was asked for", root, abs)))
 
-	s.reply(req.id, sessionOptionsResult{ConfigOptions: s.modelOptions()})
+		return
+	}
+
+	s.reply(req.id, sessionOptionsResult{ConfigOptions: s.modelOptions(ctx)})
 }
 
 // setConfigOption changes one option of the open session. The model is the
@@ -445,19 +464,19 @@ func (s *Server) setConfigOption(ctx context.Context, req request) {
 		return
 	}
 
-	s.reply(req.id, setConfigOptionResult{ConfigOptions: s.modelOptions()})
+	s.reply(req.id, setConfigOptionResult{ConfigOptions: s.modelOptions(ctx)})
 }
 
 // modelOptions builds the model selector out of the catalog of the open
 // project and the model the agent runs on.
-func (s *Server) modelOptions() []sessionConfig {
+func (s *Server) modelOptions(ctx context.Context) []sessionConfig {
 	proj := s.project()
 	if proj == nil {
 		return []sessionConfig{}
 	}
 
 	var models []provider.Model
-	if data, code, _ := proj.Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdListModels}, nil); code == "" && data != nil {
+	if data, code, _ := proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdListModels}, nil); code == "" && data != nil {
 		if raw, err := json.Marshal(data); err == nil {
 			_ = json.Unmarshal(raw, &models)
 		}
@@ -465,7 +484,7 @@ func (s *Server) modelOptions() []sessionConfig {
 	var state struct {
 		Model string `json:"model"`
 	}
-	if data, code, _ := proj.Dispatcher.Dispatch(context.Background(), protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil); code == "" && data != nil {
+	if data, code, _ := proj.Dispatcher.Dispatch(ctx, protocol.Command{ID: "acp", Type: protocol.CmdGetState}, nil); code == "" && data != nil {
 		if raw, err := json.Marshal(data); err == nil {
 			_ = json.Unmarshal(raw, &state)
 		}

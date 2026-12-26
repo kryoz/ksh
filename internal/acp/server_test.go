@@ -363,6 +363,9 @@ func TestServerModelOptions(t *testing.T) {
 	if got := rig.client.waitResponse("6"); got.Error == nil || got.Error.Code != codeInvalidParams {
 		t.Fatalf("an unknown model = %+v, want -32602", got.Error)
 	}
+	if got := rig.agent.Model().ID; got != "other-model" {
+		t.Fatalf("agent model after a refused switch = %q, want other-model", got)
+	}
 	rig.client.send(map[string]any{"jsonrpc": "2.0", "id": 7, "method": methodSetConfigOption, "params": map[string]any{
 		"sessionId": sessionID, "configId": "effort", "value": "high",
 	}})

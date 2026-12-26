@@ -60,7 +60,7 @@
 |---|---|
 | `initialize` | согласовать версию 1, заявить возможности, вернуть `agentInfo` и пустой `authMethods` |
 | `session/new` | по `cwd` открыть проект (`app.Registry`), создать сессию (`App.NewSession`), вернуть `sessionId` и `configOptions` (селектор модели); начальные `configOptions` применяются к сессии |
-| `session/options` | вернуть `configOptions`, которые сессия на `cwd` получила бы при создании, без выдачи `sessionId` |
+| `session/options` | вернуть `configOptions`, которые сессия на `cwd` получила бы при создании, без выдачи `sessionId`; проект при этом открывается — каталог живёт в его сборке |
 | `session/set_config_option` | сменить модель сессии (`configId: "model"`, значение — id из `models.json`), вернуть полный список опций |
 | `session/prompt` | запустить ход (`CmdPrompt`), держать запрос открытым до `agent_settled`, вернуть `stopReason` |
 | `session/cancel` (уведомление) | отменить ход (`CmdAbort`), завершить открытый `session/prompt` с `stopReason: cancelled` |
