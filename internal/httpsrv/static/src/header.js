@@ -169,6 +169,7 @@ function refreshState() {
     // title, so the status line carries only the state of the run.
     $("status").textContent = [
       s.running ? "running" : "idle",
+      s.model || "",
       s.steer ? "steer " + s.steer : "",
       s.follow_up ? "queue " + s.follow_up : "",
       s.usage ? "tok " + (s.usage.prompt_tokens || 0) + "/" + (s.usage.completion_tokens || 0) : "",

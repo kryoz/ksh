@@ -140,7 +140,9 @@ func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*p
 	// A conversation that records its own model opens on it: resuming a session
 	// is not a fresh start, and buildProject already resolved that model into
 	// proj.model. Otherwise the model carries over when the new project's catalog
-	// knows it; a catalog that does not starts the agent on its own default.
+	// knows it; a catalog that does not starts the agent on its own default. The
+	// carried model is written into the new session file, so a later run that
+	// opens that file on its own still starts on the model the conversation had.
 	model := proj.model
 	if proj.session.Model() == "" {
 		if carried, known := proj.catalog.Get(a.Agent.Model().ID); known {
@@ -148,7 +150,11 @@ func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*p
 		}
 	}
 	previous := a.swap(proj)
-	if model.ID != a.Agent.Model().ID {
+	// The switch happens when the agent runs another model, and also when the
+	// model was carried: a fresh session that opens on a carried model names it
+	// in its file, so a later run that opens the file alone starts on it too. A
+	// session on the project default records nothing and follows the catalog.
+	if model.ID != a.Agent.Model().ID || model.ID != proj.model.ID {
 		a.Agent.SetModel(model)
 	}
 	if announce {
