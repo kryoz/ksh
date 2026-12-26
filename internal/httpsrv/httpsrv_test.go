@@ -357,33 +357,56 @@ func TestEventsStreamCarriesAgentEvents(t *testing.T) {
 		events <- protocol.Event{Type: protocol.EventLog, Data: json.RawMessage(`{"level":"info","message":"from the agent"}`)}
 	}()
 
-	line := readSSE(t, response.Body, "event: log")
+	line := readSSE(t, response.Body, protocol.EventLog)
 	if !strings.Contains(line, "from the agent") {
 		t.Fatalf("data = %q, want the agent event", line)
 	}
 }
 
-// readSSE reads stream records until one starts with the wanted event name and
-// returns its data line.
+// readSSE reads stream records until one carries the wanted event type and
+// returns its data line. The stream names no SSE record: the type rides inside
+// the payload, so that is where the read looks for it.
 func readSSE(t *testing.T, body io.Reader, want string) string {
 	t.Helper()
 
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for scanner.Scan() {
-		if scanner.Text() != want {
-			continue
+		if strings.Contains(scanner.Text(), `"type":"`+want+`"`) {
+			return scanner.Text()
 		}
-		if !scanner.Scan() {
-			break
-		}
-		return scanner.Text()
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("stream read: %v", err)
 	}
 
 	return ""
+}
+
+// TestEventRecordsCarryNoSSEName guards the framing of the stream: a record names
+// no SSE event and carries its type inside the payload, so a client that listens
+// on the default channel sees every event. A named record needs a client that
+// keeps a copy of the protocol event list, and a type the copy omits goes unseen:
+// the header readout of the endpoint rates was lost exactly that way.
+func TestEventRecordsCarryNoSSEName(t *testing.T) {
+	t.Parallel()
+
+	server, events := newServer(t, httpsrv.Options{Token: testToken})
+	stream := openEvents(t, server.URL, "")
+	defer func() { _ = stream.Body.Close() }()
+
+	go func() {
+		events <- protocol.Event{Type: protocol.EventSpeedReport,
+			Data: json.RawMessage(`{"model":"fake","prefill_tok_s":1800,"decode_tok_s":41.5,"source":"live"}`)}
+	}()
+
+	line := firstEvent(t, stream.Body, protocol.EventSpeedReport, 5*time.Second)
+	if !strings.HasPrefix(line, "data: ") {
+		t.Fatalf("record = %q, want a data line with no SSE event name", line)
+	}
+	if !strings.Contains(line, `"prefill_tok_s":1800`) {
+		t.Fatalf("data = %q, want the rates the endpoint reported", line)
+	}
 }
 
 func TestIndexPageNeedsAToken(t *testing.T) {
@@ -543,8 +566,9 @@ func TestPageShipsTheProjectPicker(t *testing.T) {
 		"showProject(s.project, s.branch);",
 		`document.title = titleFor(name);`,
 		`case "project_change":`,
-		`"model_change", "project_change", "memory_inbox", "log",`,
-		`"permission_request", "permission_settled"].forEach`,
+		// The stream names no SSE record: the page listens on one channel and
+		// keeps no copy of the protocol event list to fall out of step with.
+		`source.onmessage = (event) => apply(JSON.parse(event.data));`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {
@@ -1250,7 +1274,7 @@ func TestEventsStreamCarriesItsProject(t *testing.T) {
 		betaEvents <- protocol.Event{Type: protocol.EventLog, Data: json.RawMessage(`{"level":"info","message":"from beta"}`)}
 	}()
 
-	line := readSSE(t, response.Body, "event: log")
+	line := readSSE(t, response.Body, protocol.EventLog)
 	if !strings.Contains(line, `"project":"`+beta.Root+`"`) {
 		t.Fatalf("data = %q, want the event stamped with the project of the stream", line)
 	}
@@ -1291,7 +1315,7 @@ func TestProjectOpenedByACommandKeepsStreaming(t *testing.T) {
 		betaEvents <- protocol.Event{Type: protocol.EventLog, Data: json.RawMessage(`{"level":"info","message":"after the opening request"}`)}
 	}()
 
-	line := readSSE(t, response.Body, "event: log")
+	line := readSSE(t, response.Body, protocol.EventLog)
 	if !strings.Contains(line, "after the opening request") {
 		t.Fatalf("data = %q, want the event of a project whose opening request is over", line)
 	}
@@ -1314,14 +1338,14 @@ func TestCommandEventsStayOnTheirProject(t *testing.T) {
 		t.Fatalf("status = %d, record = %+v, want the bash command to run", status, record)
 	}
 
-	line := firstEvent(t, own.Body, "event: tool_update", 5*time.Second)
+	line := firstEvent(t, own.Body, protocol.EventToolUpdate, 5*time.Second)
 	if !strings.Contains(line, "from the beta run") {
 		t.Fatalf("data = %q, want the tail of the command that ran", line)
 	}
 	if !strings.Contains(line, `"project":"`+beta.Root+`"`) {
 		t.Fatalf("data = %q, want the record stamped with the project that ran the command", line)
 	}
-	if leaked := firstEvent(t, neighbour.Body, "event: tool_update", time.Second); leaked != "" {
+	if leaked := firstEvent(t, neighbour.Body, protocol.EventToolUpdate, time.Second); leaked != "" {
 		t.Fatalf("the stream of a project that ran nothing read %q", leaked)
 	}
 }
@@ -1353,8 +1377,8 @@ func openEvents(t *testing.T, base, project string) *http.Response {
 	return response
 }
 
-// firstEvent reads the data line of the first record named want, answering an empty
-// string when the stream stays silent for the whole window.
+// firstEvent reads the data line of the first record of the wanted event type,
+// answering an empty string when the stream stays silent for the whole window.
 func firstEvent(t *testing.T, body io.Reader, want string, window time.Duration) string {
 	t.Helper()
 
@@ -1363,11 +1387,8 @@ func firstEvent(t *testing.T, body io.Reader, want string, window time.Duration)
 		scanner := bufio.NewScanner(body)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 		for scanner.Scan() {
-			if scanner.Text() != want {
+			if !strings.Contains(scanner.Text(), `"type":"`+want+`"`) {
 				continue
-			}
-			if !scanner.Scan() {
-				break
 			}
 			found <- scanner.Text()
 

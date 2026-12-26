@@ -42,6 +42,10 @@
 
 - ACP permission answers are read in the protocol shape, the decision nested
   under `outcome`, which editors send; the flat form is still accepted.
+- The SSE stream of the web transport names no event: every record is a `data:`
+  line whose payload carries the type, and the page dispatches on that field. A
+  named record reached only a listener registered under that name, so the rates
+  of the endpoint and the share of the context window never arrived.
 
 ## v0.2 - 2026-12-24
 

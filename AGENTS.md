@@ -142,6 +142,11 @@ change must obey:
   dispatcher, not from a process-wide state.
 - The HTTP transport is loopback-only: a token on every request, an Origin check, a
   Host allowlist against DNS rebinding, and `bash` refused unless `--allow-bash`.
+- The SSE stream names no event: every record is a `data:` line whose payload carries
+  the `type`, and a client dispatches on that field. A named record reaches only a
+  listener registered under that name, so a client would have to keep a copy of the
+  protocol event list and a type the copy omits is lost - the header readout of the
+  endpoint rates went that way. A new event type needs no client change.
 - ACP v1 (`ksh acp`, `internal/acp`) is the third transport and a second public
   contract next to the JSONL protocol. It is a translation layer over
   `transport.Dispatcher` and `transport.Hub`, never a new path into the core: a

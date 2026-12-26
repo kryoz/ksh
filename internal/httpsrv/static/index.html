@@ -5878,15 +5878,10 @@ function listen() {
   source.onopen = () => { $("status").textContent = "connected"; refreshState(); };
   source.onerror = () => { $("status").textContent = "reconnecting"; closeStream(); };
 
+  // The server names no SSE record: every event arrives on the default channel
+  // and apply dispatches it by the type inside the payload, so the page keeps no
+  // copy of the protocol event list to fall out of step with.
   source.onmessage = (event) => apply(JSON.parse(event.data));
-  // Named SSE records are dispatched by their own name, so every protocol
-  // event type is registered as a named listener.
-  ["agent_start", "turn_start", "text_delta", "thinking_delta", "toolcall_delta",
-   "message_end", "tool_start", "tool_update", "tool_end", "turn_end", "agent_end",
-   "model_change", "project_change", "memory_inbox", "log",
-   "permission_request", "permission_settled"].forEach((type) => {
-    source.addEventListener(type, (event) => apply(JSON.parse(event.data)));
-  });
 }
 
 function apply(event) {

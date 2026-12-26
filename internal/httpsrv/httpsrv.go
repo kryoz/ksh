@@ -337,14 +337,17 @@ func say(w http.ResponseWriter, flusher http.Flusher, message string) {
 	flusher.Flush()
 }
 
-// writeEvent writes one SSE record: the event type is the SSE event name, the
-// data is the record as it travels on stdio.
+// writeEvent writes one SSE record: the data is the record as it travels on
+// stdio, and the type rides inside it. The record carries no SSE event name on
+// purpose: a named record reaches only a listener registered under that name,
+// so every client would have to keep a copy of the protocol event list, and a
+// new event type would stay invisible until someone updated the copy.
 func writeEvent(w io.Writer, event protocol.Event) {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return
 	}
-	_, _ = io.WriteString(w, "event: "+event.Type+"\ndata: ")
+	_, _ = io.WriteString(w, "data: ")
 	_, _ = w.Write(data)
 	_, _ = io.WriteString(w, "\n\n")
 }
