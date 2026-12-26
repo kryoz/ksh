@@ -12,7 +12,7 @@ their own. Address edits by anchor, never by line number.
 Editing:
 - read serves rows and grants the right to edit them. You may only edit lines
   you were shown, and only while their content is unchanged.
-- replace rewrites a range between two anchors. An empty text deletes the
+- edit rewrites a range between two anchors. An empty text deletes the
   range. A trailing line break sets the newline of the last line written
   instead of adding a blank line; a lone newline writes one blank line.
 - replace_match rewrites a fragment inside the anchored range and leaves the
@@ -20,7 +20,7 @@ Editing:
 - insert writes text next to an anchor without removing it.
 - undo_last_change reverts the last edit of one file.
 - write creates files and serves their anchors, so the next call can edit them.
-  Editing an existing file goes through replace.
+  Editing an existing file goes through edit.
 - grep rows are already served: a hit can be edited without a separate read.
 
 Refusals carry a code. E_STALE_ANCHOR and E_RANGE_STALE mean the file changed:

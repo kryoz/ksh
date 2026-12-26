@@ -61,7 +61,7 @@ func TestNotifierSeesEditedFile(t *testing.T) {
 			provider.ToolCall{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}, provider.Usage{}),
 		provider.ToolTurn("editing", provider.ToolCall{
 			ID:   "c2",
-			Name: "replace",
+			Name: "edit",
 			Args: json.RawMessage(`{"path":"a.txt","remove_from":"` + anchorOf(t, dir) + `","remove_to":"` + anchorOf(t, dir) + `","text":"edited body\n"}`),
 		}, provider.Usage{}),
 		provider.TextTurn("done", provider.Usage{}),

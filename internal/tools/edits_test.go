@@ -27,7 +27,7 @@ func editFixture(t *testing.T, content string) (string, *anchor.Registry, map[st
 
 	return root, registry, map[string]tools.Tool{
 		"read":             tools.NewRead(root, registry),
-		"replace":          tools.NewReplace(root, registry),
+		"edit":             tools.NewReplace(root, registry),
 		"replace_match":    tools.NewReplaceMatch(root, registry),
 		"insert":           tools.NewInsert(root, registry),
 		"undo_last_change": tools.NewUndo(root, registry),
@@ -99,7 +99,7 @@ func TestEditToolsReplace(t *testing.T) {
 	root, _, toolset := editFixture(t, "package a\n\nfunc run() {}\n")
 	anchors := anchorsOf(t, toolset["read"])
 
-	result := call(t, toolset["replace"], quoteArgs(map[string]any{
+	result := call(t, toolset["edit"], quoteArgs(map[string]any{
 		"path":        "code.go",
 		"remove_from": anchors[2],
 		"remove_to":   anchors[2],
@@ -128,7 +128,7 @@ func TestEditToolsRefuseUnreadRange(t *testing.T) {
 		t.Fatalf("external edit: %v", err)
 	}
 	// The file changed on disk, so the handles shown before no longer match.
-	result := call(t, toolset["replace"], quoteArgs(map[string]any{
+	result := call(t, toolset["edit"], quoteArgs(map[string]any{
 		"path":        "code.go",
 		"remove_from": anchors[1],
 		"remove_to":   anchors[1],
@@ -286,7 +286,7 @@ func TestEditToolsRejectMissingArguments(t *testing.T) {
 		tool string
 		args string
 	}{
-		{"replace", `{"path":"code.go","remove_from":"aaaaa"}`},
+		{"edit", `{"path":"code.go","remove_from":"aaaaa"}`},
 		{"replace_match", `{"path":"code.go","replace_from":"aaaaa","replace_to":"aaaaa"}`},
 		{"insert", `{"path":"code.go","anchor":"aaaaa"}`},
 		{"undo_last_change", `{}`},
@@ -294,7 +294,7 @@ func TestEditToolsRejectMissingArguments(t *testing.T) {
 	}
 	// Fields each call is missing, per tool.
 	missingFields := map[string][]string{
-		"replace":          {"remove_to"},
+		"edit":             {"remove_to"},
 		"replace_match":    {"match"},
 		"insert":           {"direction"},
 		"undo_last_change": {"path"},
@@ -349,7 +349,7 @@ func TestWriteServesAnchorsOfWhatItWrote(t *testing.T) {
 		t.Fatalf("served row = %q, want an anchor gutter", first)
 	}
 
-	edited := call(t, toolset["replace"], quoteArgs(map[string]any{
+	edited := call(t, toolset["edit"], quoteArgs(map[string]any{
 		"path":        "pkg/new.go",
 		"remove_from": handle,
 		"remove_to":   handle,

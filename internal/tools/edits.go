@@ -22,7 +22,7 @@ func NewReplace(root string, registry *anchor.Registry) *Replace {
 
 // Name implements Tool.
 func (t *Replace) Name() string {
-	return "replace"
+	return "edit"
 }
 
 // Description implements Tool.

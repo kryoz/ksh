@@ -72,7 +72,7 @@ func (r *Registry) ReplaceMatch(path, from, to, match, replacement string, allow
 	if len(offenders) > 0 {
 		return nil, &KindError{
 			Code: "E_MATCH_NOT_ISOLATED",
-			Message: fmt.Sprintf("match %q touches identifier characters on %s. Nothing was written. Pass allowEmbeddedMatch: true when replacing inside an identifier is intended, otherwise widen the match to whole lines with replace.",
+			Message: fmt.Sprintf("match %q touches identifier characters on %s. Nothing was written. Pass allowEmbeddedMatch: true when replacing inside an identifier is intended, otherwise widen the match to whole lines with edit.",
 				match, pluralize(len(offenders), "line", "lines")),
 		}
 	}
@@ -117,7 +117,7 @@ func (r *Registry) Insert(path, anchor, direction, text string) (*Result, error)
 	if direction != "before" && direction != "after" {
 		return nil, protocolError("E_BAD_SHAPE", "direction must be \"before\" or \"after\", got %q.", direction)
 	}
-	// The same right to edit as replace: the anchor line must have been shown
+	// The same right to edit as an anchored range edit: the anchor line must have been shown
 	// with the content it has now, or an anchor that moved after an external
 	// edit would insert next to the wrong line.
 	if err := r.checkServed(current, path, line, line, false); err != nil {
@@ -212,7 +212,7 @@ func ServeLimit(limit int) int {
 }
 
 // Write replaces whole file content. Anchors of the previous content die with
-// it, which is why an edit of an existing file should use replace instead.
+// it, which is why an edit of an existing file should use edit instead.
 // limit caps how many written rows come back served; a non-positive value asks
 // for the default.
 func (r *Registry) Write(path, content string, limit int) (*Result, error) {
@@ -539,7 +539,7 @@ func validateMatch(match string) error {
 		return protocolError("E_BAD_SHAPE", "match must be a non-empty fragment to find inside the selected lines.")
 	}
 	if strings.Contains(strings.TrimSuffix(match, "\n"), "\n") {
-		return protocolError("E_BAD_SHAPE", "match must stay within one line, but the value contains a line break. A trailing line break is accepted as the line's own terminator; a match that spans lines belongs to replace.")
+		return protocolError("E_BAD_SHAPE", "match must stay within one line, but the value contains a line break. A trailing line break is accepted as the line's own terminator; a match that spans lines belongs to edit.")
 	}
 	if strings.Contains(match, "\r") {
 		return protocolError("E_BAD_SHAPE", "match must stay within one line; carriage returns are not allowed.")

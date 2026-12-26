@@ -68,7 +68,7 @@ of what exists today. Read the map before a change that spans packages.
    active branch is what a resume restores.
 4. Anchor edits are exact-address only: no fuzzy matching anywhere. A stale anchor
    is `E_STALE_ANCHOR`, an unshown range is `E_RANGE_STALE`. Served text is the
-   right to edit, and `insert` enforces it like `replace` does.
+   right to edit, and `insert` enforces it like `edit` does.
 5. stdout is reserved for the JSONL protocol. Diagnostics and logs go to stderr.
    Framing is LF only.
 6. Tool JSON schemas serialize canonically (sorted keys, stable order), otherwise
@@ -77,7 +77,7 @@ of what exists today. Read the map before a change that spans packages.
    only when the command is on PATH. A check that did not happen is reported as
    words, never as a clean result.
 8. Path policy: reading tools (read, grep, find) resolve any path on disk; the
-   write tools (replace, replace_match, insert, undo_last_change, write) and
+   write tools (edit, replace_match, insert, undo_last_change, write) and
    lsp_diagnostics refuse paths outside the project root. There is no project
    trust gate and no sandbox: bash is unbounded.
 9. Prompt files are read from disk once per session and kept in memory: a slot

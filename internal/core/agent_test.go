@@ -172,8 +172,8 @@ func TestAgentMutationResultCarriesTheContinuationLine(t *testing.T) {
 	editArgs := func(from, to, text string) json.RawMessage {
 		return json.RawMessage(`{"path":"a.txt","remove_from":"` + from + `","remove_to":"` + to + `","text":"` + text + `"}`)
 	}
-	editCall := provider.ToolCall{ID: "c2", Name: "replace", Args: editArgs(body, body, `edited body\n`)}
-	staleCall := provider.ToolCall{ID: "c2", Name: "replace", Args: editArgs("zzzzz", "zzzzz", `x\n`)}
+	editCall := provider.ToolCall{ID: "c2", Name: "edit", Args: editArgs(body, body, `edited body\n`)}
+	staleCall := provider.ToolCall{ID: "c2", Name: "edit", Args: editArgs("zzzzz", "zzzzz", `x\n`)}
 
 	cases := []struct {
 		name  string
@@ -290,7 +290,7 @@ func TestAgentAnchoredEditRun(t *testing.T) {
 	anchor := anchor.Allocate([]string{"file body"}).Anchors()[0]
 	edit := provider.ToolCall{
 		ID:   "c2",
-		Name: "replace",
+		Name: "edit",
 		Args: json.RawMessage(`{"path":"a.txt","remove_from":"` + anchor + `","remove_to":"` + anchor + `","text":"edited body\n"}`),
 	}
 

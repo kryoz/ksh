@@ -30,7 +30,7 @@ func TestFixationRemindersStructural(t *testing.T) {
 		path string
 		want bool
 	}{
-		{"a build manifest is a decision", "replace", "go.mod", true},
+		{"a build manifest is a decision", "edit", "go.mod", true},
 		{"a lock file is a decision", "write", "pnpm-lock.yaml", true},
 		{"a contract file is a boundary", "write", "api/service.proto", true},
 		{"a schema migration is a boundary", "write", "db/schema.sql", true},
@@ -38,7 +38,7 @@ func TestFixationRemindersStructural(t *testing.T) {
 		{"a migrations directory is a boundary", "write", "db/migrations/0001_init.up.txt", true},
 		{"the first source file of a directory is a new package", "write", "internal/newpkg/newpkg.go", true},
 		{"a second file of a package is not", "write", "pkg/existing/c.go", false},
-		{"an edit of an existing source file is not", "replace", "pkg/existing/a.go", false},
+		{"an edit of an existing source file is not", "edit", "pkg/existing/a.go", false},
 		{"prose is not", "write", "README.md", false},
 		{"a test of an existing package is not", "write", "pkg/existing/a_test.go", false},
 	}
@@ -144,7 +144,7 @@ func TestFixationRemindersBudget(t *testing.T) {
 
 	t.Run("an edit of AGENTS.md disarms the voice", func(t *testing.T) {
 		reminders := feed(t, "go.mod", "api/a.proto", "db/schema.sql", "Makefile")
-		reminders.Observe("replace", true, "AGENTS.md")
+		reminders.Observe("edit", true, "AGENTS.md")
 		if note := reminders.MidRun(); note != "" {
 			t.Fatalf("MidRun() = %q, want silence once the record was written", note)
 		}

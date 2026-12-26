@@ -256,7 +256,7 @@ func TestProposalIDIsTheTypeAndTheKey(t *testing.T) {
 // actually carries, sorted and deduplicated. Names too short to mean
 // anything, numbers and names the file never had are not witnesses.
 func TestWitnessesLiveInTheContentOfTheSource(t *testing.T) {
-	content := []byte("func replace(ctx) { reviewStale(); E_STALE_ANCHOR; anchor }\nfunc mem() {}")
+	content := []byte("func edit(ctx) { reviewStale(); E_STALE_ANCHOR; anchor }\nfunc mem() {}")
 
 	tests := []struct {
 		name string
@@ -265,8 +265,8 @@ func TestWitnessesLiveInTheContentOfTheSource(t *testing.T) {
 	}{
 		{
 			name: "identifiers of code spans that live in the content",
-			text: "Правка через `replace` и `reviewStale`, идентификатор `E_STALE_ANCHOR`.",
-			want: []string{"E_STALE_ANCHOR", "replace", "reviewStale"},
+			text: "Правка через `edit` и `reviewStale`, идентификатор `E_STALE_ANCHOR`.",
+			want: []string{"E_STALE_ANCHOR", "edit", "reviewStale"},
 		},
 		{
 			name: "a name the file never carried is not a witness",

@@ -12,7 +12,7 @@ rows, editable without a read. Its output is compacted to the first rows of
 each file, so it is a locator, not a reader. When you need every match, count
 them, or search one file, run rg through bash and say what you searched.
 
-Use the anchored edit tools - `replace`, `replace_match`, `insert` - NOT `sed -i`, NOT
+Use the anchored edit tools - `edit`, `replace_match`, `insert` - NOT `sed -i`, NOT
 heredoc, NOT writing file content through shell commands. 
 Use `write` only to create files.
 

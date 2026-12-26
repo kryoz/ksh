@@ -1186,7 +1186,7 @@ func padCell(text string, width, target int, alignment byte) string {
 // editTools report their result as prose plus a served diff.
 func isEditTool(name string) bool {
 	switch name {
-	case "replace", "replace_match", "insert", "undo_last_change", "write":
+	case "edit", "replace_match", "insert", "undo_last_change", "write":
 		return true
 	default:
 		return false
@@ -1368,7 +1368,7 @@ func toolArgsSummary(name string, args map[string]any) string {
 		return clipped(summary, argsSummaryRunes)
 	case "read":
 		return clipped(readSummary(args), argsSummaryRunes)
-	case "replace", "replace_match", "insert", "undo_last_change", "write":
+	case "edit", "replace_match", "insert", "undo_last_change", "write":
 		return clipped(stringField(args, "path"), argsSummaryRunes)
 	case "web_search":
 		return clipped(oneLine(stringField(args, "query"), argsSummaryRunes), argsSummaryRunes)

@@ -35,7 +35,7 @@ func TestRegistrySpecs(t *testing.T) {
 		tools.NewRead(root, anchors),
 	)
 
-	want := []string{"bash", "find", "grep", "insert", "read", "replace", "replace_match", "undo_last_change", "write"}
+	want := []string{"bash", "edit", "find", "grep", "insert", "read", "replace_match", "undo_last_change", "write"}
 	got := registry.Names()
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("Names() = %v, want %v", got, want)

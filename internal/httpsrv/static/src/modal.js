@@ -6,7 +6,7 @@ let modalKey = null;
 // modal draws the result as the diff the harness served, the way the TUI does.
 const EDIT_TOOLS = {
   write: true,
-  replace: true,
+  edit: true,
   replace_match: true,
   insert: true,
   undo_last_change: true,

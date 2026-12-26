@@ -50,7 +50,7 @@ function brief(name, argsText) {
       return oneLine(joined());
     case "read":
     case "write":
-    case "replace":
+    case "edit":
     case "replace_match":
     case "insert":
     case "undo_last_change":

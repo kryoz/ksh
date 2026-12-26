@@ -24,7 +24,7 @@ var toolKinds = map[string]string{
 	"grep":             kindSearch,
 	"find":             kindSearch,
 	"recall":           kindSearch,
-	"replace":          kindEdit,
+	"edit":             kindEdit,
 	"replace_match":    kindEdit,
 	"insert":           kindEdit,
 	"write":            kindEdit,
@@ -45,7 +45,7 @@ var toolKinds = map[string]string{
 var gatedTools = map[string]bool{
 	"bash":             true,
 	"write":            true,
-	"replace":          true,
+	"edit":             true,
 	"replace_match":    true,
 	"insert":           true,
 	"undo_last_change": true,

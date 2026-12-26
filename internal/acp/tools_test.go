@@ -64,7 +64,7 @@ func TestToolKind(t *testing.T) {
 		"grep":             kindSearch,
 		"find":             kindSearch,
 		"recall":           kindSearch,
-		"replace":          kindEdit,
+		"edit":             kindEdit,
 		"replace_match":    kindEdit,
 		"insert":           kindEdit,
 		"write":            kindEdit,
@@ -88,7 +88,7 @@ func TestToolKind(t *testing.T) {
 func TestIsGated(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"bash", "write", "replace", "replace_match", "insert", "undo_last_change"} {
+	for _, name := range []string{"bash", "write", "edit", "replace_match", "insert", "undo_last_change"} {
 		if !isGated(name) {
 			t.Fatalf("isGated(%q) = false, want true", name)
 		}
@@ -111,8 +111,8 @@ func TestDescribe(t *testing.T) {
 	}{
 		{name: "bash", args: `{"command":"go test ./... && go vet","timeout":60}`, root: "/proj",
 			want: `{"toolCallId":"","title":"bash: go test ./... \u0026\u0026 go vet","kind":"execute","rawInput":{"command":"go test ./... \u0026\u0026 go vet","timeout":60}}`},
-		{name: "replace", args: `{"path":"internal/acp/server.go","text":"x"}`, root: "/proj",
-			want: `{"toolCallId":"","title":"replace: internal/acp/server.go","kind":"edit","locations":[{"path":"/proj/internal/acp/server.go"}],"rawInput":{"path":"internal/acp/server.go","text":"x"}}`},
+		{name: "edit", args: `{"path":"internal/acp/server.go","text":"x"}`, root: "/proj",
+			want: `{"toolCallId":"","title":"edit: internal/acp/server.go","kind":"edit","locations":[{"path":"/proj/internal/acp/server.go"}],"rawInput":{"path":"internal/acp/server.go","text":"x"}}`},
 		{name: "read", args: `{"path":"/etc/hosts"}`, root: "/proj",
 			want: `{"toolCallId":"","title":"read: /etc/hosts","kind":"read","locations":[{"path":"/etc/hosts"}],"rawInput":{"path":"/etc/hosts"}}`},
 		{name: "web_fetch", args: `{"url":"https://example.com","raw":true}`, root: "/proj",
@@ -253,7 +253,7 @@ func TestTitleArgsCoverEveryGatedTool(t *testing.T) {
 	t.Parallel()
 
 	// Every gated tool has an argument its title is read from.
-	for _, name := range []string{"bash", "write", "replace", "replace_match", "insert", "undo_last_change"} {
+	for _, name := range []string{"bash", "write", "edit", "replace_match", "insert", "undo_last_change"} {
 		key := titleArgs[0]
 		if name != "bash" {
 			key = "path"

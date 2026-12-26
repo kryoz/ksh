@@ -327,7 +327,7 @@ func (r *Runner) childTool(name string, anchors *anchor.Registry) (tools.Tool, b
 			WithVision(func() bool { return provider.SupportsVision(r.parent.Model()) }), true
 	case "grep":
 		return tools.NewGrep(r.opts.Root, "", anchors), true
-	case "replace":
+	case "edit":
 		return tools.NewReplace(r.opts.Root, anchors), true
 	case "replace_match":
 		return tools.NewReplaceMatch(r.opts.Root, anchors), true

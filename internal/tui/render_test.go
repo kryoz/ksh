@@ -23,7 +23,7 @@ func TestToolArgsSummary(t *testing.T) {
 		{name: "bash command", tool: "bash", args: `{"command":"make lint\nmake test"}`, want: "make lint make test"},
 		{name: "long bash command is not cut", tool: "bash", args: fmt.Sprintf(`{"command":"%s"}`, strings.Repeat("a", 140)), want: strings.Repeat("a", 140)},
 		{name: "grep scope", tool: "grep", args: `{"pattern":"anchor","path":"internal","glob":"*.go"}`, want: "anchor in internal (*.go)"},
-		{name: "edit path", tool: "replace", args: `{"path":"a.go","remove_from":"abcde","remove_to":"fghij"}`, want: "a.go"},
+		{name: "edit path", tool: "edit", args: `{"path":"a.go","remove_from":"abcde","remove_to":"fghij"}`, want: "a.go"},
 		{name: "search query", tool: "web_search", args: `{"query":"lipgloss word wrap"}`, want: "lipgloss word wrap"},
 		{name: "search query", tool: "web_search", args: `{"query":"lipgloss word wrap"}`, want: "lipgloss word wrap"},
 		{name: "scalar pairs", tool: "lsp_diagnostics", args: `{"paths":["a.go"],"scope":"file"}`, want: "scope=file"},
@@ -59,7 +59,7 @@ func TestEditCounts(t *testing.T) {
 		removed int
 		ok      bool
 	}{
-		{name: "replace", content: "Successfully replaced in a.go. Added 3 line(s), removed 1 line(s).", added: 3, removed: 1, ok: true},
+		{name: "edit", content: "Successfully replaced in a.go. Added 3 line(s), removed 1 line(s).", added: 3, removed: 1, ok: true},
 		{name: "write", content: "Successfully wrote a.go. Added 12 line(s), removed 0 line(s).", added: 12, removed: 0, ok: true},
 		{name: "noop", content: "No changes made to a.go. Classification: noop"},
 		{name: "stale anchor", content: "E_STALE_ANCHOR: the file changed since the read"},
@@ -111,11 +111,11 @@ func TestRenderBlocks(t *testing.T) {
 		{
 			name: "settled edit shows the diff",
 			blocks: []block{{kind: blockTool, tool: toolCall{
-				id: "t1", name: "replace", args: json.RawMessage(`{"path":"a.go"}`),
+				id: "t1", name: "edit", args: json.RawMessage(`{"path":"a.go"}`),
 				content: "Successfully replaced in a.go. Added 1 line(s), removed 0 line(s).\n\n+abcde│package a\n abcde│package a",
 				state:   toolDone, started: time.Now().Add(-2 * time.Second), ended: time.Now(),
 			}}},
-			want: []string{glyphSuccess + " replace a.go", "+1", "+abcde│package a"},
+			want: []string{glyphSuccess + " edit a.go", "+1", "+abcde│package a"},
 		},
 		{
 			name: "failed tool caps its output",

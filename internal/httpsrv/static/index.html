@@ -1179,7 +1179,7 @@ const TOOL_ICON = {
   bash: "terminal",
   read: "file",
   write: "pencil",
-  replace: "pencil",
+  edit: "pencil",
   replace_match: "pencil",
   insert: "pencil",
   undo_last_change: "pencil",
@@ -1200,7 +1200,7 @@ const TOOL_ICON = {
 const FILE_TOOL = {
   read: true,
   write: true,
-  replace: true,
+  edit: true,
   replace_match: true,
   insert: true,
   undo_last_change: true,
@@ -1218,7 +1218,7 @@ const TOOL_COLOR = {
   lsp_diagnostics: "search",
   research: "child",
   write: "edit",
-  replace: "edit",
+  edit: "edit",
   replace_match: "edit",
   insert: "edit",
   undo_last_change: "edit",
@@ -1892,7 +1892,7 @@ function brief(name, argsText) {
       return oneLine(joined());
     case "read":
     case "write":
-    case "replace":
+    case "edit":
     case "replace_match":
     case "insert":
     case "undo_last_change":
@@ -2283,7 +2283,7 @@ let modalKey = null;
 // modal draws the result as the diff the harness served, the way the TUI does.
 const EDIT_TOOLS = {
   write: true,
-  replace: true,
+  edit: true,
   replace_match: true,
   insert: true,
   undo_last_change: true,

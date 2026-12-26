@@ -16,7 +16,7 @@ var argKeys = []string{"path", "command", "pattern", "query", "goal", "text", "c
 // creates, the anchored tools edit, the read tools only look.
 var fileKinds = map[string]string{
 	"write":            "Created",
-	"replace":          "Modified",
+	"edit":             "Modified",
 	"replace_match":    "Modified",
 	"insert":           "Modified",
 	"undo_last_change": "Modified",

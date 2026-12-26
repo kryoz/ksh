@@ -157,7 +157,7 @@ func (t *ReadFile) startLine(path string, raw json.RawMessage) (int, error) {
 func renderRead(path string, rows []string, start, total int) string {
 	if len(rows) == 1 && total == 1 {
 		if content, ok := anchor.RowContent(rows[0]); ok && content == "" {
-			return rows[0] + "\n[File is empty. Use replace to insert content.]"
+			return rows[0] + "\n[File is empty. Use edit to insert content.]"
 		}
 	}
 

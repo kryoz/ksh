@@ -322,8 +322,8 @@ func conversation(t *testing.T) []provider.Message {
 	read := call(t, "read", map[string]any{"path": "internal/auth/session.go"})
 	write := call(t, "write", map[string]any{"path": "internal/auth/session.go", "content": content})
 	commit := call(t, "bash", map[string]any{"command": `git commit -m "fix(auth): refresh token"`})
-	stale := call(t, "replace", map[string]any{"path": "internal/auth/session.go"})
-	fresh := call(t, "replace", map[string]any{"path": "internal/auth/session.go"})
+	stale := call(t, "edit", map[string]any{"path": "internal/auth/session.go"})
+	fresh := call(t, "edit", map[string]any{"path": "internal/auth/session.go"})
 
 	return []provider.Message{
 		{Role: provider.RoleUser, Content: "Fix the auth bug in login flow; prefer small diffs."},

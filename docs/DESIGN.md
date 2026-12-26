@@ -144,7 +144,7 @@ App хранит и переиспользует при смене сессии 
 не завершился (ядро превратило бы его в steer).
 
 Гейт разрешений живёт в адаптере, ядро не меняется: `app.Options.ToolDecorator`
-оборачивает каждый инструмент проекта (`bash`, `write`, `replace`,
+оборачивает каждый инструмент проекта (`bash`, `write`, `edit`,
 `replace_match`, `insert`, `undo_last_change` спрашивают, остальные идут без
 вопроса), сохраняя `Name`, `Description` и `Schema`, так что каноничная
 сериализация схем и кэшируемый префикс не меняются. Перед выполнением агент
@@ -163,7 +163,7 @@ internal/session/    append-only JSONL-дерево сессий, ветки, cu
 internal/prompt/     слои, слоты, {{ var }}, план кэша, головы ролей
 internal/analysis/   правила K001-K012, K014, репорт, вердикт
 internal/provider/   OpenAI-совместимый SSE-стриминг, fake, квоты, скорости
-internal/tools/      read, grep, find, replace, replace_match, insert,
+internal/tools/      read, grep, find, edit, replace_match, insert,
                      undo_last_change, write, bash, lsp_diagnostics,
                      web_search, web_fetch, research, todo, recall,
                      memory_search, memory_get, memory_propose
@@ -254,7 +254,7 @@ slot 4: tooling           протокол якорей, собран в бин�
 канонизируется, хэшируется XXH32, коллизии внутри файла разрешаются линейным
 пробингом. Якорь не несёт содержимого и не зависит от номера строки.
 Право на правку даёт показ: `read` и хиты `grep` помечают строки served с
-контрольной суммой, и `replace` разрешён только по показанным и неизменённым
+контрольной суммой, и `edit` разрешён только по показанным и неизменённым
 строкам. Нечёткого сопоставления нет: устаревший якорь — `E_STALE_ANCHOR`
 (отказ может нести свежую строку), непоказанный диапазон — `E_RANGE_STALE`
 (отказ раздаётся как served). `write` отклоняет текст с чужим `NNN:anchor│`
@@ -262,7 +262,7 @@ slot 4: tooling           протокол якорей, собран в бин�
 `NNN:anchor│content` в read и grep, `+NNN:` / `-NNN:` в диффе.
 
 Чтение (`read`, `grep`, `find`) разрешено по любому пути на диске; запись
-(`replace`, `replace_match`, `insert`, `undo_last_change`, `write`) и
+(`edit`, `replace_match`, `insert`, `undo_last_change`, `write`) и
 `lsp_diagnostics` отказываются вне корня проекта. Песочницы нет: `bash`
 безграничен.
 
