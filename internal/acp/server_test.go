@@ -1362,3 +1362,36 @@ func (c *client) waitResponsesSkipping(keys ...string) map[string]wire {
 
 	return got
 }
+
+// TestServerPermissionNestedOutcome answers the question in the shape the
+// protocol lays out - the decision nested under result.outcome - and the
+// allowed call runs. Editors speak this shape; the flat one is covered by
+// TestServerPermissionGate.
+func TestServerPermissionNestedOutcome(t *testing.T) {
+	rig := startRig(t, [][]provider.Event{
+		toolTurn(callArgs{ID: "call-1", Name: "bash", Args: map[string]any{"command": "echo ran > made.txt"}}),
+		textTurn("ok", "stop"),
+	})
+	rig.mustInitialize()
+	dir := rig.dir
+	sessionID := rig.mustSession(dir)
+
+	rig.client.prompt(8, sessionID, "run it")
+	if call := rig.client.waitUpdate(updateToolCall); call.Kind != kindExecute {
+		t.Fatalf("tool_call = %+v", call)
+	}
+	requestID, _ := rig.client.waitPermission()
+	rig.client.send(map[string]any{"jsonrpc": jsonRPCVersion, "id": requestID, "result": map[string]any{
+		"outcome": map[string]any{"outcome": outcomeSelected, "optionId": optionAllowOnce},
+	}})
+	if done := rig.client.waitUpdate(updateToolCallUpd); done.Status != statusCompleted {
+		t.Fatalf("the call ended %q, want completed", done.Status)
+	}
+	rig.client.waitChunk(updateAgentMessage)
+	if got := rig.client.waitResponse("8"); got.Error != nil {
+		t.Fatalf("prompt error = %+v", got.Error)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "made.txt")); err != nil {
+		t.Fatalf("the allowed call did not run: %v", err)
+	}
+}

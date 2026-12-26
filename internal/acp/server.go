@@ -886,16 +886,55 @@ func (s *Server) resolve(msg wire) {
 		return
 	}
 
-	outcome := permissionOutcome{Outcome: outcomeCancelled}
-	switch {
-	case msg.Error != nil:
+	if msg.Error != nil {
 		s.logf("the client refused to answer a permission request: %d %s\n", msg.Error.Code, msg.Error.Message)
-	case json.Unmarshal(msg.Result, &outcome) != nil, outcome.Outcome != outcomeSelected && outcome.Outcome != outcomeCancelled:
+		answer <- permissionOutcome{Outcome: outcomeCancelled}
+
+		return
+	}
+	outcome, ok := parsePermissionOutcome(msg.Result)
+	if !ok {
 		s.logf("a permission answer is not an outcome: %s\n", string(msg.Result))
-		outcome = permissionOutcome{Outcome: outcomeCancelled}
+	}
+	answer <- outcome
+}
+
+// parsePermissionOutcome reads the decision the client answered with. The
+// protocol carries it nested under result.outcome; the flat pair and the bare
+// string are accepted the same way, so a client that speaks neither shape is
+// not confused with a refusal. ok is false when the answer names no outcome,
+// and the decision is cancelled.
+func parsePermissionOutcome(raw []byte) (permissionOutcome, bool) {
+	cancelled := permissionOutcome{Outcome: outcomeCancelled}
+
+	var envelope struct {
+		Outcome json.RawMessage `json:"outcome"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err == nil {
+		if trimmed := bytes.TrimSpace(envelope.Outcome); len(trimmed) > 0 && trimmed[0] == '{' {
+			var outcome permissionOutcome
+			if err := json.Unmarshal(trimmed, &outcome); err != nil {
+				return cancelled, false
+			}
+			if outcome.Outcome != outcomeSelected && outcome.Outcome != outcomeCancelled {
+				return cancelled, false
+			}
+
+			return outcome, true
+		}
 	}
 
-	answer <- outcome
+	var flat permissionOutcome
+	if err := json.Unmarshal(raw, &flat); err == nil && (flat.Outcome == outcomeSelected || flat.Outcome == outcomeCancelled) {
+		return flat, true
+	}
+
+	var bare string
+	if err := json.Unmarshal(raw, &bare); err == nil && (bare == outcomeSelected || bare == outcomeCancelled) {
+		return permissionOutcome{Outcome: bare}, true
+	}
+
+	return cancelled, false
 }
 
 // checkSession validates the session a call names: absent is a bad parameter,

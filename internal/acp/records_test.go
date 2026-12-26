@@ -172,3 +172,43 @@ func TestPromptPayload(t *testing.T) {
 		}
 	}
 }
+
+// TestParsePermissionOutcome pins the shapes a permission answer may take:
+// the protocol carries the decision nested under result.outcome, the flat
+// pair and the bare string are accepted the same way, and anything else is a
+// cancelled decision.
+func TestParsePermissionOutcome(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		raw  string
+		want permissionOutcome
+		ok   bool
+	}{
+		{name: "the protocol shape", raw: `{"outcome":{"outcome":"selected","optionId":"allow_once"}}`,
+			want: permissionOutcome{Outcome: outcomeSelected, OptionID: "allow_once"}, ok: true},
+		{name: "cancelled in the protocol shape", raw: `{"outcome":{"outcome":"cancelled"}}`,
+			want: permissionOutcome{Outcome: outcomeCancelled}, ok: true},
+		{name: "flat pair", raw: `{"outcome":"selected","optionId":"reject_once"}`,
+			want: permissionOutcome{Outcome: outcomeSelected, OptionID: "reject_once"}, ok: true},
+		{name: "bare string", raw: `"cancelled"`,
+			want: permissionOutcome{Outcome: outcomeCancelled}, ok: true},
+		{name: "an unknown option rides through", raw: `{"outcome":{"outcome":"selected","optionId":"bogus"}}`,
+			want: permissionOutcome{Outcome: outcomeSelected, OptionID: "bogus"}, ok: true},
+		{name: "not an outcome", raw: `{"outcome":{"outcome":"maybe"}}`,
+			want: permissionOutcome{Outcome: outcomeCancelled}, ok: false},
+		{name: "not json", raw: `yes`,
+			want: permissionOutcome{Outcome: outcomeCancelled}, ok: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := parsePermissionOutcome([]byte(test.raw))
+			if got != test.want || ok != test.ok {
+				t.Fatalf("parsePermissionOutcome(%s) = %+v, %v; want %+v, %v", test.raw, got, ok, test.want, test.ok)
+			}
+		})
+	}
+}

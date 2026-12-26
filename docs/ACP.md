@@ -105,7 +105,7 @@ authMethods: []
 |---|---|
 | `read` | `read` |
 | `grep`, `find`, `recall` | `search` |
-| `replace`, `replace_match`, `insert`, `write`, `undo_last_change` | `edit` |
+| `edit`, `replace_match`, `insert`, `write`, `undo_last_change` | `edit` |
 | `bash` | `execute` |
 | `web_search`, `web_fetch` | `fetch` |
 | `lsp_diagnostics`, `todo`, `research`, `memory_*` | `other` |
@@ -124,7 +124,7 @@ authMethods: []
 
 ### 3.4 Разрешения
 
-Гейт оборачивает только мутирующие инструменты: `bash`, `write`, `replace`,
+Гейт оборачивает только мутирующие инструменты: `bash`, `write`, `edit`,
 `replace_match`, `insert`, `undo_last_change`. Остальные выполняются без вопроса.
 
 Перед выполнением агент отправляет `session/request_permission` с `toolCall`
@@ -133,6 +133,8 @@ authMethods: []
 `cancelled`. При `reject_once` и `reject_always` инструмент не выполняется, в
 результат хода пишется отказ — инвариант «каждый вызов получает результат»
 сохраняется. При отмене хода клиент обязан ответить `cancelled`.
+Ответ принимается в форме протокола, где решение вложено в `outcome`, и в
+плоской форме для старых клиентов.
 
 Решения `allow_always` и `reject_always` запоминаются по имени инструмента на
 жизнь подключения и сбрасываются при новом связывании гейта.
