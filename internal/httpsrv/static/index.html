@@ -424,12 +424,12 @@ dialog#modal::backdrop { background: var(--backdrop); }
 /* A failed edit: the head line carries the reason, so it takes the hue of the
    failure, the way the TUI paints it. */
 #modal .edit .prose.err { color: var(--err); background: var(--fill-err); }
-/* The settings sheet: one row per setting, the control on the right, so the rows
-   read as a list of dials and not as a form to fill. */
-.setting { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
-.setting select { flex: 1; min-width: 0; }
-.setting .note { flex: 1; min-width: 0; color: var(--dim); font-size: 12px; }
-.setting button { flex: 0 0 auto; }
+/* The model pick of the readout: the model rides one line, the effort pick and
+   the mark that saves the pick as the default ride the line under it. */
+#model { display: inline-flex; flex-direction: column; gap: 2px; align-items: stretch; }
+#model .model-row { display: inline-flex; gap: 6px; align-items: center; }
+#model select { max-width: 220px; font: 12px/1.5 var(--mono); padding: 2px 6px; }
+#model select#effortSelect { max-width: 140px; }
 /* The session picker: one row per session file, the title is its first line and
    the facts line is what a picker shows. The active row is the open session, and
    every row carries the mark that removes it. */
@@ -661,12 +661,18 @@ header .prompt-pick #style { flex: 0 0 auto; }
 /* The attachment mark is a square like its neighbours of the footer, and its
    badge counts the pictures the draft carries. */
 #attach { position: relative; }
-#memoryBtn, #approvalBtn { position: relative; }
-#memoryBtn .count, #approvalBtn .count {
+#memoryBtn, #approvalBtn, #changedBtn { position: relative; }
+#memoryBtn .count, #approvalBtn .count, #changedBtn .count {
   position: absolute; top: -6px; right: -6px; min-width: 15px; padding: 0 3px;
   border-radius: 999px; background: var(--warn); color: var(--bg);
   font: 600 10px/15px var(--sans); text-align: center;
 }
+
+/* The changed-files panel: one row per path, the porcelain code first. */
+.changed-row { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font: 13px/1.5 var(--mono); }
+.changed-status { flex: 0 0 2ch; color: var(--warn); text-align: center; }
+.changed-path { min-width: 0; overflow-wrap: anywhere; }
+.changed-empty { color: var(--dim); font-size: 13px; }
 
 /* The approval modal: the call the agent asks about, and the note that says
    the call stays waiting until the reader answers it. */
@@ -1051,18 +1057,18 @@ header .prompt-pick #style { flex: 0 0 auto; }
     </span>
   </div>
   <!-- The tools are two lines of the rail: the sheets the window opens, and under
-       them the pair that looks at the agent itself - the request and the sheet.
-       Under them sits the system prompt pick: the language template of the
-       project, next to the style mark that toggles the change scenario. -->
+       them the marks that look at the work - the changed files, the request and
+       the theme. Under them sits the system prompt pick: the language template of
+       the project, next to the style mark that toggles the change scenario. -->
   <div class="tools">
     <span class="tools-main">
-      <button id="menu" class="icon" title="Model settings" aria-label="Model settings"></button>
       <button id="memoryBtn" class="icon" title="Project memory" aria-label="Project memory"></button>
       <button id="skillsBtn" class="icon" title="Skills" aria-label="Skills"></button>
       <button id="approvalBtn" class="icon" title="Calls waiting for your approval"
               aria-label="Calls waiting for your approval" hidden></button>
     </span>
     <span class="tools-aux">
+      <button id="changedBtn" class="icon" title="Changed files" aria-label="Changed files"></button>
       <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"></button>
       <button id="theme" class="icon" title="theme" aria-label="theme"></button>
     </span>
@@ -1076,6 +1082,17 @@ header .prompt-pick #style { flex: 0 0 auto; }
   </div>
   <span class="grow"></span>
   <div class="readout">
+    <!-- The model leads the readout: it is the first fact a reader checks, and
+         it rides its own line above the rates and the context share. -->
+    <div id="model">
+      <span class="model-row">
+        <select id="modelSelect" aria-label="model"></select>
+      </span>
+      <span class="model-row">
+        <select id="effortSelect" aria-label="reasoning effort"></select>
+        <button id="modelSave" class="icon" title="make the selected model the default" aria-label="make the selected model the default"></button>
+      </span>
+    </div>
     <span class="state" id="speed" title="token rates"></span>
     <span class="state" id="ctx" title="context window"></span>
     <span class="state" id="status">connecting</span>
@@ -1154,6 +1171,9 @@ const ICONS = {
   plug: "M9 7V3M15 7V3M7 7h10v3a5 5 0 0 1-5 5 5 5 0 0 1-5-5zM12 15v6",
   spark: "M10 4l1.6 4.4L16 10l-4.4 1.6L10 16l-1.6-4.4L4 10l4.4-1.6zM17 13l.9 2.1L20 16l-2.1.9L17 19l-.9-2.1L14 16l2.1-.9z",
   shield: "M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6zM9 12l2 2 4-4",
+  // The stone face of the restrained change style: the shield it replaces is
+  // the mark of the approval gate, and one glyph cannot name both.
+  stone: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9 10h.01M15 10h.01M9 15h6",
   check: "M4 12l5 5L20 6",
   drop: "M6 6l12 12M18 6L6 18",
   run: "M8 5l11 7-11 7z",
@@ -1173,6 +1193,8 @@ const ICONS = {
   // as the branch glyph. The page ships no font, so the mark is a path and not a glyph
   // a reader would need a font file to see.
   branch: "M7 9v6M7 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM7 21a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM17 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM17 9c0 3-3 4-10 4",
+  // The diff mark: two arrows exchanging, one way in, one way out.
+  diff: "M4 7h13M13 3l4 4-4 4M20 17H7M11 13l-4 4 4 4",
   tab: "M9 9h11v11H9zM4 15V4h11",
   plus: "M12 5v14M5 12h14",
   book: "M12 6C9.8 4.6 6.6 4 4 4v13c2.6 0 5.8.6 8 2 2.2-1.4 5.4-2 8-2V4c-2.6 0-5.8.6-8 2zM12 6v13",
@@ -3781,6 +3803,85 @@ function plainBlock(text) {
   return box;
 }
 
+// The changed files of the working tree: the rail button opens the list, and
+// its bubble counts them. The server answers the changed_files command with
+// the porcelain status of every path that differs from HEAD.
+
+function showChangedFiles() {
+  openPanel("Changed files", (body) => {
+    const list = document.createElement("div");
+    list.className = "changed-list";
+    list.textContent = "Reading...";
+    body.appendChild(list);
+    command("changed_files").then((r) => {
+      if (!r.success) {
+        list.textContent = r.error.code + ": " + r.error.message;
+        return;
+      }
+      drawChangedFiles(list, r.data.files || []);
+    });
+  });
+}
+
+function drawChangedFiles(list, files) {
+  list.textContent = "";
+  if (!files.length) {
+    const empty = document.createElement("div");
+    empty.className = "changed-empty";
+    empty.textContent = "No changed files: the working tree is clean.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const file of files) {
+    const row = mk("div", "changed-row");
+    const status = mk("span", "changed-status");
+    status.textContent = file.status;
+    status.title = statusLabel(file.status);
+    row.appendChild(status);
+    const path = mk("span", "changed-path");
+    path.textContent = file.path;
+    row.appendChild(path);
+    list.appendChild(row);
+  }
+}
+
+// statusLabel names a porcelain code in words: the two letters alone say
+// nothing to a reader who has not memorized the table.
+function statusLabel(status) {
+  const index = status.charAt(0);
+  const worktree = status.charAt(1);
+  if (status === "??") return "untracked";
+  if (index === "R" || worktree === "R") return "renamed";
+  if (index === "A" || worktree === "A") return "added";
+  if (index === "D" || worktree === "D") return "deleted";
+  if (index === "M" || worktree === "M") return "modified";
+  return "changed";
+}
+
+// refreshChangedBadge puts the number of changed files on the rail button.
+// A project that is no checkout answers an error: the badge stays off, the
+// way the memory badge stops asking on a project with no memory.
+function refreshChangedBadge() {
+  command("changed_files").then((r) => {
+    const el = $("changedBtn");
+    if (!el) return;
+    let badge = el.querySelector(".count");
+    if (!r.success || !r.data.count) {
+      if (badge) badge.remove();
+      el.title = "Changed files";
+      el.setAttribute("aria-label", "Changed files");
+      return;
+    }
+    if (!badge) {
+      badge = mk("span", "count");
+      el.appendChild(badge);
+    }
+    badge.textContent = String(r.data.count);
+    el.title = "Changed files: " + r.data.count;
+    el.setAttribute("aria-label", "Changed files: " + r.data.count);
+  });
+}
+
 // The approval gate: a mutating tool asks the user before it runs, and this
 // window is one of the places the answer is given. The server waits for the
 // answer, so a request that is never answered ends as a refusal on its own.
@@ -4464,8 +4565,8 @@ function refreshState() {
     if (!r.success) return;
     const s = r.data;
     running = !!s.running;
-    // The model of the state read is the model the agent runs on: the settings sheet
-    // is where it is picked, and the read keeps that sheet's select marked on it.
+    // The model of the state read is the model the agent runs on: the model
+    // pick of the readout is marked from it.
     currentModel = s.model || currentModel;
     paintModelSelect();
     setSpinning(s.running);
@@ -4476,11 +4577,8 @@ function refreshState() {
     $("runstate").className = "dot" + (s.running ? " on" : "");
     showProject(s.project, s.branch);
     paintFavicon();
-    // The name of the project and the session file live in the button and in the
-    // title, so the status line carries only the state of the run.
     $("status").textContent = [
       s.running ? "running" : "idle",
-      s.model || "",
       s.steer ? "steer " + s.steer : "",
       s.follow_up ? "queue " + s.follow_up : "",
       s.usage ? "tok " + (s.usage.prompt_tokens || 0) + "/" + (s.usage.completion_tokens || 0) : "",
@@ -4488,11 +4586,11 @@ function refreshState() {
   });
 }
 
-// paintModelSelect marks the model the agent runs on in the select of the settings
-// sheet: the select is built when the sheet opens, so a read that finds no sheet
-// leaves the pick of the last opening alone.
+// paintModelSelect marks the model the agent runs on in the model pick of the
+// readout: the select is built by refreshRail, so a read that lands before it
+// leaves the pick of the last building alone.
 function paintModelSelect() {
-  const select = $("models");
+  const select = $("modelSelect");
   if (select && currentModel) select.value = currentModel;
 }
 
@@ -4629,7 +4727,7 @@ function runSlash(line) {
       command("set_effort", { effort: args }).then((r) => { done(r); refreshState(); });
       break;
     case "lang":
-      if (!args) { showMenu(); break; }
+      if (!args) { refreshRail(); break; }
       command("set_lang", { language: args }).then(done);
       break;
     case "style":
@@ -5380,42 +5478,13 @@ function keepProjectInUrl() {
   history.replaceState(null, "", url);
 }
 
-// showMenu is the settings sheet: the model the agent runs on and the reasoning
-// effort of the running model. The values come from the server, so the sheet
-// shows what the project runs on, not what this tab last picked. The system
-// prompt pick lives in the rail, beside the style mark.
-function showMenu() {
-  return command("get_settings").then((settings) => {
-    if (!settings.success) { meta(settings.error.code + ": " + settings.error.message, "error"); return; }
-    // The model row picks from the catalog of the open project, so the sheet reads it
-    // as well: the pick is the setting a reader reaches for first.
-    command("list_models").then((models) => {
-      const data = settings.data;
-      const body = $("modalBody");
-      body.textContent = "";
-      body.appendChild(sectionTitle("model"));
-      body.appendChild(modelRow(models.success ? models.data || [] : []));
-      body.appendChild(sectionTitle("reasoning effort"));
-      body.appendChild(effortRow(data));
-      $("modalTitle").textContent = "settings" + (running ? " - a turn is running" : "");
-      $("sessionsDeleteAll").hidden = true;
-      $("modal").showModal();
-      // The rail carries the system prompt pick, so it is rebuilt from the
-      // same settings answer the sheet reads.
-      templateRow(data);
-      paintStyle(data.style);
-    });
-  });
-}
-
-// modelRow picks the model the running session works on, and the mark beside it
-// stores the pick as the default of the global catalog: the next run without --model
-// opens on it. The list is the catalog of the open project, so a project switch
-// rebuilds it, and the pick reaches the agent at once: the sheet has no Apply button
-// to forget.
-function modelRow(models) {
-  const row = mk("div", "setting");
-  const select = document.createElement("select");
+// fillModelSelect fills the model pick of the readout with the catalog of the
+// open project. The pick reaches the agent at once: there is no Apply button
+// to forget, and the save mark beside it stores the pick as the default.
+function fillModelSelect(models) {
+  const select = $("modelSelect");
+  if (!select) return;
+  select.textContent = "";
   models.forEach((m) => {
     const option = document.createElement("option");
     option.value = m.id;
@@ -5425,53 +5494,40 @@ function modelRow(models) {
   if (currentModel) select.value = currentModel;
   select.onchange = () => command("set_model", { model: select.value }).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
-    // The state read is the source of the running model, and the sheet's select is
-    // marked from it: a session carries its model, so the answer is the truth here.
+    // The state read is the source of the running model, so the pick is
+    // re-marked from it after the change lands.
     refreshState();
   });
-  row.appendChild(select);
-
-  const save = mk("button");
-  save.type = "button";
-  save.title = "make the selected model the default";
-  save.setAttribute("aria-label", "make the selected model the default");
-  save.appendChild(icon("check"));
-  save.onclick = () => command("set_model", { model: select.value, save: true }).then((r) => {
-    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
-    // A refused save still leaves the pick running: the page says so, not silence.
-    if (r.data.error) { meta("default model not saved: " + r.data.error, "error"); return; }
-    meta("default model: " + r.data.model + " (" + (r.data.config || "global catalog") + ")");
-    refreshState();
-  });
-  row.appendChild(save);
-
-  return row;
 }
 
-// sectionTitle is the heading of one block of the settings sheet.
-function sectionTitle(text) {
-  const node = mk("h4");
-  node.textContent = text;
-
-  return node;
-}
-
-// pickRow is one setting a select changes: the choice is sent as soon as it is
-// made, so the sheet has no Apply button to forget.
-function pickRow(options, current, onPick) {
-  const row = mk("div", "setting");
-  const select = document.createElement("select");
-  options.forEach((item) => {
+// fillEffortSelect fills the reasoning-effort pick of the readout. The empty
+// value is the endpoint deciding, and it is a choice a reader can make, so it
+// is on the list.
+function fillEffortSelect(data) {
+  const select = $("effortSelect");
+  if (!select) return;
+  select.textContent = "";
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "endpoint default";
+  select.appendChild(none);
+  (data.efforts || []).forEach((effort) => {
     const option = document.createElement("option");
-    option.value = item.value;
-    option.textContent = item.label;
+    option.value = effort;
+    option.textContent = effort;
     select.appendChild(option);
   });
-  select.value = current;
-  select.onchange = () => onPick(select.value);
-  row.appendChild(select);
-
-  return row;
+  select.value = data.effort || "";
+  select.onchange = () => {
+    const value = select.value;
+    command("set_effort", { effort: value }).then((r) => {
+      meta(r.success
+        ? "reasoning effort: " + (value || "endpoint default")
+          + (value ? " (saved to the project config)" : " (project key removed)")
+        : r.error.code + ": " + r.error.message, r.success ? "" : "error");
+      refreshState();
+    });
+  };
 }
 
 // currentStyle is the change style the project runs on, kept so the style mark
@@ -5481,29 +5537,32 @@ let currentStyle = "";
 // made meanwhile, or a project switch) is stale, and its answer is dropped.
 let railGen = 0;
 
-// paintStyle repaints the style mark for the scenario that runs: the shield
-// for restrained, the spark for creative, and the title names the next pick.
+// paintStyle repaints the style mark for the scenario that runs: the stone
+// face for restrained, the spark for creative, and the title names the next pick.
 function paintStyle(style) {
   railGen++;
   currentStyle = style === "creative" ? "creative" : "";
   const mark = $("style");
   if (!mark) return;
   mark.textContent = "";
-  mark.appendChild(icon(currentStyle === "creative" ? "spark" : "shield"));
+  mark.appendChild(icon(currentStyle === "creative" ? "spark" : "stone"));
   mark.title = "change style: " + (currentStyle || "restrained") + " (click for " +
     (currentStyle === "creative" ? "restrained" : "creative") + ")";
   mark.setAttribute("aria-label", mark.title);
 }
 
-// refreshRail seeds the rail picks (the system prompt and the change style)
-// from the server: both are project state, so a reload or a project switch
-// paints what the project runs on, not what this tab last picked.
+// refreshRail seeds the rail picks (the system prompt, the change style, and
+// the model and effort picks of the readout) from the server: all are project
+// state, so a reload or a project switch paints what the project runs on, not
+// what this tab last picked.
 function refreshRail() {
   const gen = ++railGen;
-  command("get_settings").then((r) => {
-    if (gen !== railGen || !r.success) return;
-    templateRow(r.data);
-    paintStyle(r.data.style);
+  Promise.all([command("get_settings"), command("list_models")]).then(([settings, models]) => {
+    if (gen !== railGen || !settings.success) return;
+    templateRow(settings.data);
+    paintStyle(settings.data.style);
+    fillEffortSelect(settings.data);
+    if (models.success) fillModelSelect(models.data || []);
   });
 }
 // templateRow builds the system prompt pick of the rail: the built-in
@@ -5531,23 +5590,6 @@ function templateRow(data) {
         : r.error.code + ": " + r.error.message, r.success ? "" : "error");
     });
   };
-}
-
-// effortRow picks the reasoning effort of the running model. The empty value is
-// the endpoint deciding, and it is a choice a reader can make, so it is on the list.
-function effortRow(data) {
-  const options = [{ value: "", label: "endpoint default" }].concat(
-    (data.efforts || []).map((effort) => ({ value: effort, label: effort })));
-
-  return pickRow(options, data.effort || "", (value) => {
-    command("set_effort", { effort: value }).then((r) => {
-      meta(r.success
-        ? "reasoning effort: " + (value || "endpoint default")
-          + (value ? " (saved to the project config)" : " (project key removed)")
-        : r.error.code + ": " + r.error.message, r.success ? "" : "error");
-      refreshState();
-    });
-  });
 }
 
 // resumeSlash is /resume: no argument opens the picker, a number opens the row of
@@ -5770,7 +5812,7 @@ $("modalClose").appendChild(icon("close"));
 // The mark of a new window: the control opens a second tab on this same agent,
 // so it carries the glyph of a window beside a window.
 $("tab").appendChild(icon("tab"));
-$("menu").appendChild(icon("gear"));
+$("modelSave").appendChild(icon("check"));
 // The two session controls are marks, not words: a plus opens a session, the
 // arrow circling a clock opens the list of the ones that were.
 $("new").appendChild(icon("plus"));
@@ -5785,6 +5827,9 @@ $("memoryBtn").appendChild(icon("brain"));
 // The skills of the project are a mark too: the book is the mark a skill carries
 // on its chip and on its card.
 $("skillsBtn").appendChild(icon("book"));
+// The changed-files mark is the diff of the working tree against HEAD, and
+// its bubble counts what differs.
+$("changedBtn").appendChild(icon("diff"));
 // The approval gate is a mark too: the shield is the mark of a call the agent
 // will not run on its own. The button counts what waits and opens it again.
 $("approvalBtn").appendChild(icon("shield"));
@@ -5813,7 +5858,13 @@ $("sessions").onclick = showSessions;
 $("projects").onclick = () => showProjects();
 $("sessionsDeleteAll").onclick = deleteAllSessions;
 $("inspector").onclick = showInspector;
-$("menu").onclick = showMenu;
+$("modelSave").onclick = () => command("set_model", { model: $("modelSelect").value, save: true }).then((r) => {
+  if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+  // A refused save still leaves the pick running: the page says so, not silence.
+  if (r.data.error) { meta("default model not saved: " + r.data.error, "error"); return; }
+  meta("default model: " + r.data.model + " (" + (r.data.config || "global catalog") + ")");
+  refreshState();
+});
 // The style mark toggles the scenario: one click switches the other way, and
 // the answer repaints the mark, so the button always shows what runs now.
 $("style").onclick = () => {
@@ -5825,6 +5876,7 @@ $("style").onclick = () => {
 };
 $("memoryBtn").onclick = showMemoryReview;
 $("skillsBtn").onclick = showSkills;
+$("changedBtn").onclick = showChangedFiles;
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
 // A click on the backdrop lands on the dialog itself; a click on the panel
@@ -5966,6 +6018,7 @@ function apply(event) {
       sealForming();
       closeStream();
       refreshState();
+      refreshChangedBadge();
       break;
     case "model_change":
       currentModel = data.model;
@@ -6023,12 +6076,14 @@ loadCommands();
 refreshState();
 refreshCtx();
 refreshMemoryBadge();
+refreshChangedBadge();
 listen();
 // A window opened as a new agent goes straight to the project picker: staying on
 // the project of the window that opened it is a second pair of eyes on a session
 // that window is working on, not a new agent.
 if (newWindowParam) startNewWindow();
 setInterval(refreshState, 5000);
+setInterval(refreshChangedBadge, 10000);
 setInterval(tickSlow, 1000);
 </script>
 </body>

@@ -29,6 +29,9 @@ const ICONS = {
   plug: "M9 7V3M15 7V3M7 7h10v3a5 5 0 0 1-5 5 5 5 0 0 1-5-5zM12 15v6",
   spark: "M10 4l1.6 4.4L16 10l-4.4 1.6L10 16l-1.6-4.4L4 10l4.4-1.6zM17 13l.9 2.1L20 16l-2.1.9L17 19l-.9-2.1L14 16l2.1-.9z",
   shield: "M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6zM9 12l2 2 4-4",
+  // The stone face of the restrained change style: the shield it replaces is
+  // the mark of the approval gate, and one glyph cannot name both.
+  stone: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9 10h.01M15 10h.01M9 15h6",
   check: "M4 12l5 5L20 6",
   drop: "M6 6l12 12M18 6L6 18",
   run: "M8 5l11 7-11 7z",
@@ -48,6 +51,8 @@ const ICONS = {
   // as the branch glyph. The page ships no font, so the mark is a path and not a glyph
   // a reader would need a font file to see.
   branch: "M7 9v6M7 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM7 21a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM17 9a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM17 9c0 3-3 4-10 4",
+  // The diff mark: two arrows exchanging, one way in, one way out.
+  diff: "M4 7h13M13 3l4 4-4 4M20 17H7M11 13l-4 4 4 4",
   tab: "M9 9h11v11H9zM4 15V4h11",
   plus: "M12 5v14M5 12h14",
   book: "M12 6C9.8 4.6 6.6 4 4 4v13c2.6 0 5.8.6 8 2 2.2-1.4 5.4-2 8-2V4c-2.6 0-5.8.6-8 2zM12 6v13",

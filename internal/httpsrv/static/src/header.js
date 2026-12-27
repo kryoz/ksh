@@ -153,8 +153,8 @@ function refreshState() {
     if (!r.success) return;
     const s = r.data;
     running = !!s.running;
-    // The model of the state read is the model the agent runs on: the settings sheet
-    // is where it is picked, and the read keeps that sheet's select marked on it.
+    // The model of the state read is the model the agent runs on: the model
+    // pick of the readout is marked from it.
     currentModel = s.model || currentModel;
     paintModelSelect();
     setSpinning(s.running);
@@ -165,11 +165,8 @@ function refreshState() {
     $("runstate").className = "dot" + (s.running ? " on" : "");
     showProject(s.project, s.branch);
     paintFavicon();
-    // The name of the project and the session file live in the button and in the
-    // title, so the status line carries only the state of the run.
     $("status").textContent = [
       s.running ? "running" : "idle",
-      s.model || "",
       s.steer ? "steer " + s.steer : "",
       s.follow_up ? "queue " + s.follow_up : "",
       s.usage ? "tok " + (s.usage.prompt_tokens || 0) + "/" + (s.usage.completion_tokens || 0) : "",
@@ -177,11 +174,11 @@ function refreshState() {
   });
 }
 
-// paintModelSelect marks the model the agent runs on in the select of the settings
-// sheet: the select is built when the sheet opens, so a read that finds no sheet
-// leaves the pick of the last opening alone.
+// paintModelSelect marks the model the agent runs on in the model pick of the
+// readout: the select is built by refreshRail, so a read that lands before it
+// leaves the pick of the last building alone.
 function paintModelSelect() {
-  const select = $("models");
+  const select = $("modelSelect");
   if (select && currentModel) select.value = currentModel;
 }
 

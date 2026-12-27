@@ -125,7 +125,7 @@ function runSlash(line) {
       command("set_effort", { effort: args }).then((r) => { done(r); refreshState(); });
       break;
     case "lang":
-      if (!args) { showMenu(); break; }
+      if (!args) { refreshRail(); break; }
       command("set_lang", { language: args }).then(done);
       break;
     case "style":

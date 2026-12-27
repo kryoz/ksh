@@ -18,18 +18,18 @@
     </span>
   </div>
   <!-- The tools are two lines of the rail: the sheets the window opens, and under
-       them the pair that looks at the agent itself - the request and the sheet.
-       Under them sits the system prompt pick: the language template of the
-       project, next to the style mark that toggles the change scenario. -->
+       them the marks that look at the work - the changed files, the request and
+       the theme. Under them sits the system prompt pick: the language template of
+       the project, next to the style mark that toggles the change scenario. -->
   <div class="tools">
     <span class="tools-main">
-      <button id="menu" class="icon" title="Model settings" aria-label="Model settings"></button>
       <button id="memoryBtn" class="icon" title="Project memory" aria-label="Project memory"></button>
       <button id="skillsBtn" class="icon" title="Skills" aria-label="Skills"></button>
       <button id="approvalBtn" class="icon" title="Calls waiting for your approval"
               aria-label="Calls waiting for your approval" hidden></button>
     </span>
     <span class="tools-aux">
+      <button id="changedBtn" class="icon" title="Changed files" aria-label="Changed files"></button>
       <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"></button>
       <button id="theme" class="icon" title="theme" aria-label="theme"></button>
     </span>
@@ -43,6 +43,17 @@
   </div>
   <span class="grow"></span>
   <div class="readout">
+    <!-- The model leads the readout: it is the first fact a reader checks, and
+         it rides its own line above the rates and the context share. -->
+    <div id="model">
+      <span class="model-row">
+        <select id="modelSelect" aria-label="model"></select>
+      </span>
+      <span class="model-row">
+        <select id="effortSelect" aria-label="reasoning effort"></select>
+        <button id="modelSave" class="icon" title="make the selected model the default" aria-label="make the selected model the default"></button>
+      </span>
+    </div>
     <span class="state" id="speed" title="token rates"></span>
     <span class="state" id="ctx" title="context window"></span>
     <span class="state" id="status">connecting</span>

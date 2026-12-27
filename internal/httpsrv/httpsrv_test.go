@@ -630,8 +630,8 @@ func TestPageAddressesItsProject(t *testing.T) {
 }
 
 // TestPageShipsTheSettingsSheet guards the settings surface of the web
-// client: the model and the reasoning effort stay in the sheet the Menu button
-// opens, while the system prompt pick and the style toggle live in the rail.
+// client: the model pick and the effort pick live in the header block
+// id="model", while the system prompt pick and the style toggle live in the rail.
 func TestPageShipsTheSettingsSheet(t *testing.T) {
 	t.Parallel()
 
@@ -639,23 +639,29 @@ func TestPageShipsTheSettingsSheet(t *testing.T) {
 	page := page(t, server.URL)
 
 	wants := []string{
-		`<button id="menu" class="icon"`,
+		`<div id="model">`,
+		`<select id="modelSelect" aria-label="model">`,
+		`<select id="effortSelect" aria-label="reasoning effort">`,
+		`<button id="modelSave"`,
 		`id="style" class="icon"`,
 		`id="langPick"`,
-		"function showMenu(",
-		"function pickRow(",
+		"function fillModelSelect(",
+		"function fillEffortSelect(",
 		"function templateRow(",
-		"function effortRow(",
 		"function paintStyle(",
 		"function refreshRail(",
 		`command("get_settings"`,
+		`command("list_models"`,
+		`command("set_model"`,
 		`command("set_lang"`,
 		`command("set_style"`,
 		`command("set_effort"`,
+		`command("set_model", { model: $("modelSelect").value, save: true })`,
 		`case "effort":`,
 		`case "lang":`,
 		`case "style":`,
-		`$("menu").onclick = showMenu;`,
+		`$("modelSave").onclick`,
+		`icon(currentStyle === "creative" ? "spark" : "stone")`,
 		`$("style").onclick`,
 	}
 	for _, want := range wants {
@@ -665,6 +671,9 @@ func TestPageShipsTheSettingsSheet(t *testing.T) {
 	}
 	if strings.Contains(page, "detect_lang") || strings.Contains(page, "detectRow") {
 		t.Fatal("the language scan is gone from the page")
+	}
+	if strings.Contains(page, `id="menu"`) || strings.Contains(page, "showMenu") {
+		t.Fatal("the settings sheet is gone: the picks live in the header block")
 	}
 	if strings.Contains(page, `<button id="lang">`) {
 		t.Fatal("the language pick belongs to the rail, not to a header button")
@@ -764,13 +773,12 @@ func TestPageShipsTheSheet(t *testing.T) {
 		`<button id="modalClose" title="close"`,
 		`icon("close")`,
 		`function showAttachCount(`,
-		// The model is picked in the settings sheet: the row carries the catalog of the
-		// open project and the mark that stores the pick as the default, and the header
-		// keeps no model control of its own.
-		"function modelRow(",
-		`body.appendChild(sectionTitle("model"));`,
-		`save.appendChild(icon("check"));`,
-		`command("set_model", { model: select.value, save: true })`,
+		// The model is picked in the header block id="model": the select carries the
+		// catalog of the open project and the mark beside it stores the pick as the
+		// default of the global catalog.
+		"function fillModelSelect(",
+		`$("modelSave").appendChild(icon("check"));`,
+		`command("set_model", { model: $("modelSelect").value, save: true })`,
 		`if (currentModel) select.value = currentModel;`,
 		// A mark of the modal head that carries no glyph reads as a label, so the
 		// control that empties the session family is drawn like every other mark.
@@ -838,22 +846,24 @@ func TestPageShipsTheSheet(t *testing.T) {
 		t.Fatal("the project title and the session marks must share the brand line, in order")
 	}
 
-	// The tools are two lines as well: the sheets the window opens, and the pair
-	// that looks at the agent itself - the request and the sheet - under them.
+	// The tools are two lines as well: the sheets the window opens, and the marks
+	// that look at the work - the changed files, the request and the theme - under
+	// them.
 	aux := strings.Index(page, `<span class="tools-aux">`)
 	if aux < 0 {
 		t.Fatal("the tools have no second line")
 	}
+	changed := strings.Index(page, `<button id="changedBtn"`)
 	bug := strings.Index(page, `<button id="inspector"`)
 	sheetMark := strings.Index(page, `<button id="theme"`)
 	auxEnd := aux + strings.Index(page[aux:], "</span>")
-	if bug < aux || sheetMark < bug || sheetMark > auxEnd {
-		t.Fatal("the request inspector and the theme must share the second tools line")
+	if changed < aux || bug < changed || sheetMark < bug || sheetMark > auxEnd {
+		t.Fatal("the changed files, the request inspector and the theme must share the second tools line, in order")
 	}
 
 	// The three marks of the draft ride the footer to the right of the box they
 	// act on, and the header carries no rtk button: the optimizer is a slash
-	// command. The model is picked in the sheet the header mark opens, so the status
+	// command. The model is picked in the header block id="model", so the status
 	// line names the project and the run, not the model a second time.
 	input := strings.Index(page, `<textarea id="input"`)
 	attach := strings.Index(page, `<button id="attach"`)
@@ -864,8 +874,15 @@ func TestPageShipsTheSheet(t *testing.T) {
 	if strings.Contains(page, `<button id="rtk">`) {
 		t.Fatal("rtk is a slash command, not a button of the header")
 	}
+	// The model leads the readout on its own line, above the rates and the
+	// context share: the status line names the run, the model block names the model.
+	model := strings.Index(page, `<div id="model">`)
+	ctx := strings.Index(page, `<span class="state" id="ctx"`)
+	if model < 0 || ctx < 0 || model > ctx {
+		t.Fatal("the model must ride its own readout line above the context share")
+	}
 	if strings.Contains(page, "s.model,") {
-		t.Fatal("the model belongs to the select of the header, not to the status line")
+		t.Fatal("the model belongs to its own readout line, not to the status line")
 	}
 	// A voice of the transcript is a left rule and a wash, not a framed card: the
 	// box around every block is the noise this sheet dropped, and a rule that

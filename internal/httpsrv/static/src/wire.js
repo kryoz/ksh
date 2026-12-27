@@ -45,7 +45,7 @@ $("modalClose").appendChild(icon("close"));
 // The mark of a new window: the control opens a second tab on this same agent,
 // so it carries the glyph of a window beside a window.
 $("tab").appendChild(icon("tab"));
-$("menu").appendChild(icon("gear"));
+$("modelSave").appendChild(icon("check"));
 // The two session controls are marks, not words: a plus opens a session, the
 // arrow circling a clock opens the list of the ones that were.
 $("new").appendChild(icon("plus"));
@@ -60,6 +60,9 @@ $("memoryBtn").appendChild(icon("brain"));
 // The skills of the project are a mark too: the book is the mark a skill carries
 // on its chip and on its card.
 $("skillsBtn").appendChild(icon("book"));
+// The changed-files mark is the diff of the working tree against HEAD, and
+// its bubble counts what differs.
+$("changedBtn").appendChild(icon("diff"));
 // The approval gate is a mark too: the shield is the mark of a call the agent
 // will not run on its own. The button counts what waits and opens it again.
 $("approvalBtn").appendChild(icon("shield"));
@@ -88,7 +91,13 @@ $("sessions").onclick = showSessions;
 $("projects").onclick = () => showProjects();
 $("sessionsDeleteAll").onclick = deleteAllSessions;
 $("inspector").onclick = showInspector;
-$("menu").onclick = showMenu;
+$("modelSave").onclick = () => command("set_model", { model: $("modelSelect").value, save: true }).then((r) => {
+  if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+  // A refused save still leaves the pick running: the page says so, not silence.
+  if (r.data.error) { meta("default model not saved: " + r.data.error, "error"); return; }
+  meta("default model: " + r.data.model + " (" + (r.data.config || "global catalog") + ")");
+  refreshState();
+});
 // The style mark toggles the scenario: one click switches the other way, and
 // the answer repaints the mark, so the button always shows what runs now.
 $("style").onclick = () => {
@@ -100,6 +109,7 @@ $("style").onclick = () => {
 };
 $("memoryBtn").onclick = showMemoryReview;
 $("skillsBtn").onclick = showSkills;
+$("changedBtn").onclick = showChangedFiles;
 $("theme").onclick = cycleTheme;
 $("modalClose").onclick = () => $("modal").close();
 // A click on the backdrop lands on the dialog itself; a click on the panel

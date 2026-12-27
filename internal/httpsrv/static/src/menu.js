@@ -1,39 +1,10 @@
-// showMenu is the settings sheet: the model the agent runs on and the reasoning
-// effort of the running model. The values come from the server, so the sheet
-// shows what the project runs on, not what this tab last picked. The system
-// prompt pick lives in the rail, beside the style mark.
-function showMenu() {
-  return command("get_settings").then((settings) => {
-    if (!settings.success) { meta(settings.error.code + ": " + settings.error.message, "error"); return; }
-    // The model row picks from the catalog of the open project, so the sheet reads it
-    // as well: the pick is the setting a reader reaches for first.
-    command("list_models").then((models) => {
-      const data = settings.data;
-      const body = $("modalBody");
-      body.textContent = "";
-      body.appendChild(sectionTitle("model"));
-      body.appendChild(modelRow(models.success ? models.data || [] : []));
-      body.appendChild(sectionTitle("reasoning effort"));
-      body.appendChild(effortRow(data));
-      $("modalTitle").textContent = "settings" + (running ? " - a turn is running" : "");
-      $("sessionsDeleteAll").hidden = true;
-      $("modal").showModal();
-      // The rail carries the system prompt pick, so it is rebuilt from the
-      // same settings answer the sheet reads.
-      templateRow(data);
-      paintStyle(data.style);
-    });
-  });
-}
-
-// modelRow picks the model the running session works on, and the mark beside it
-// stores the pick as the default of the global catalog: the next run without --model
-// opens on it. The list is the catalog of the open project, so a project switch
-// rebuilds it, and the pick reaches the agent at once: the sheet has no Apply button
-// to forget.
-function modelRow(models) {
-  const row = mk("div", "setting");
-  const select = document.createElement("select");
+// fillModelSelect fills the model pick of the readout with the catalog of the
+// open project. The pick reaches the agent at once: there is no Apply button
+// to forget, and the save mark beside it stores the pick as the default.
+function fillModelSelect(models) {
+  const select = $("modelSelect");
+  if (!select) return;
+  select.textContent = "";
   models.forEach((m) => {
     const option = document.createElement("option");
     option.value = m.id;
@@ -43,53 +14,40 @@ function modelRow(models) {
   if (currentModel) select.value = currentModel;
   select.onchange = () => command("set_model", { model: select.value }).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
-    // The state read is the source of the running model, and the sheet's select is
-    // marked from it: a session carries its model, so the answer is the truth here.
+    // The state read is the source of the running model, so the pick is
+    // re-marked from it after the change lands.
     refreshState();
   });
-  row.appendChild(select);
-
-  const save = mk("button");
-  save.type = "button";
-  save.title = "make the selected model the default";
-  save.setAttribute("aria-label", "make the selected model the default");
-  save.appendChild(icon("check"));
-  save.onclick = () => command("set_model", { model: select.value, save: true }).then((r) => {
-    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
-    // A refused save still leaves the pick running: the page says so, not silence.
-    if (r.data.error) { meta("default model not saved: " + r.data.error, "error"); return; }
-    meta("default model: " + r.data.model + " (" + (r.data.config || "global catalog") + ")");
-    refreshState();
-  });
-  row.appendChild(save);
-
-  return row;
 }
 
-// sectionTitle is the heading of one block of the settings sheet.
-function sectionTitle(text) {
-  const node = mk("h4");
-  node.textContent = text;
-
-  return node;
-}
-
-// pickRow is one setting a select changes: the choice is sent as soon as it is
-// made, so the sheet has no Apply button to forget.
-function pickRow(options, current, onPick) {
-  const row = mk("div", "setting");
-  const select = document.createElement("select");
-  options.forEach((item) => {
+// fillEffortSelect fills the reasoning-effort pick of the readout. The empty
+// value is the endpoint deciding, and it is a choice a reader can make, so it
+// is on the list.
+function fillEffortSelect(data) {
+  const select = $("effortSelect");
+  if (!select) return;
+  select.textContent = "";
+  const none = document.createElement("option");
+  none.value = "";
+  none.textContent = "endpoint default";
+  select.appendChild(none);
+  (data.efforts || []).forEach((effort) => {
     const option = document.createElement("option");
-    option.value = item.value;
-    option.textContent = item.label;
+    option.value = effort;
+    option.textContent = effort;
     select.appendChild(option);
   });
-  select.value = current;
-  select.onchange = () => onPick(select.value);
-  row.appendChild(select);
-
-  return row;
+  select.value = data.effort || "";
+  select.onchange = () => {
+    const value = select.value;
+    command("set_effort", { effort: value }).then((r) => {
+      meta(r.success
+        ? "reasoning effort: " + (value || "endpoint default")
+          + (value ? " (saved to the project config)" : " (project key removed)")
+        : r.error.code + ": " + r.error.message, r.success ? "" : "error");
+      refreshState();
+    });
+  };
 }
 
 // currentStyle is the change style the project runs on, kept so the style mark
@@ -99,29 +57,32 @@ let currentStyle = "";
 // made meanwhile, or a project switch) is stale, and its answer is dropped.
 let railGen = 0;
 
-// paintStyle repaints the style mark for the scenario that runs: the shield
-// for restrained, the spark for creative, and the title names the next pick.
+// paintStyle repaints the style mark for the scenario that runs: the stone
+// face for restrained, the spark for creative, and the title names the next pick.
 function paintStyle(style) {
   railGen++;
   currentStyle = style === "creative" ? "creative" : "";
   const mark = $("style");
   if (!mark) return;
   mark.textContent = "";
-  mark.appendChild(icon(currentStyle === "creative" ? "spark" : "shield"));
+  mark.appendChild(icon(currentStyle === "creative" ? "spark" : "stone"));
   mark.title = "change style: " + (currentStyle || "restrained") + " (click for " +
     (currentStyle === "creative" ? "restrained" : "creative") + ")";
   mark.setAttribute("aria-label", mark.title);
 }
 
-// refreshRail seeds the rail picks (the system prompt and the change style)
-// from the server: both are project state, so a reload or a project switch
-// paints what the project runs on, not what this tab last picked.
+// refreshRail seeds the rail picks (the system prompt, the change style, and
+// the model and effort picks of the readout) from the server: all are project
+// state, so a reload or a project switch paints what the project runs on, not
+// what this tab last picked.
 function refreshRail() {
   const gen = ++railGen;
-  command("get_settings").then((r) => {
-    if (gen !== railGen || !r.success) return;
-    templateRow(r.data);
-    paintStyle(r.data.style);
+  Promise.all([command("get_settings"), command("list_models")]).then(([settings, models]) => {
+    if (gen !== railGen || !settings.success) return;
+    templateRow(settings.data);
+    paintStyle(settings.data.style);
+    fillEffortSelect(settings.data);
+    if (models.success) fillModelSelect(models.data || []);
   });
 }
 // templateRow builds the system prompt pick of the rail: the built-in
@@ -149,23 +110,6 @@ function templateRow(data) {
         : r.error.code + ": " + r.error.message, r.success ? "" : "error");
     });
   };
-}
-
-// effortRow picks the reasoning effort of the running model. The empty value is
-// the endpoint deciding, and it is a choice a reader can make, so it is on the list.
-function effortRow(data) {
-  const options = [{ value: "", label: "endpoint default" }].concat(
-    (data.efforts || []).map((effort) => ({ value: effort, label: effort })));
-
-  return pickRow(options, data.effort || "", (value) => {
-    command("set_effort", { effort: value }).then((r) => {
-      meta(r.success
-        ? "reasoning effort: " + (value || "endpoint default")
-          + (value ? " (saved to the project config)" : " (project key removed)")
-        : r.error.code + ": " + r.error.message, r.success ? "" : "error");
-      refreshState();
-    });
-  });
 }
 
 // resumeSlash is /resume: no argument opens the picker, a number opens the row of
