@@ -102,6 +102,7 @@ function apply(event) {
       sealForming();
       closeStream();
       refreshState();
+      refreshChangedBadge();
       break;
     case "model_change":
       currentModel = data.model;
@@ -159,10 +160,12 @@ loadCommands();
 refreshState();
 refreshCtx();
 refreshMemoryBadge();
+refreshChangedBadge();
 listen();
 // A window opened as a new agent goes straight to the project picker: staying on
 // the project of the window that opened it is a second pair of eyes on a session
 // that window is working on, not a new agent.
 if (newWindowParam) startNewWindow();
 setInterval(refreshState, 5000);
+setInterval(refreshChangedBadge, 10000);
 setInterval(tickSlow, 1000);

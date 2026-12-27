@@ -277,6 +277,10 @@ type stubBranch string
 
 func (b stubBranch) Branch(context.Context) string { return string(b) }
 
+func (stubBranch) ChangedFiles(context.Context) ([]protocol.ChangedFile, error) {
+	return nil, nil
+}
+
 // TestServeFollowUpOnIdleAgent pins the fallback: a follow-up has no run to
 // queue behind while the agent is idle, so the message starts a run instead of
 // sitting in the queue forever.

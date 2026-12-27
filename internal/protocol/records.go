@@ -74,7 +74,10 @@ const (
 	// CmdSkills reports the skills of the open project: the catalog, or the
 	// text of one skill file when a name is given.
 	CmdSkills = "skills"
-	// CmdUsage reports the token spend of the open session: the totals per
+	// CmdChangedFiles lists the files the working tree differs from HEAD in:
+	// staged, unstaged and untracked. It is a picker command, not a slash
+	// command: the rail button asks for it and draws the list.
+	CmdChangedFiles = "changed_files"
 	// model and the per-request rows the session recorded.
 	CmdUsage = "usage"
 	// CmdAnswerPermission answers one permission request the agent is waiting
@@ -398,6 +401,14 @@ type ProjectParams struct {
 // reaches above the project (".."), into the home ("~") or anywhere on disk ("/").
 type ListFilesParams struct {
 	Path string `json:"path,omitempty"`
+}
+
+// ChangedFile is one path the working tree differs from HEAD in. Status is the
+// two-letter porcelain code: the index state first, the worktree state second
+// (" M" unstaged, "A " staged, "??" untracked).
+type ChangedFile struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
 }
 
 // ResearchParams is the payload of CmdResearch. Goal is required; scope and

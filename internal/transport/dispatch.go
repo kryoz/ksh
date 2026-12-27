@@ -151,6 +151,9 @@ type Deps struct {
 // method, injected so the transport does not shell out on its own.
 type BranchReader interface {
 	Branch(ctx context.Context) string
+	// ChangedFiles lists the working tree's differences from HEAD for the
+	// changed_files command.
+	ChangedFiles(ctx context.Context) ([]protocol.ChangedFile, error)
 }
 
 // PermissionAnswerer settles one permission request a client answered. It is
@@ -210,6 +213,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.commands(), "", ""
 	case protocol.CmdListFiles:
 		return d.listFiles(ctx, cmd)
+	case protocol.CmdChangedFiles:
+		return d.changedFiles(ctx)
 	case protocol.CmdListProjects:
 		return d.listProjects(cmd)
 	case protocol.CmdSetProject:
@@ -470,7 +475,7 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdPrompt, protocol.CmdSteer, protocol.CmdAbort,
 			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
-			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdDoctor, protocol.CmdResearch,
+			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdDoctor, protocol.CmdResearch, protocol.CmdChangedFiles,
 			protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject,
 			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetStyle, protocol.CmdSetEffort, protocol.CmdRemember,
 			protocol.CmdMemoryReview,
@@ -505,6 +510,19 @@ func (d *Dispatcher) listFiles(ctx context.Context, cmd protocol.Command) (any, 
 	}
 
 	return map[string]any{"files": paths, "count": len(paths)}, "", ""
+}
+
+// changedFiles answers the changed_files command: the working tree's
+// differences from HEAD, with the count the rail button's bubble shows.
+func (d *Dispatcher) changedFiles(ctx context.Context) (any, string, string) {
+	if d.deps.Git == nil {
+		return nil, "unsupported", "changed_files is not available in this server"
+	}
+	changed, err := d.deps.Git.ChangedFiles(ctx)
+	if err != nil {
+		return nil, "changed_files_failed", err.Error()
+	}
+	return map[string]any{"files": changed, "count": len(changed)}, "", ""
 }
 
 // projectParams reads the payload of the project commands. An empty payload is

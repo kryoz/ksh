@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/kryoz/ksh/internal/protocol"
 )
 
 // gitBranchTTL bounds how often the state poll shells out to git: a client reads
@@ -41,4 +43,32 @@ func (a *App) Branch(ctx context.Context) string {
 	a.branchAt = time.Now()
 
 	return a.branch
+}
+
+// ChangedFiles lists the paths the working tree differs from HEAD in: staged,
+// unstaged and untracked. The porcelain output is NUL-terminated, so a path
+// with spaces or quotes comes back whole. A rename carries its original path
+// as the next field, which is skipped: the destination is the changed file.
+func (a *App) ChangedFiles(ctx context.Context) ([]protocol.ChangedFile, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitBranchTimeout)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, "git", "-C", a.Root(), "status", "--porcelain=v1", "-z", "--untracked-files=normal").Output()
+	if err != nil {
+		return nil, err
+	}
+	changed := make([]protocol.ChangedFile, 0)
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i < len(fields); i++ {
+		field := fields[i]
+		if len(field) < 4 {
+			continue
+		}
+		status := field[:2]
+		changed = append(changed, protocol.ChangedFile{Path: field[3:], Status: status})
+		if status[0] == 'R' || status[0] == 'C' || status[1] == 'R' || status[1] == 'C' {
+			i++ // the next field is the original path of the rename, not a change
+		}
+	}
+	return changed, nil
 }
