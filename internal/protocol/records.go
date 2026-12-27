@@ -78,6 +78,9 @@ const (
 	// staged, unstaged and untracked. It is a picker command, not a slash
 	// command: the rail button asks for it and draws the list.
 	CmdChangedFiles = "changed_files"
+	// CmdChangedFileDiff returns the unified diff of one changed file
+	// against HEAD, for the panel the rail button opens.
+	CmdChangedFileDiff = "changed_file_diff"
 	// model and the per-request rows the session recorded.
 	CmdUsage = "usage"
 	// CmdAnswerPermission answers one permission request the agent is waiting
@@ -409,6 +412,12 @@ type ListFilesParams struct {
 type ChangedFile struct {
 	Path   string `json:"path"`
 	Status string `json:"status"`
+}
+
+// ChangedFileDiffParams is the payload of CmdChangedFileDiff: the project
+// relative path of one changed file.
+type ChangedFileDiffParams struct {
+	Path string `json:"path"`
 }
 
 // ResearchParams is the payload of CmdResearch. Goal is required; scope and

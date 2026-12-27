@@ -68,3 +68,54 @@ func TestChangedFilesNotARepo(t *testing.T) {
 		t.Fatal("ChangedFiles() on a plain directory = no error, want one")
 	}
 }
+
+func TestFileDiff(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git on the machine")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	git("init", "-q")
+	git("config", "user.email", "test@example.com")
+	git("config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte("fresh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{proj: &project{root: dir}}
+
+	diff, truncated, err := app.FileDiff(context.Background(), "tracked.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if truncated {
+		t.Fatal("FileDiff() truncated = true for a one-line change")
+	}
+	if !strings.Contains(diff, "-one") || !strings.Contains(diff, "+two") {
+		t.Fatalf("FileDiff() = %q, want the one/two change", diff)
+	}
+
+	diff, _, err = app.FileDiff(context.Background(), "untracked.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(diff, "+fresh") {
+		t.Fatalf("FileDiff() for untracked = %q, want +fresh", diff)
+	}
+
+	if _, _, err := app.FileDiff(context.Background(), "../outside.txt"); err == nil {
+		t.Fatal("FileDiff() with .. = no error, want one")
+	}
+}

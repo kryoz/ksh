@@ -154,6 +154,8 @@ type BranchReader interface {
 	// ChangedFiles lists the working tree's differences from HEAD for the
 	// changed_files command.
 	ChangedFiles(ctx context.Context) ([]protocol.ChangedFile, error)
+	// FileDiff returns the unified diff of one changed file against HEAD.
+	FileDiff(ctx context.Context, path string) (string, bool, error)
 }
 
 // PermissionAnswerer settles one permission request a client answered. It is
@@ -215,6 +217,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.listFiles(ctx, cmd)
 	case protocol.CmdChangedFiles:
 		return d.changedFiles(ctx)
+	case protocol.CmdChangedFileDiff:
+		return d.changedFileDiff(ctx, cmd)
 	case protocol.CmdListProjects:
 		return d.listProjects(cmd)
 	case protocol.CmdSetProject:
@@ -475,7 +479,7 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdPrompt, protocol.CmdSteer, protocol.CmdAbort,
 			protocol.CmdGetState, protocol.CmdGetMessages, protocol.CmdSetModel,
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
-			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdDoctor, protocol.CmdResearch, protocol.CmdChangedFiles,
+			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdDoctor, protocol.CmdResearch, protocol.CmdChangedFiles, protocol.CmdChangedFileDiff,
 			protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject,
 			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetStyle, protocol.CmdSetEffort, protocol.CmdRemember,
 			protocol.CmdMemoryReview,
@@ -523,6 +527,28 @@ func (d *Dispatcher) changedFiles(ctx context.Context) (any, string, string) {
 		return nil, "changed_files_failed", err.Error()
 	}
 	return map[string]any{"files": changed, "count": len(changed)}, "", ""
+}
+
+// changedFileDiff answers the changed_file_diff command: the unified diff of
+// one changed file, which the panel draws side by side.
+func (d *Dispatcher) changedFileDiff(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if d.deps.Git == nil {
+		return nil, "unsupported", "changed_file_diff is not available in this server"
+	}
+	var params protocol.ChangedFileDiffParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+	if params.Path == "" {
+		return nil, "bad_params", "path is required"
+	}
+	diff, truncated, err := d.deps.Git.FileDiff(ctx, params.Path)
+	if err != nil {
+		return nil, "changed_file_diff_failed", err.Error()
+	}
+	return map[string]any{"path": params.Path, "diff": diff, "truncated": truncated}, "", ""
 }
 
 // projectParams reads the payload of the project commands. An empty payload is

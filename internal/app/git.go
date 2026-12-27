@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"time"
@@ -71,4 +73,49 @@ func (a *App) ChangedFiles(ctx context.Context) ([]protocol.ChangedFile, error) 
 		}
 	}
 	return changed, nil
+}
+
+// maxFileDiffBytes bounds one file diff: a generated file can differ by
+// megabytes, and the panel shows the head of it with the cut announced.
+const maxFileDiffBytes = 1 << 20
+
+// FileDiff returns the unified diff of one changed file against HEAD. An
+// untracked file has no HEAD to diff against, so it is diffed against the
+// empty file. The path must stay inside the project: a client asks for a path
+// of the changed_files list, and a ".." in it would read outside the root.
+func (a *App) FileDiff(ctx context.Context, path string) (string, bool, error) {
+	if path == "" || strings.HasPrefix(path, "/") {
+		return "", false, fmt.Errorf("file diff needs a project-relative path")
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == ".." {
+			return "", false, fmt.Errorf("file diff path %q leaves the project", path)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, gitBranchTimeout)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, "git", "-C", a.Root(), "diff", "HEAD", "--no-color", "--", path).Output()
+	if err != nil {
+		return "", false, err
+	}
+	if len(out) == 0 {
+		// No HEAD version: an untracked file. --no-index exits 1 when the
+		// files differ, which is the answer, not a failure.
+		out, err = exec.CommandContext(ctx, "git", "-C", a.Root(), "diff", "--no-index", "--no-color", "/dev/null", path).Output()
+		if err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+				return "", false, err
+			}
+		}
+	}
+	if len(out) > maxFileDiffBytes {
+		cut := strings.LastIndex(string(out[:maxFileDiffBytes]), "\n")
+		if cut > 0 {
+			return string(out[:cut]), true, nil
+		}
+		return string(out[:maxFileDiffBytes]), true, nil
+	}
+	return string(out), false, nil
 }

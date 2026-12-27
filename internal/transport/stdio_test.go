@@ -281,6 +281,10 @@ func (stubBranch) ChangedFiles(context.Context) ([]protocol.ChangedFile, error) 
 	return nil, nil
 }
 
+func (stubBranch) FileDiff(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+
 // TestServeFollowUpOnIdleAgent pins the fallback: a follow-up has no run to
 // queue behind while the agent is idle, so the message starts a run instead of
 // sitting in the queue forever.

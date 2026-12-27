@@ -5,6 +5,14 @@
 // that was opened as a new agent opens on this picker, and its note says so: the
 // server opens a picked directory beside the projects that run, so the pick of a
 // directory is the pick of an agent of this window's own.
+// sectionTitle is a heading over one group of the picker: the recents and the
+// directories of the browsed path each stand under their own.
+function sectionTitle(text) {
+  const node = mk("h4");
+  node.textContent = text;
+  return node;
+}
+
 function showProjects(path) {
   return command("list_projects", { path: path || "" }).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }

@@ -661,10 +661,23 @@ header .prompt-pick #style { flex: 0 0 auto; }
 }
 
 /* The changed-files panel: one row per path, the porcelain code first. */
-.changed-row { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font: 13px/1.5 var(--mono); }
+.changed-row { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font: 13px/1.5 var(--mono); cursor: pointer; }
+.changed-row:hover { background: var(--wash-active); }
+.changed-row.open .changed-path::after { content: " -"; color: var(--dim); }
 .changed-status { flex: 0 0 2ch; color: var(--warn); text-align: center; }
 .changed-path { min-width: 0; overflow-wrap: anywhere; }
+.changed-path::after { content: " +"; color: var(--dim); }
 .changed-empty { color: var(--dim); font-size: 13px; }
+/* The side-by-side diff: the old side and the new side of one hunk, the
+   additions and deletions tinted, the line numbers kept out of the text. */
+.diff-head { color: var(--dim); font-size: 12px; margin: 8px 0 4px; }
+.diff-table { width: 100%; border-collapse: collapse; font: 12px/1.5 var(--mono); }
+.diff-table td { padding: 2px 8px; vertical-align: top; }
+.diff-no { width: 6ch; text-align: right; color: var(--dim); user-select: none; white-space: nowrap; }
+.diff-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-add .diff-text { background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.diff-del .diff-text { background: color-mix(in srgb, var(--err) 14%, transparent); }
+.diff-hunk td { color: var(--dim); background: var(--sunken); padding: 4px 8px; }
 
 /* The approval modal: the call the agent asks about, and the note that says
    the call stays waiting until the reader answers it. */
