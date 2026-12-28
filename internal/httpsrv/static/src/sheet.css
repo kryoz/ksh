@@ -241,6 +241,11 @@ footer button svg { width: 15px; height: 15px; }
 }
 .block.user .role { color: var(--cyan); font-weight: 600; }
 .block.assistant { border-left-color: var(--ok); --tint: linear-gradient(90deg, var(--wash-answer), var(--wash-answer-soft)); }
+/* An advisor note is a reviewer remark, not a prompt or an answer: it takes
+   the violet of the report wash, so a restored note does not read as the
+   reader's own words. */
+.block.advisor { border-left-color: var(--violet); --tint: linear-gradient(90deg, var(--wash-report), var(--wash-report)); }
+.block.advisor .role { color: var(--violet); font-weight: 600; }
 /* A meta line is a note of the page - a resumed session, the row that loads the
    history above, a copy that failed. It rides the same column as the blocks and
    its text starts on their level: a block carries a 3px rule before its padding,

@@ -52,6 +52,9 @@ const (
 	blockMeta
 	blockRaw
 	blockToolGroup
+	// blockAdvisor is an advisor note restored from the session: it was
+	// stored as a user message, but it is not the reader's prompt.
+	blockAdvisor
 )
 
 // toolState is the lifecycle of one tool call.
@@ -140,6 +143,8 @@ func renderBlock(entry block, s skin, width int) string {
 		rendered = s.metaBlock(entry.text)
 	case blockRaw:
 		rendered = entry.text
+	case blockAdvisor:
+		rendered = s.advisorBlock(entry.text)
 	}
 	if width > 0 {
 		rendered = ansi.Wordwrap(rendered, width, "")
@@ -185,6 +190,12 @@ func blockRows(entry block, width int) int {
 // userBlock is the prompt line: the composer cursor, then the text as typed.
 func (s skin) userBlock(text string) string {
 	return s.accent(glyphUser) + " " + text
+}
+
+// advisorBlock is a restored advisor note: muted, like a meta line, but
+// named advisor[severity] so it does not read as the reader's prompt.
+func (s skin) advisorBlock(text string) string {
+	return s.muted(glyphArrow + " " + text)
 }
 
 // metaBlock is a harness note: the report summary, a model change, a warning.

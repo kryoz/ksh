@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kryoz/ksh/internal/advisor"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/transport"
@@ -144,6 +145,12 @@ func replayFor(msg provider.Message, root string) []any {
 	var updates []any
 	switch msg.Role {
 	case provider.RoleUser:
+		if severity, note, ok := advisor.ParseNote(msg.Content); ok {
+			// A delivered advisor note is stored as a user message: replay it
+			// without the envelope, named so it does not read as a prompt.
+			updates = append(updates, chunkUpdate{SessionUpdate: updateUserMessage, Content: textBlock{Type: blockText, Text: fmt.Sprintf("advisor[%s]: %s", severity, note)}})
+			break
+		}
 		if msg.Content != "" {
 			updates = append(updates, chunkUpdate{SessionUpdate: updateUserMessage, Content: textBlock{Type: blockText, Text: msg.Content}})
 		}

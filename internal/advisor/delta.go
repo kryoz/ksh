@@ -66,3 +66,43 @@ func RenderNote(severity, note string) string {
 %s
 </advisory>`, severity, note)
 }
+
+// ParseNote splits a RenderNote envelope back into its severity and note.
+// The second return is false for any message that is not one of the
+// advisor's own notes, so a replay can tell an advisor note from a user
+// prompt by the prefix alone, without a marker on the stored message.
+func ParseNote(content string) (severity, note string, ok bool) {
+	if !strings.HasPrefix(content, AdvisoryMarker) {
+		return "", "", false
+	}
+	open := strings.Index(content, ">")
+	if open < 0 {
+		return "", "", false
+	}
+	severity = attrValue(content[:open], "severity")
+	if severity == "" {
+		severity = SeverityNit
+	}
+	rest := strings.TrimSpace(content[open+1:])
+	rest = strings.TrimSuffix(rest, "</advisory>")
+	note = strings.TrimSpace(rest)
+	if note == "" {
+		return "", "", false
+	}
+	return severity, note, true
+}
+
+// attrValue reads one quoted attribute of an opening tag, or "" when absent.
+func attrValue(tag, name string) string {
+	key := name + `="`
+	i := strings.Index(tag, key)
+	if i < 0 {
+		return ""
+	}
+	rest := tag[i+len(key):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		return ""
+	}
+	return rest[:j]
+}

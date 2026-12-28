@@ -44,3 +44,28 @@ func TestRenderNote(t *testing.T) {
 		t.Fatalf("RenderNote = %q", got)
 	}
 }
+
+func TestParseNote(t *testing.T) {
+	tests := []struct {
+		name         string
+		content      string
+		wantSeverity string
+		wantNote     string
+		wantOK       bool
+	}{
+		{name: "rendered blocker", content: RenderNote("blocker", "claims done without a check"), wantSeverity: "blocker", wantNote: "claims done without a check", wantOK: true},
+		{name: "plain user prompt", content: "fix the login bug", wantOK: false},
+		{name: "marker only in the middle", content: "please see <advisory severity=\"nit\">x</advisory>", wantOK: false},
+		{name: "missing severity defaults to nit", content: `<advisory>check it</advisory>`, wantSeverity: "nit", wantNote: "check it", wantOK: true},
+		{name: "empty note", content: RenderNote("nit", "  "), wantOK: false},
+		{name: "unterminated opening tag", content: `<advisory severity="nit"`, wantOK: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			severity, note, ok := ParseNote(tc.content)
+			if ok != tc.wantOK || severity != tc.wantSeverity || note != tc.wantNote {
+				t.Fatalf("ParseNote(%q) = %q, %q, %v, want %q, %q, %v", tc.content, severity, note, ok, tc.wantSeverity, tc.wantNote, tc.wantOK)
+			}
+		})
+	}
+}

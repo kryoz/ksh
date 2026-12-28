@@ -21,6 +21,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/term"
 
+	"github.com/kryoz/ksh/internal/advisor"
 	"github.com/kryoz/ksh/internal/analysis"
 	"github.com/kryoz/ksh/internal/deps"
 	"github.com/kryoz/ksh/internal/files"
@@ -2044,6 +2045,12 @@ func historyBlocks(messages []provider.Message) []block {
 			if strings.TrimSpace(text) == "" {
 				// A message with neither text nor attachments has nothing to
 				// draw: a bare prompt marker is noise in the transcript.
+				continue
+			}
+			if severity, note, ok := advisor.ParseNote(msg.Content); ok {
+				// A delivered advisor note is stored as a user message; draw
+				// it as an advisor block, not as the reader's prompt.
+				blocks = append(blocks, block{kind: blockAdvisor, text: fmt.Sprintf("advisor[%s]: %s", severity, note)})
 				continue
 			}
 			blocks = append(blocks, block{kind: blockUser, text: text})

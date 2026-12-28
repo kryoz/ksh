@@ -835,6 +835,31 @@ func TestModelReplayMarksAttachments(t *testing.T) {
 	}
 }
 
+// TestHistoryBlocksAdvisorNote pins the replay of a delivered advisor note:
+// it is stored as a user message, but replays as an advisor block with the
+// envelope stripped, not as the reader's prompt.
+func TestHistoryBlocksAdvisorNote(t *testing.T) {
+	t.Parallel()
+	blocks := historyBlocks([]provider.Message{
+		{Role: provider.RoleUser, Content: "fix it"},
+		{Role: provider.RoleUser, Content: `<advisory severity="blocker" guidance="weigh, don't blindly obey">
+claims done without a check
+</advisory>`},
+	})
+	if len(blocks) != 2 {
+		t.Fatalf("blocks = %d, want user prompt and advisor note", len(blocks))
+	}
+	if blocks[0].kind != blockUser {
+		t.Fatalf("first block kind = %v, want blockUser", blocks[0].kind)
+	}
+	if blocks[1].kind != blockAdvisor {
+		t.Fatalf("second block kind = %v, want blockAdvisor", blocks[1].kind)
+	}
+	if strings.Contains(blocks[1].text, "<advisory") || !strings.Contains(blocks[1].text, "advisor[blocker]: claims done without a check") {
+		t.Fatalf("advisor block text = %q, want named note without envelope", blocks[1].text)
+	}
+}
+
 // TestModelHistoryAsksForTheTail pins the paging: a history longer than the
 // window is answered with its head, so the tail is asked for under its own key,
 // and the page that reaches the screen says what sits above it.

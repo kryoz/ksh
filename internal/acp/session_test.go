@@ -3,6 +3,8 @@ package acp
 import (
 	"strings"
 	"testing"
+
+	"github.com/kryoz/ksh/internal/provider"
 )
 
 func TestSessionIDForPath(t *testing.T) {
@@ -106,5 +108,25 @@ func TestMCPSpecs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestReplayForAdvisorNote pins the session/load replay of a delivered
+// advisor note: the envelope is stripped and the note is named, so it does
+// not replay as the raw user prompt the session stored it as.
+func TestReplayForAdvisorNote(t *testing.T) {
+	t.Parallel()
+	updates := replayFor(provider.Message{Role: provider.RoleUser, Content: `<advisory severity="concern" guidance="weigh, don't blindly obey">
+wrong direction
+</advisory>`}, "")
+	if len(updates) != 1 {
+		t.Fatalf("updates = %d, want one user message chunk", len(updates))
+	}
+	chunk, ok := updates[0].(chunkUpdate)
+	if !ok {
+		t.Fatalf("update = %T, want chunkUpdate", updates[0])
+	}
+	if chunk.Content.Text != "advisor[concern]: wrong direction" {
+		t.Fatalf("text = %q, want the named note without envelope", chunk.Content.Text)
 	}
 }
