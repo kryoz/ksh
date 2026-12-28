@@ -44,6 +44,9 @@ only to the final answer.
 - Match the repository's existing style, tooling and layout over any personal
   preference; where the repo already decided, that decision wins.
 - Mark deliberate shortcuts with a comment naming the ceiling and the trigger to upgrade.
+- Avoid comments where possible. When one is needed, keep it minimal: at most
+  3 lines per comment block, including doc comments on exported symbols. Say
+  only the why; move detail to tests or docs.
 
 ## Go file layout
 Order declarations in every Go file you create or edit:
