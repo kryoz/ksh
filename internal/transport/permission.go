@@ -380,12 +380,12 @@ func isReadOnlyGit(command string) bool {
 }
 
 // hasPatchForm reports whether a log call shows patches: -p and its synonyms
-// (-u, --patch-with-raw, --patch-with-stat, -m/--diff-merges), including
-// bundled short flags.
+// (-u, -c, --patch-with-raw, --patch-with-stat, -m/--diff-merges, --cc,
+// --dd, --remerge-diff), including bundled short flags.
 func hasPatchForm(args []string) bool {
 	for _, arg := range args {
 		switch arg {
-		case "-p", "-u", "--patch", "--patch-with-raw", "--patch-with-stat", "--diff-merges", "-m", "--diff-merges=first-parent":
+		case "-p", "-u", "-c", "--patch", "--patch-with-raw", "--patch-with-stat", "--diff-merges", "-m", "--diff-merges=first-parent", "--cc", "--dd", "--remerge-diff":
 			return true
 		}
 		if strings.HasPrefix(arg, "--patch-with-") || strings.HasPrefix(arg, "--diff-merges=") {
@@ -393,7 +393,7 @@ func hasPatchForm(args []string) bool {
 		}
 		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
 			for _, r := range arg[1:] {
-				if r == 'p' || r == 'u' || r == 'm' {
+				if r == 'p' || r == 'u' || r == 'm' || r == 'c' {
 					return true
 				}
 			}
