@@ -173,7 +173,7 @@ The key-by-key reference - where a key is read, its default, its env switch - is
 - Prompt slots are config files (`~/.ksh/*.md`, `.ksh/*.md`); project files
   add to the global ones. `AGENTS.md` is a context file, not a slot: no
   template runs on it. `SYSTEM_HEAD.md`/`APPEND_SYSTEM.md` replace built-in
-  text whole; `SYSTEM.md` has only the optional language profile layer.
+  text whole; `SYSTEM.md` has only the optional specialization profile layer.
 - The template substitutes only `cwd`, `date`, `time`, `datetime`; an
   unresolved `{{ var }}` blocks the request before the analysis rules run.
 - Analysis verdict `block` stops the request. Thresholds are named constants in

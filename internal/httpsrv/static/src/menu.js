@@ -265,7 +265,7 @@ function showAdvisor() {
   });
 }
 // templateRow builds the system prompt pick of the rail: the built-in
-// language template of the project, chosen from the vocabulary the settings
+// specialization template of the project, chosen from the vocabulary the settings
 // answer carries. The pick is saved to the project config and the running
 // session recompiles its prompt; the empty value asks for no template,
 // leaving the authored slots alone.
@@ -285,7 +285,7 @@ function templateRow(data) {
   select.value = data.language || "";
   select.onchange = () => {
     command("set_lang", { language: select.value }).then((r) => {
-      meta(r.success ? "language template: " + (select.value || "none")
+      meta(r.success ? "specialization: " + (select.value || "none")
         : r.error.code + ": " + r.error.message, r.success ? "" : "error");
     });
   };

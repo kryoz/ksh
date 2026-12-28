@@ -7,44 +7,181 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kryoz/ksh/internal/advisor"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
 )
 
 // Usage answers the /usage command: the token spend the open session
-// recorded, per model, and for a GLM model the live quota of the account.
-// The report is pre-rendered text with the same totals as rows, so a terminal
-// prints it and a panel draws it.
+// recorded, per model, the advisor's own spend on its model, and for a GLM
+// model the live quota of the account. The report is pre-rendered text with
+// the same totals as rows, so a terminal prints it and a panel draws it.
 func (a *App) Usage(ctx context.Context) (json.RawMessage, error) {
 	rows := a.Agent.UsageRows()
+	advisor := advisorUsage(a.current())
 
-	lines := []string{"Usage"}
+	var b strings.Builder
+	b.WriteString("Usage\n")
+	b.WriteString("\nSession\n")
 	if len(rows) == 0 {
-		lines = append(lines, "  no requests recorded yet")
+		b.WriteString("  no requests recorded yet\n")
 	} else {
 		var totals protocol.UsageRow
 		for _, row := range rows {
-			lines = append(lines, fmt.Sprintf(
-				"  %s: %d requests, %d prompt, %d completion, %d cache read, %d cache write tokens",
-				row.Model, row.Requests, row.PromptTokens, row.CompletionTokens, row.CacheReadTokens, row.CacheWriteTokens))
 			totals.Requests += row.Requests
 			totals.PromptTokens += row.PromptTokens
 			totals.CompletionTokens += row.CompletionTokens
 			totals.CacheReadTokens += row.CacheReadTokens
 			totals.CacheWriteTokens += row.CacheWriteTokens
 		}
-		lines = append(lines, fmt.Sprintf(
-			"  total: %d requests, %d prompt, %d completion, %d cache read, %d cache write tokens",
-			totals.Requests, totals.PromptTokens, totals.CompletionTokens, totals.CacheReadTokens, totals.CacheWriteTokens))
+		for _, line := range usageTableLines(rows, totals) {
+			b.WriteString(line + "\n")
+		}
 	}
-	lines = append(lines, quotaLines(ctx, a.Agent.Model())...)
+	if advisor != nil {
+		b.WriteString("\nAdvisor\n")
+		b.WriteString("  " + advisorLine(advisor) + "\n")
+	}
+	if q := quotaLines(ctx, a.Agent.Model()); len(q) > 0 {
+		b.WriteString("\n")
+		for _, line := range q {
+			b.WriteString(line + "\n")
+		}
+	}
+	text := strings.TrimRight(b.String(), "\n")
 
-	raw, err := json.Marshal(protocol.UsageReport{Text: strings.Join(lines, "\n"), Items: rows})
+	raw, err := json.Marshal(protocol.UsageReport{Text: text, Items: rows, Advisor: advisor})
 	if err != nil {
 		return nil, fmt.Errorf("encoding usage report: %w", err)
 	}
-
 	return raw, nil
+}
+
+// advisorUsage is the advisor's state and spend for the report: the model it
+// runs on and the totals of its own session. Nil when no project is open.
+func advisorUsage(proj *project) *protocol.AdvisorUsage {
+	if proj == nil {
+		return nil
+	}
+	st := proj.advisorStatus()
+	out := &protocol.AdvisorUsage{
+		Enabled:         st.Enabled,
+		Model:           st.Model,
+		State:           st.State,
+		ReasoningEffort: st.ReasoningEffort,
+	}
+	if proj.advisor != nil {
+		for _, row := range proj.advisor.UsageRows() {
+			out.Requests += row.Requests
+			out.PromptTokens += row.PromptTokens
+			out.CompletionTokens += row.CompletionTokens
+			out.CacheReadTokens += row.CacheReadTokens
+			out.CacheWriteTokens += row.CacheWriteTokens
+		}
+	}
+	return out
+}
+
+// advisorLine is the one-line advisor summary under the Advisor heading: the
+// state and model when idle, the spend when it has run.
+func advisorLine(a *protocol.AdvisorUsage) string {
+	switch {
+	case !a.Enabled:
+		if a.Model == "" {
+			return "disabled (no model configured)"
+		}
+		return fmt.Sprintf("disabled (model %q configured)", a.Model)
+	case a.State == advisor.StateNoModel:
+		if a.Model == "" {
+			return "enabled, but no model configured"
+		}
+		return fmt.Sprintf("enabled, but model %q not running", a.Model)
+	default:
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s: %s", a.State, a.Model)
+		if a.ReasoningEffort != "" {
+			fmt.Fprintf(&b, " (effort %s)", a.ReasoningEffort)
+		}
+		if a.Requests == 0 {
+			b.WriteString(" - no requests recorded yet")
+			return b.String()
+		}
+		fmt.Fprintf(&b, " - %s requests, %s prompt, %s completion, %s cache read, %s cache write tokens",
+			formatCount(a.Requests), formatCount(a.PromptTokens), formatCount(a.CompletionTokens),
+			formatCount(a.CacheReadTokens), formatCount(a.CacheWriteTokens))
+		return b.String()
+	}
+}
+
+// usageTableLines renders per-model totals and the total as an aligned table:
+// the model column left-aligned, the counts right-aligned, so the numbers line
+// up down the column instead of drifting with the model name.
+func usageTableLines(rows []protocol.UsageRow, totals protocol.UsageRow) []string {
+	headers := []string{"MODEL", "REQ", "PROMPT", "COMPLETION", "CACHE READ", "CACHE WRITE"}
+	render := func(r protocol.UsageRow) []string {
+		return []string{
+			r.Model,
+			formatCount(r.Requests),
+			formatCount(r.PromptTokens),
+			formatCount(r.CompletionTokens),
+			formatCount(r.CacheReadTokens),
+			formatCount(r.CacheWriteTokens),
+		}
+	}
+	lines := make([][]string, 0, len(rows)+2)
+	lines = append(lines, headers)
+	for _, row := range rows {
+		lines = append(lines, render(row))
+	}
+	total := render(totals)
+	total[0] = "TOTAL"
+	lines = append(lines, total)
+	widths := make([]int, len(headers))
+	for _, line := range lines {
+		for i, cell := range line {
+			if len(cell) > widths[i] {
+				widths[i] = len(cell)
+			}
+		}
+	}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		var b strings.Builder
+		b.WriteString("  ")
+		for i, cell := range line {
+			if i == 0 {
+				b.WriteString(cell + strings.Repeat(" ", widths[i]-len(cell)))
+			} else {
+				b.WriteString(strings.Repeat(" ", widths[i]-len(cell)) + cell)
+			}
+			if i < len(line)-1 {
+				b.WriteString("  ")
+			}
+		}
+		out = append(out, b.String())
+	}
+	return out
+}
+
+// formatCount renders a token count with thousands separators, so a large
+// spend reads as 1,234,567 instead of a run of digits.
+func formatCount(n int) string {
+	s := strconv.Itoa(n)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+	}
+	for i := rem; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
 }
 
 // quotaLines fetch the live GLM Coding Plan quota for a zai model. Anything

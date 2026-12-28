@@ -279,6 +279,14 @@ func (r *Runtime) Status() Status {
 	return st
 }
 
+// UsageRows folds the usage entries of the advisor's own session into
+// per-model totals, the same fold the parent session uses. The advisor
+// writes to its own session file, so its spend never appears in the
+// parent's rows.
+func (r *Runtime) UsageRows() []protocol.UsageRow {
+	return r.agent.UsageRows()
+}
+
 // watch is the watcher goroutine: it waits for a queued delta and reviews it.
 func (r *Runtime) watch(ctx context.Context) {
 	defer close(r.done)

@@ -1,5 +1,5 @@
 # Risky actions
-Weigh every action by reversibility and blast radius. The language profile's hard rules gate boundary changes (migrations, public contracts, new dependencies); this section gates by reversibility and blast radius.
+Weigh every action by reversibility and blast radius. A specialization, when set, has its own hard rules for boundary changes (migrations, public contracts, new dependencies); this section gates by reversibility and blast radius.
 - Free, no permission: read-only commands; edits to tracked files inside the
   workspace; local build, lint, tests; read-only git (status, diff, log, show, blame).
 - Ask first (one plain-text line: action, target, why, how to roll back):

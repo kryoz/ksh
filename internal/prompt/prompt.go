@@ -386,16 +386,16 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 		}
 	}
 
-	// The style layer opens the system slot ahead of the language profile:
+	// The style layer opens the system slot ahead of the specialization profile:
 	// one of the two scenarios rules the change from the first line, and the
-	// language conventions below it are written without a size prescription,
+	// specialization conventions below it are written without a size prescription,
 	// so neither scenario needs a later layer to overrule it. An empty style
 	// is restrained, the default of every project.
 	if text := StylePrompt(c.opts.Style); text != "" {
 		layers = insertSystemLayer(layers, newPinnedLayer(SlotSystem, ScopeBuiltin,
 			"builtin://style/"+styleID(c.opts.Style), text))
 	}
-	// The language profile is the built-in base of the system slot: an authored
+	// The specialization profile is the built-in base of the system slot: an authored
 	// SYSTEM.md joins after it, the way an authored SYSTEM_HEAD.md replaces the
 	// built-in head. A language with no built-in profile adds nothing.
 	if text, ok := LangPrompt(c.opts.PrimaryLang); ok {

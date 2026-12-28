@@ -8,7 +8,7 @@ import (
 )
 
 // langPrompts holds the built-in specialized system prompts, one Markdown file
-// per language or work domain (sysops and frontend are domains, not languages). They are
+// per specialization: a language or a work domain (sysops and frontend are domains, not languages). They are
 // compiled in, not read from disk: a prompt file is configuration, and a
 // profile must be the same text in every project.
 //

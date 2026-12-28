@@ -190,7 +190,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		return nil, err
 	}
 
-	// The language profile is configuration too: read once at startup, so one
+	// The specialization profile is configuration too: read once at startup, so one
 	// session carries one system prompt and the cached prefix does not move.
 	primaryLang, err := config.LoadPrimaryLang(
 		filepath.Join(globalDir, "config.json"),

@@ -129,6 +129,61 @@ func TestUsageOfOtherProviderHasNoQuota(t *testing.T) {
 	}
 }
 
+// TestUsageCarriesAdvisor pins the advisor section of the /usage report: an
+// enabled advisor shows its model and running state, and the structured
+// advisor field carries the same, while a disabled advisor says so with no
+// model named.
+func TestUsageCarriesAdvisor(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	writeProjectConfig(t, root, `{"advisor":{"enabled":true,"model":"demo"}}`)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	raw, err := application.Usage(context.Background())
+	if err != nil {
+		t.Fatalf("Usage() error = %v", err)
+	}
+	var report protocol.UsageReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if report.Advisor == nil || !report.Advisor.Enabled || report.Advisor.Model != "demo" || report.Advisor.State != "running" {
+		t.Fatalf("Advisor = %+v, want enabled demo running", report.Advisor)
+	}
+	if !strings.Contains(report.Text, "Advisor") || !strings.Contains(report.Text, "running: demo") {
+		t.Fatalf("Usage() text misses the advisor section:\n%s", report.Text)
+	}
+
+	offRoot := t.TempDir()
+	writeProject(t, offRoot, "demo")
+	off, err := app.New(app.Options{Root: offRoot})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = off.Close() }()
+	raw, err = off.Usage(context.Background())
+	if err != nil {
+		t.Fatalf("Usage() error = %v", err)
+	}
+	var offReport protocol.UsageReport
+	if err := json.Unmarshal(raw, &offReport); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if offReport.Advisor == nil || offReport.Advisor.Enabled || offReport.Advisor.Model != "" {
+		t.Fatalf("Advisor = %+v, want disabled with no model", offReport.Advisor)
+	}
+	if !strings.Contains(offReport.Text, "disabled (no model configured)") {
+		t.Fatalf("Usage() text misses the disabled advisor line:\n%s", offReport.Text)
+	}
+}
+
 // writeZaiCatalog replaces the fixture catalog with one zai model whose
 // endpoint is the test server.
 func writeZaiCatalog(t *testing.T, root, baseURL string) {

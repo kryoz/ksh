@@ -49,11 +49,11 @@ const (
 	// It is a picker command and not a slash command: a client asks for it from a
 	// row of the list, the way it deletes a session file.
 	CmdForgetProject = "forget_project"
-	// CmdGetSettings reports the settings a client offers: the language template of
+	// CmdGetSettings reports the settings a client offers: the specialization template of
 	// the open project, the reasoning effort of the running model, and the
 	// vocabulary of both.
 	CmdGetSettings = "get_settings"
-	// CmdSetLang chooses the built-in language template of the system prompt and
+	// CmdSetLang chooses the built-in specialization template of the system prompt and
 	// saves it to the project config.
 	CmdSetLang = "set_lang"
 	// CmdSetStyle chooses the change style of the system prompt, restrained or
@@ -487,12 +487,28 @@ type UsageRow struct {
 	CacheWriteTokens int    `json:"cache_write_tokens"`
 }
 
+// AdvisorUsage is the advisor's own spend and state next to the main
+// session totals: the model it runs on, whether it is running, and the
+// tokens its own session recorded. Present whenever a project is open.
+type AdvisorUsage struct {
+	Enabled          bool   `json:"enabled"`
+	Model            string `json:"model,omitempty"`
+	State            string `json:"state,omitempty"`
+	ReasoningEffort  string `json:"reasoning_effort,omitempty"`
+	Requests         int    `json:"requests,omitempty"`
+	PromptTokens     int    `json:"prompt_tokens,omitempty"`
+	CompletionTokens int    `json:"completion_tokens,omitempty"`
+	CacheReadTokens  int    `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int    `json:"cache_write_tokens,omitempty"`
+}
+
 // UsageReport is the answer of CmdUsage: the token spend of the open session
 // rendered as the text a terminal prints, and the same totals as rows a panel
 // draws.
 type UsageReport struct {
-	Text  string     `json:"text"`
-	Items []UsageRow `json:"items,omitempty"`
+	Text    string        `json:"text"`
+	Items   []UsageRow    `json:"items,omitempty"`
+	Advisor *AdvisorUsage `json:"advisor,omitempty"`
 }
 
 // SlashCommandSpec is one slash command a client offers: the name it completes,
@@ -518,7 +534,7 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "memory", Help: "review of the project memory: the inbox, the records, what a turn carried"},
 		{Name: "research", Args: "<goal>", Help: "investigate on a child agent, read-only"},
 		{Name: "skills", Args: "[name]", Help: "skills of the project: the catalog, or one skill file"},
-		{Name: "lang", Args: "[go|c|php|android|sysops|frontend|none]", Help: "pick the built-in language template of the system prompt, saved to .ksh/config.json"},
+		{Name: "lang", Args: "[go|c|php|android|sysops|frontend|none]", Help: "pick the built-in specialization template of the system prompt, saved to .ksh/config.json"},
 		{Name: "style", Args: "[restrained|creative]", Help: "pick the change style of the system prompt, saved to .ksh/config.json"},
 		{Name: "project", Args: "[path]", Help: "switch the project: /project picks a directory, /project <path> opens it"},
 		{Name: "usage", Help: "token spend of the session: per-model totals; a GLM model adds the live account quota"},

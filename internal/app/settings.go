@@ -12,7 +12,7 @@ import (
 	"github.com/kryoz/ksh/internal/provider"
 )
 
-// Lang answers the language-template picker: the language whose built-in profile
+// Lang answers the specialization picker: the specialization whose built-in profile
 // opens the system slot of the open project, and the profiles a client can name.
 func (a *App) Lang() (string, []string) {
 	proj := a.current()
@@ -90,7 +90,7 @@ func styleLabel(style string) string {
 
 // SetLang answers the /lang command: it stores the language in the project config,
 // rebuilds the prompt compiler of the open project and swaps it into the agent, so
-// the next request of the running session carries the chosen language template. An
+// the next request of the running session carries the chosen specialization template. An
 // empty language asks for no template: the key is removed and the authored slots
 // stand alone. The session clock is handed to the new compiler, so the environment
 // layer of the cached prefix does not move under the conversation. A turn in flight
@@ -122,7 +122,7 @@ func (a *App) SetLang(name string) (json.RawMessage, error) {
 	raw, err := json.Marshal(map[string]any{
 		"language": language,
 		"config":   path,
-		"text": "language template: " + langLabel(language) +
+		"text": "specialization: " + langLabel(language) +
 			"\nconfig: " + path +
 			"\n" + langSwapNote(now),
 	})

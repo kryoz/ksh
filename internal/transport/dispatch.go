@@ -100,7 +100,7 @@ type ProjectSwitcher interface {
 	ForgetProject(path string) (json.RawMessage, error)
 }
 
-// Settings answers the settings commands: the language template of the open
+// Settings answers the settings commands: the specialization template of the open
 // project, the reasoning effort of the running model, and the changes a client can
 // make. It is the app's method set, injected so the transport does not import the
 // app.
@@ -675,7 +675,7 @@ func (d *Dispatcher) settings() (any, string, string) {
 	}, "", ""
 }
 
-// setLang picks the built-in language template of the system prompt and rebuilds
+// setLang picks the built-in specialization template of the system prompt and rebuilds
 // the prompt of the running session. An empty language asks for no template. A
 // turn in flight keeps the prompt it started with: the swap lands when the run
 // ends.

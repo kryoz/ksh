@@ -47,7 +47,7 @@ func LoadPrimaryLang(paths ...string) (string, error) {
 // WritePrimaryLang stores the primary language in one config file. Every other
 // key of the file is kept byte for byte, so a hand-edited config survives the
 // command that touches one key of it. An empty language removes the key: the
-// project asks for no language profile, which is the template switched off.
+// project asks for no specialization profile, which is the template switched off.
 func WritePrimaryLang(path, language string) error {
 	name := strings.TrimSpace(language)
 	if name != "" && !validLangName(name) {

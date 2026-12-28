@@ -442,7 +442,7 @@ func renderSettings(data settingsResponse) string {
 	if language == "" {
 		language = "none"
 	}
-	fmt.Fprintf(&b, "\n  language template: %s\n", language)
+	fmt.Fprintf(&b, "\n  specialization: %s\n", language)
 	fmt.Fprintf(&b, "    %s\n", strings.Join(data.Languages, " | "))
 	effort := data.Effort
 	if effort == "" {
