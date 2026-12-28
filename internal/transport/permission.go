@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -105,20 +106,22 @@ type Permissions struct {
 	askAll bool
 	// emitter is nil until the app of the project is built and bound: a gated
 	// call that arrives with nobody to ask is refused, never run.
-	emitter  PermissionEmitter
-	pending  map[string]chan string
-	naming   map[string]string
-	allowed  map[string]bool
-	rejected map[string]bool
+	emitter   PermissionEmitter
+	pending   map[string]chan string
+	naming    map[string]string
+	dirNaming map[string]string
+	allowed   map[string]bool
+	rejected  map[string]bool
 }
 
 // NewPermissions returns a gate with no client bound to it yet.
 func NewPermissions() *Permissions {
 	return &Permissions{
-		pending:  map[string]chan string{},
-		naming:   map[string]string{},
-		allowed:  map[string]bool{},
-		rejected: map[string]bool{},
+		pending:   map[string]chan string{},
+		naming:    map[string]string{},
+		dirNaming: map[string]string{},
+		allowed:   map[string]bool{},
+		rejected:  map[string]bool{},
 	}
 }
 
@@ -160,6 +163,23 @@ func (p *Permissions) askKey(name string, args json.RawMessage) string {
 	return name
 }
 
+// dirKeyFor is the memory key of the parent directory of a call's path, so a
+// directory decision covers every later write under that directory, for any
+// path tool. Empty when the call carries no resolvable path.
+func (p *Permissions) dirKeyFor(args json.RawMessage) string {
+	var fields struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &fields); err != nil || fields.Path == "" {
+		return ""
+	}
+	resolved, err := tools.ResolvePath(p.root, fields.Path)
+	if err != nil {
+		return ""
+	}
+	return "dir\x00" + filepath.Dir(resolved)
+}
+
 // Answer settles one pending request with the decision a client sent.
 // request is answered once: a second window that clicks the same button is
 // told so, and the answer of the first stands.
@@ -171,9 +191,11 @@ func (p *Permissions) Answer(ctx context.Context, requestID, decision string) er
 	p.mu.Lock()
 	answer, ok := p.pending[requestID]
 	name := p.naming[requestID]
+	dirKey := p.dirNaming[requestID]
 	if ok {
 		delete(p.pending, requestID)
 		delete(p.naming, requestID)
+		delete(p.dirNaming, requestID)
 	}
 	emitter := p.emitter
 	p.mu.Unlock()
@@ -188,7 +210,9 @@ func (p *Permissions) Answer(ctx context.Context, requestID, decision string) er
 	if decision == protocol.DecisionAllowAlways || decision == protocol.DecisionRejectAlways {
 		p.remember(name, decision)
 	}
-
+	if (decision == protocol.DecisionAllowDirectory || decision == protocol.DecisionRejectDirectory) && dirKey != "" {
+		p.remember(dirKey, decision)
+	}
 	answer <- decision
 
 	if emitter != nil {
@@ -206,9 +230,13 @@ func (p *Permissions) Answer(ctx context.Context, requestID, decision string) er
 // every other path.
 func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage) permissionOutcome {
 	key := p.askKey(name, args)
+	dirKey := p.dirKeyFor(args)
 	p.mu.Lock()
 	emitter := p.emitter
 	allowed, rejected := p.allowed[key], p.rejected[key]
+	if dirKey != "" && !allowed && !rejected {
+		allowed, rejected = p.allowed[dirKey], p.rejected[dirKey]
+	}
 	p.mu.Unlock()
 
 	switch {
@@ -225,13 +253,19 @@ func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage
 		Tool:      name,
 		Title:     tools.CallTitle(name, args),
 		Args:      args,
-		Options:   protocol.PermissionOptions(),
+		Options:   protocol.PermissionOptionsFor(args),
+	}
+	if dirKey != "" {
+		request.Directory = strings.TrimPrefix(dirKey, "dir\x00")
 	}
 	answer := make(chan string, 1)
 
 	p.mu.Lock()
 	p.pending[request.RequestID] = answer
 	p.naming[request.RequestID] = key
+	if dirKey != "" {
+		p.dirNaming[request.RequestID] = dirKey
+	}
 	p.mu.Unlock()
 
 	defer p.forget(request.RequestID)
@@ -261,7 +295,7 @@ func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage
 
 // settled is the outcome of one decision: only an explicit allow runs the call.
 func settled(decision string) permissionOutcome {
-	if decision == protocol.DecisionAllowOnce || decision == protocol.DecisionAllowAlways {
+	if decision == protocol.DecisionAllowOnce || decision == protocol.DecisionAllowAlways || decision == protocol.DecisionAllowDirectory {
 		return permissionAllowed
 	}
 
@@ -276,6 +310,7 @@ func (p *Permissions) forget(requestID string) {
 
 	delete(p.pending, requestID)
 	delete(p.naming, requestID)
+	delete(p.dirNaming, requestID)
 }
 
 // remember stores the answer the user made always for one tool.
@@ -283,7 +318,7 @@ func (p *Permissions) remember(name, decision string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if decision == protocol.DecisionAllowAlways {
+	if decision == protocol.DecisionAllowAlways || decision == protocol.DecisionAllowDirectory {
 		p.allowed[name] = true
 
 		return
@@ -461,7 +496,8 @@ func announceSettled(ctx context.Context, emitter PermissionEmitter, requestID, 
 func knownDecision(decision string) bool {
 	switch decision {
 	case protocol.DecisionAllowOnce, protocol.DecisionRejectOnce,
-		protocol.DecisionAllowAlways, protocol.DecisionRejectAlways:
+		protocol.DecisionAllowAlways, protocol.DecisionRejectAlways,
+		protocol.DecisionAllowDirectory, protocol.DecisionRejectDirectory:
 		return true
 	default:
 		return false

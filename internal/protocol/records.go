@@ -152,6 +152,11 @@ const (
 	DecisionRejectOnce   = "reject_once"
 	DecisionAllowAlways  = "allow_always"
 	DecisionRejectAlways = "reject_always"
+	// Directory decisions remember the parent directory of the path, not the
+	// exact file: every later write under that directory is settled without a
+	// question, for any path tool. They are offered only for calls with a path.
+	DecisionAllowDirectory  = "allow_directory"
+	DecisionRejectDirectory = "reject_directory"
 )
 
 // Decisions no client sends: they close a request nobody answered, so the modal
@@ -672,10 +677,14 @@ type PermissionOption struct {
 // PermissionRequestData is the payload of EventPermissionRequest: the call the
 // user is asked about, with the answers the server accepts for it.
 type PermissionRequestData struct {
-	RequestID string             `json:"request_id"`
-	Tool      string             `json:"tool"`
-	Title     string             `json:"title"`
-	Args      json.RawMessage    `json:"args,omitempty"`
+	RequestID string          `json:"request_id"`
+	Tool      string          `json:"tool"`
+	Title     string          `json:"title"`
+	Args      json.RawMessage `json:"args,omitempty"`
+	// Directory is the parent directory of the path the call writes, set only
+	// when the request carries a path: a client shows it so the directory
+	// decision names the directory it covers. Empty for a bash call.
+	Directory string             `json:"directory,omitempty"`
 	Options   []PermissionOption `json:"options"`
 }
 
@@ -702,6 +711,23 @@ func PermissionOptions() []PermissionOption {
 		{ID: DecisionRejectOnce, Name: "Reject once", Kind: "reject_once"},
 		{ID: DecisionRejectAlways, Name: "Always reject", Kind: "reject_always"},
 	}
+}
+
+// PermissionOptionsFor returns the answers for one call: the base set, plus
+// the directory decisions when the call carries a path. A bash call has no
+// directory to approve, so it gets only the base set.
+func PermissionOptionsFor(args json.RawMessage) []PermissionOption {
+	options := PermissionOptions()
+	var fields struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &fields); err != nil || fields.Path == "" {
+		return options
+	}
+	return append(options,
+		PermissionOption{ID: DecisionAllowDirectory, Name: "Allow for directory", Kind: "allow_directory"},
+		PermissionOption{ID: DecisionRejectDirectory, Name: "Reject for directory", Kind: "reject_directory"},
+	)
 }
 
 // NewResponse encodes data into a successful response for cmd.

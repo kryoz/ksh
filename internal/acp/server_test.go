@@ -582,6 +582,12 @@ func (c *client) waitPermission() (string, requestPermissionParams) {
 			{OptionID: optionRejectOnce, Name: "Reject", Kind: optionRejectOnce},
 			{OptionID: optionRejectAlways, Name: "Always reject", Kind: optionRejectAlways},
 		}
+		if len(params.ToolCall.Locations) > 0 {
+			want = append(want,
+				permissionOption{OptionID: optionAllowDirectory, Name: "Allow for directory", Kind: optionAllowDirectory},
+				permissionOption{OptionID: optionRejectDirectory, Name: "Reject for directory", Kind: optionRejectDirectory},
+			)
+		}
 		if !reflect.DeepEqual(params.Options, want) {
 			c.t.Fatalf("permission options = %+v, want the four once and always options", params.Options)
 		}

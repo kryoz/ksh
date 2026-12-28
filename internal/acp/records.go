@@ -86,12 +86,14 @@ const (
 
 // Permission option kinds and outcome shapes.
 const (
-	optionAllowOnce    = "allow_once"
-	optionRejectOnce   = "reject_once"
-	optionAllowAlways  = "allow_always"
-	optionRejectAlways = "reject_always"
-	outcomeSelected    = "selected"
-	outcomeCancelled   = "cancelled"
+	optionAllowOnce       = "allow_once"
+	optionRejectOnce      = "reject_once"
+	optionAllowAlways     = "allow_always"
+	optionRejectAlways    = "reject_always"
+	optionAllowDirectory  = "allow_directory"
+	optionRejectDirectory = "reject_directory"
+	outcomeSelected       = "selected"
+	outcomeCancelled      = "cancelled"
 )
 
 // AgentInfo names the agent in the initialize answer.

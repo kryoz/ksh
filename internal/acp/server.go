@@ -854,12 +854,7 @@ func (s *Server) requestPermission(ctx context.Context, name string, args json.R
 		Params: requestPermissionParams{
 			SessionID: sessionID,
 			ToolCall:  call,
-			Options: []permissionOption{
-				{OptionID: optionAllowOnce, Name: "Allow", Kind: optionAllowOnce},
-				{OptionID: optionAllowAlways, Name: "Always allow", Kind: optionAllowAlways},
-				{OptionID: optionRejectOnce, Name: "Reject", Kind: optionRejectOnce},
-				{OptionID: optionRejectAlways, Name: "Always reject", Kind: optionRejectAlways},
-			},
+			Options:   permissionOptionsFor(args),
 		},
 	})
 

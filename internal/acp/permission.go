@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
-
 	"github.com/kryoz/ksh/internal/tools"
+	"path/filepath"
+	"sync"
 )
 
 // rejectedResult is the tool result of a call the client refused. It is an
@@ -107,14 +107,62 @@ func (g *Gate) askKey(name string, args json.RawMessage) string {
 	return name
 }
 
+// dirKeyFor is the memory key of the parent directory of a call's path, so a
+// directory decision covers every later write under that directory, for any
+// path tool. Empty when the call carries no resolvable path.
+func (g *Gate) dirKeyFor(args json.RawMessage) string {
+	var fields struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &fields); err != nil || fields.Path == "" {
+		return ""
+	}
+	resolved, err := tools.ResolvePath(g.root, fields.Path)
+	if err != nil {
+		return ""
+	}
+	return "dir\x00" + filepath.Dir(resolved)
+}
+
+// hasPathArg reports whether a call carries a path, and so can be approved for
+// its whole directory.
+func hasPathArg(args json.RawMessage) bool {
+	var fields struct {
+		Path string `json:"path"`
+	}
+	return json.Unmarshal(args, &fields) == nil && fields.Path != ""
+}
+
+// permissionOptionsFor returns the answers for one call: the base set, plus
+// the directory decisions when the call carries a path.
+func permissionOptionsFor(args json.RawMessage) []permissionOption {
+	options := []permissionOption{
+		{OptionID: optionAllowOnce, Name: "Allow", Kind: optionAllowOnce},
+		{OptionID: optionAllowAlways, Name: "Always allow", Kind: optionAllowAlways},
+		{OptionID: optionRejectOnce, Name: "Reject", Kind: optionRejectOnce},
+		{OptionID: optionRejectAlways, Name: "Always reject", Kind: optionRejectAlways},
+	}
+	if hasPathArg(args) {
+		options = append(options,
+			permissionOption{OptionID: optionAllowDirectory, Name: "Allow for directory", Kind: optionAllowDirectory},
+			permissionOption{OptionID: optionRejectDirectory, Name: "Reject for directory", Kind: optionRejectDirectory},
+		)
+	}
+	return options
+}
+
 // ask puts the question to the bound client and reads the option it chose.
 // decision the client made always answers the next call of the same tool
 // without a question.
 func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool, error) {
 	key := g.askKey(name, args)
+	dirKey := g.dirKeyFor(args)
 	g.mu.Lock()
 	transport := g.transport
 	allowed, rejected := g.allowed[key], g.rejected[key]
+	if dirKey != "" && !allowed && !rejected {
+		allowed, rejected = g.allowed[dirKey], g.rejected[dirKey]
+	}
 	g.mu.Unlock()
 	if rejected {
 		return false, nil
@@ -137,7 +185,16 @@ func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool
 		return true, nil
 	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionRejectAlways:
 		g.remember(key, false)
-
+		return false, nil
+	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionAllowDirectory:
+		if dirKey != "" {
+			g.remember(dirKey, true)
+		}
+		return true, nil
+	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionRejectDirectory:
+		if dirKey != "" {
+			g.remember(dirKey, false)
+		}
 		return false, nil
 	}
 	// Only an explicit allow_once runs the tool. A cancelled question, an

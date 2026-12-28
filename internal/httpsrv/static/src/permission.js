@@ -62,8 +62,7 @@ function drawApproval() {
 
   openPanel("Approval: " + request.tool, (body) => {
     body.appendChild(mkText("code", "approval-call", request.title || request.tool));
-    if (request.args) body.appendChild(mkText("pre", "approval-args", JSON.stringify(request.args, null, 2)));
-
+    if (request.directory) body.appendChild(mkText("p", "approval-note", "Directory: " + request.directory));
     const actions = mk("div", "memory-actions");
     (request.options || []).forEach((option) => {
       const allows = option.kind && option.kind.indexOf("allow") === 0;

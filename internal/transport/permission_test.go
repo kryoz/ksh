@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -159,6 +160,46 @@ func TestGateDecisions(t *testing.T) {
 				t.Fatalf("the tool ran %d times, want %d", got, test.wantRuns)
 			}
 		})
+	}
+}
+func TestGateDirectoryDecision(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	outside := t.TempDir()
+	gate := NewPermissions()
+	gate.root = root
+	emitter := &scriptedEmitter{gate: gate, decision: protocol.DecisionAllowDirectory}
+	gate.Bind(emitter)
+	tool := &fakeTool{name: "write"}
+	gated := gate.Decorate(tool)
+	if _, err := gated.Execute(context.Background(), json.RawMessage(`{"path":"`+outside+`/a.txt"}`), func(string) {}); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	if _, err := gated.Execute(context.Background(), json.RawMessage(`{"path":"`+outside+`/b.txt"}`), func(string) {}); err != nil {
+		t.Fatalf("second call in the same directory: %v", err)
+	}
+	if got := emitter.count(); got != 1 {
+		t.Fatalf("asked %d times, want one question for the whole directory", got)
+	}
+	if tool.ran != 2 {
+		t.Fatalf("ran %d times, want both calls to run", tool.ran)
+	}
+	emitter.mu.Lock()
+	defer emitter.mu.Unlock()
+	if len(emitter.requests) != 1 {
+		t.Fatalf("requests = %v, want one", emitter.requests)
+	}
+	if wantDir, err := filepath.EvalSymlinks(outside); err == nil && emitter.requests[0].Directory != wantDir {
+		t.Fatalf("directory = %q, want %q", emitter.requests[0].Directory, wantDir)
+	}
+	found := false
+	for _, option := range emitter.requests[0].Options {
+		if option.ID == protocol.DecisionAllowDirectory {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("options %v do not offer allow_directory", emitter.requests[0].Options)
 	}
 }
 

@@ -253,6 +253,28 @@ func TestGateAlwaysDecisions(t *testing.T) {
 		})
 	}
 }
+func TestGateDirectoryDecision(t *testing.T) {
+	t.Parallel()
+	gate := NewGate()
+	gate.SetRoot(t.TempDir())
+	outside := t.TempDir()
+	transport := &scriptedTransport{outcomes: []permissionOutcome{{Outcome: outcomeSelected, OptionID: optionAllowDirectory}}}
+	gate.bind(transport)
+	base := &stubTool{name: "write"}
+	tool := gate.Decorate(base).(*gatedTool)
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"path":"`+outside+`/a.txt"}`), nil); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"path":"`+outside+`/b.txt"}`), nil); err != nil {
+		t.Fatalf("second call in the same directory: %v", err)
+	}
+	if base.ran != 2 {
+		t.Fatalf("tool ran %d times, want both calls to run", base.ran)
+	}
+	if transport.asked != 1 {
+		t.Fatalf("asked %d times, want one question for the whole directory", transport.asked)
+	}
+}
 
 func TestTitleArgsCoverEveryGatedTool(t *testing.T) {
 	t.Parallel()
