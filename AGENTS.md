@@ -68,7 +68,9 @@ of what exists today. Read the map before a change that spans packages.
    active branch is what a resume restores.
 4. Anchor edits are exact-address only: no fuzzy matching anywhere. A stale anchor
    is `E_STALE_ANCHOR`, an unshown range is `E_RANGE_STALE`. Served text is the
-   right to edit, and `insert` enforces it like `edit` does.
+   right to edit, and `insert` enforces it like `edit` does. A 1-based line
+   number is accepted as a fallback for models trained on line numbers; it
+   resolves through the same served check, so it never edits an unseen line.
 5. stdout is reserved for the JSONL protocol. Diagnostics and logs go to stderr.
    Framing is LF only.
 6. Tool JSON schemas serialize canonically (sorted keys, stable order), otherwise

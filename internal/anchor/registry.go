@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -224,11 +225,19 @@ func (r *Registry) FileView(path string, lines []int) (*FileView, error) {
 }
 
 // Resolve turns an anchor reference into a line number, refusing anything
-// that is not a served-shaped handle.
+// that is not a served-shaped handle. A bare 1-based line number is accepted
+// as a fallback for models trained on line numbers; callers still enforce the
+// served check, so a number never edits an unseen line.
 func (r *Registry) Resolve(current *state, reference string) (int, error) {
 	anchor := StripRowPrefix(reference)
+	if line, ok := parseLineNumber(anchor); ok {
+		if line < 1 || line > len(current.doc.Lines) {
+			return 0, protocolError("E_BAD_REF", "Line number %d is out of range: the file has %d lines.", line, len(current.doc.Lines))
+		}
+		return line, nil
+	}
 	if _, ok := IndexOfAnchor(anchor); !ok {
-		return 0, protocolError("E_BAD_REF", "Invalid anchor %q. Use the anchor alone (e.g. \"abcde\") with no line numbers or trailing content; anchors come from a read or grep row and are exactly 5 lowercase letters.", reference)
+		return 0, protocolError("E_BAD_REF", "Invalid anchor %q. Use the anchor alone (e.g. \"abcde\") with no trailing content; anchors come from a read or grep row and are exactly 5 lowercase letters, or use a 1-based line number as a fallback.", reference)
 	}
 
 	line, ok := current.alloc.Resolve(anchor)
@@ -298,6 +307,25 @@ func StripRowPrefix(reference string) string {
 	}
 
 	return trimmed
+}
+
+// parseLineNumber accepts a bare 1-based line number as a fallback for
+// models trained on line numbers instead of anchors. The caller still
+// enforces the served check, so a number never edits an unseen line.
+func parseLineNumber(ref string) (int, bool) {
+	if ref == "" {
+		return 0, false
+	}
+	for i := 0; i < len(ref); i++ {
+		if ref[i] < '0' || ref[i] > '9' {
+			return 0, false
+		}
+	}
+	line, err := strconv.Atoi(ref)
+	if err != nil {
+		return 0, false
+	}
+	return line, true
 }
 
 func trimSpace(s string) string {

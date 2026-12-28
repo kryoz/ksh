@@ -4,10 +4,37 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/kryoz/ksh/internal/anchor"
 )
+
+// refArg is an edit reference: a five-letter anchor or a 1-based line
+// number. Models trained on line numbers send the number as a JSON number
+// or as a numeric string; both are accepted and normalized to a string.
+type refArg string
+
+func (r *refArg) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		*r = refArg(s)
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(data, &n); err == nil {
+		*r = refArg(strconv.Itoa(n))
+		return nil
+	}
+	return fmt.Errorf("must be an anchor string or a line number")
+}
+
+func (r refArg) missing(name string) error {
+	if r == "" {
+		return fmt.Errorf("[E_BAD_SHAPE] missing %s", name)
+	}
+	return nil
+}
 
 // Replace removes an anchored line range and writes new text in its place.
 type Replace struct {
@@ -38,11 +65,11 @@ func (t *Replace) Schema() json.RawMessage {
 			"description": pathDescription,
 		},
 		"remove_from": map[string]any{
-			"type":        "string",
+			"type":        []string{"string", "integer"},
 			"description": "Anchor of the first line to remove.",
 		},
 		"remove_to": map[string]any{
-			"type":        "string",
+			"type":        []string{"string", "integer"},
 			"description": "Anchor of the last line to remove.",
 		},
 		"text": map[string]any{
@@ -56,18 +83,20 @@ func (t *Replace) Schema() json.RawMessage {
 func (t *Replace) Execute(ctx context.Context, args json.RawMessage, emit func(string)) (Result, error) {
 	var input struct {
 		Path       string `json:"path"`
-		RemoveFrom string `json:"remove_from"`
-		RemoveTo   string `json:"remove_to"`
+		RemoveFrom refArg `json:"remove_from"`
+		RemoveTo   refArg `json:"remove_to"`
 		Text       string `json:"text"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return errorResult("malformed arguments: " + err.Error()), nil
 	}
-	if err := required(
-		requiredArgument("path", &input.Path),
-		requiredArgument("remove_from", &input.RemoveFrom),
-		requiredArgument("remove_to", &input.RemoveTo),
-	); err != nil {
+	if err := required(requiredArgument("path", &input.Path)); err != nil {
+		return errorResult(err.Error()), nil
+	}
+	if err := input.RemoveFrom.missing("remove_from"); err != nil {
+		return errorResult(err.Error()), nil
+	}
+	if err := input.RemoveTo.missing("remove_to"); err != nil {
 		return errorResult(err.Error()), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -79,7 +108,7 @@ func (t *Replace) Execute(ctx context.Context, args json.RawMessage, emit func(s
 		return errorResult(err.Error()), nil
 	}
 
-	result, err := t.registry.Replace(path, input.RemoveFrom, input.RemoveTo, input.Text)
+	result, err := t.registry.Replace(path, string(input.RemoveFrom), string(input.RemoveTo), input.Text)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -116,11 +145,11 @@ func (t *ReplaceMatch) Schema() json.RawMessage {
 			"description": pathDescription,
 		},
 		"replace_from": map[string]any{
-			"type":        "string",
+			"type":        []string{"string", "integer"},
 			"description": "Anchor of the first line searched.",
 		},
 		"replace_to": map[string]any{
-			"type":        "string",
+			"type":        []string{"string", "integer"},
 			"description": "Anchor of the last line searched; same as replace_from for a single line.",
 		},
 		"match": map[string]any{
@@ -142,8 +171,8 @@ func (t *ReplaceMatch) Schema() json.RawMessage {
 func (t *ReplaceMatch) Execute(ctx context.Context, args json.RawMessage, emit func(string)) (Result, error) {
 	var input struct {
 		Path               string `json:"path"`
-		ReplaceFrom        string `json:"replace_from"`
-		ReplaceTo          string `json:"replace_to"`
+		ReplaceFrom        refArg `json:"replace_from"`
+		ReplaceTo          refArg `json:"replace_to"`
 		Match              string `json:"match"`
 		Replacement        string `json:"replacement"`
 		AllowEmbeddedMatch bool   `json:"allowEmbeddedMatch"`
@@ -151,12 +180,13 @@ func (t *ReplaceMatch) Execute(ctx context.Context, args json.RawMessage, emit f
 	if err := json.Unmarshal(args, &input); err != nil {
 		return errorResult("malformed arguments: " + err.Error()), nil
 	}
-	if err := required(
-		requiredArgument("path", &input.Path),
-		requiredArgument("replace_from", &input.ReplaceFrom),
-		requiredArgument("replace_to", &input.ReplaceTo),
-		requiredArgument("match", &input.Match),
-	); err != nil {
+	if err := required(requiredArgument("path", &input.Path), requiredArgument("match", &input.Match)); err != nil {
+		return errorResult(err.Error()), nil
+	}
+	if err := input.ReplaceFrom.missing("replace_from"); err != nil {
+		return errorResult(err.Error()), nil
+	}
+	if err := input.ReplaceTo.missing("replace_to"); err != nil {
 		return errorResult(err.Error()), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -168,7 +198,7 @@ func (t *ReplaceMatch) Execute(ctx context.Context, args json.RawMessage, emit f
 		return errorResult(err.Error()), nil
 	}
 
-	result, err := t.registry.ReplaceMatch(path, input.ReplaceFrom, input.ReplaceTo, input.Match, input.Replacement, input.AllowEmbeddedMatch)
+	result, err := t.registry.ReplaceMatch(path, string(input.ReplaceFrom), string(input.ReplaceTo), input.Match, input.Replacement, input.AllowEmbeddedMatch)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -205,7 +235,7 @@ func (t *Insert) Schema() json.RawMessage {
 			"description": pathDescription,
 		},
 		"anchor": map[string]any{
-			"type":        "string",
+			"type":        []string{"string", "integer"},
 			"description": "Anchor of the line to insert next to.",
 		},
 		"direction": map[string]any{
@@ -224,18 +254,17 @@ func (t *Insert) Schema() json.RawMessage {
 func (t *Insert) Execute(ctx context.Context, args json.RawMessage, emit func(string)) (Result, error) {
 	var input struct {
 		Path      string `json:"path"`
-		Anchor    string `json:"anchor"`
+		Anchor    refArg `json:"anchor"`
 		Direction string `json:"direction"`
 		Text      string `json:"text"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return errorResult("malformed arguments: " + err.Error()), nil
 	}
-	if err := required(
-		requiredArgument("path", &input.Path),
-		requiredArgument("anchor", &input.Anchor),
-		requiredArgument("direction", &input.Direction),
-	); err != nil {
+	if err := required(requiredArgument("path", &input.Path), requiredArgument("direction", &input.Direction)); err != nil {
+		return errorResult(err.Error()), nil
+	}
+	if err := input.Anchor.missing("anchor"); err != nil {
 		return errorResult(err.Error()), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -247,7 +276,7 @@ func (t *Insert) Execute(ctx context.Context, args json.RawMessage, emit func(st
 		return errorResult(err.Error()), nil
 	}
 
-	result, err := t.registry.Insert(path, input.Anchor, input.Direction, input.Text)
+	result, err := t.registry.Insert(path, string(input.Anchor), input.Direction, input.Text)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}

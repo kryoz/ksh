@@ -118,6 +118,43 @@ func TestEditToolsReplace(t *testing.T) {
 	}
 }
 
+func TestEditToolsLineNumberFallback(t *testing.T) {
+	t.Parallel()
+
+	root, _, toolset := editFixture(t, "one\ntwo\nthree\n")
+	// Read first so the lines are served; the fallback still requires the
+	// served check, so an unread line would be refused.
+	_ = anchorsOf(t, toolset["read"])
+
+	// Line number as a string.
+	result := call(t, toolset["edit"], quoteArgs(map[string]any{
+		"path":        "code.go",
+		"remove_from": "2",
+		"remove_to":   "2",
+		"text":        "TWO\n",
+	}))
+	if result.IsError {
+		t.Fatalf("edit by line-number string failed: %s", result.Content)
+	}
+	if got := content(t, root); got != "one\nTWO\nthree\n" {
+		t.Fatalf("content = %q", got)
+	}
+
+	// Line number as a JSON number, for insert.
+	inserted := call(t, toolset["insert"], quoteArgs(map[string]any{
+		"path":      "code.go",
+		"anchor":    1,
+		"direction": "after",
+		"text":      "middle\n",
+	}))
+	if inserted.IsError {
+		t.Fatalf("insert by line-number integer failed: %s", inserted.Content)
+	}
+	if got := content(t, root); got != "one\nmiddle\nTWO\nthree\n" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
 func TestEditToolsRefuseUnreadRange(t *testing.T) {
 	t.Parallel()
 

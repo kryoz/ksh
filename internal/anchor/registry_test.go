@@ -661,6 +661,65 @@ func TestRangeStaleRefusalServesItsRows(t *testing.T) {
 	}
 }
 
+func TestReplaceByLineNumberFallback(t *testing.T) {
+	path := newFile(t, "one\ntwo\nthree\n")
+	registry := NewRegistry()
+	if _, err := registry.Serve(path, 1, 3); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if _, err := registry.Replace(path, "2", "2", "TWO\n"); err != nil {
+		t.Fatalf("Replace by line number: %v", err)
+	}
+	if got := readBack(t, path); got != "one\nTWO\nthree\n" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestReplaceByLineNumberRefusesUnshownAndOutOfRange(t *testing.T) {
+	path := newFile(t, "one\ntwo\nthree\nfour\n")
+	registry := NewRegistry()
+	if _, err := registry.Serve(path, 1, 2); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if _, err := registry.Replace(path, "3", "3", "THREE\n"); err == nil || !strings.Contains(err.Error(), "E_RANGE_STALE") {
+		t.Fatalf("unshown line: error = %v, want E_RANGE_STALE", err)
+	}
+	if _, err := registry.Replace(path, "99", "99", "x\n"); err == nil || !strings.Contains(err.Error(), "E_BAD_REF") {
+		t.Fatalf("out of range: error = %v, want E_BAD_REF", err)
+	}
+	if _, err := registry.Replace(path, "0", "0", "x\n"); err == nil || !strings.Contains(err.Error(), "E_BAD_REF") {
+		t.Fatalf("zero line: error = %v, want E_BAD_REF", err)
+	}
+}
+
+func TestInsertByLineNumberFallback(t *testing.T) {
+	path := newFile(t, "one\ntwo\n")
+	registry := NewRegistry()
+	if _, err := registry.Serve(path, 1, 2); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if _, err := registry.Insert(path, "1", "after", "middle\n"); err != nil {
+		t.Fatalf("Insert by line number: %v", err)
+	}
+	if got := readBack(t, path); got != "one\nmiddle\ntwo\n" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestReplaceMatchByLineNumberFallback(t *testing.T) {
+	path := newFile(t, "run(ctx)\nrun(ctx) again\nother\n")
+	registry := NewRegistry()
+	if _, err := registry.Serve(path, 1, 2); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if _, err := registry.ReplaceMatch(path, "1", "2", "run", "walk", false); err != nil {
+		t.Fatalf("ReplaceMatch by line number: %v", err)
+	}
+	if got := readBack(t, path); got != "walk(ctx)\nwalk(ctx) again\nother\n" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
 func TestRangeStaleRefusalNamesTheUnshownTail(t *testing.T) {
 	var lines []string
 	for index := 1; index <= MaxRangeStaleLines+10; index++ {
