@@ -101,7 +101,7 @@ func (t *Replace) Execute(ctx context.Context, args json.RawMessage, emit func(s
 		return errorResult(err.Error()), nil
 	}
 
-	path, err := SafePath(t.root, input.Path)
+	path, err := SafePath(ctx, t.root, input.Path)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -191,7 +191,7 @@ func (t *ReplaceMatch) Execute(ctx context.Context, args json.RawMessage, emit f
 		return errorResult(err.Error()), nil
 	}
 
-	path, err := SafePath(t.root, input.Path)
+	path, err := SafePath(ctx, t.root, input.Path)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -269,7 +269,7 @@ func (t *Insert) Execute(ctx context.Context, args json.RawMessage, emit func(st
 		return errorResult(err.Error()), nil
 	}
 
-	path, err := SafePath(t.root, input.Path)
+	path, err := SafePath(ctx, t.root, input.Path)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -328,7 +328,7 @@ func (t *Undo) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 		return errorResult(err.Error()), nil
 	}
 
-	path, err := SafePath(t.root, input.Path)
+	path, err := SafePath(ctx, t.root, input.Path)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}
@@ -397,7 +397,7 @@ func (t *Write) Execute(ctx context.Context, args json.RawMessage, emit func(str
 		return errorResult(err.Error()), nil
 	}
 
-	path, err := SafePath(t.root, input.Path)
+	path, err := SafePath(ctx, t.root, input.Path)
 	if err != nil {
 		return errorResult(err.Error()), nil
 	}

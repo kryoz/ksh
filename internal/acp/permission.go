@@ -36,6 +36,7 @@ var _ permissionTransport = (*Server)(nil)
 // is written to disk.
 type Gate struct {
 	mu        sync.Mutex
+	root      string
 	transport permissionTransport
 	// allowed and rejected are the tools the client answered always for.
 	allowed  map[string]bool
@@ -48,6 +49,14 @@ func NewGate() *Gate {
 		allowed:  map[string]bool{},
 		rejected: map[string]bool{},
 	}
+}
+
+// SetRoot records the project root the gate decorates, so an approved outside
+// path can be marked for SafePath.
+func (g *Gate) SetRoot(root string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.root = root
 }
 
 // Decorate implements app.Options.ToolDecorator: a mutating tool is wrapped,
@@ -163,6 +172,15 @@ func (t *gatedTool) Execute(ctx context.Context, args json.RawMessage, emit func
 	if !allowed {
 		return tools.Result{Content: rejectedResult, IsError: true}, nil
 	}
-
+	// An approved outside path passes SafePath on the resolved path the
+	// gate asked about, so the tool does not refuse it a second time.
+	var fields struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &fields); err == nil && fields.Path != "" {
+		if resolved, err := tools.ResolvePath(t.gate.root, fields.Path); err == nil {
+			ctx = tools.WithApprovedPath(ctx, resolved)
+		}
+	}
 	return t.tool.Execute(ctx, args, emit)
 }

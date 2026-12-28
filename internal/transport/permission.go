@@ -54,9 +54,18 @@ func NewPermissionSet() *PermissionSet {
 }
 
 // DecorateFor is the app.Options.ToolDecorator of the set: it returns the
-// decorator of the project the root names.
+// decorator of the project the root names. Without --approve it asks only for
+// bash and for paths outside the project and the temp dir; inside writes run
+// without a question.
 func (s *PermissionSet) DecorateFor(root string) func(tools.Tool) tools.Tool {
 	return s.For(root).Decorate
+}
+
+// DecorateForAll is DecorateFor with --approve: every mutating tool asks.
+func (s *PermissionSet) DecoratingForAll(root string) func(tools.Tool) tools.Tool {
+	gate := s.For(root)
+	gate.askAll = true
+	return gate.Decorate
 }
 
 // For returns the gate of one project, opening it the first time the root is
@@ -69,6 +78,7 @@ func (s *PermissionSet) For(root string) *Permissions {
 	gate, ok := s.gates[root]
 	if !ok {
 		gate = NewPermissions()
+		gate.root = root
 		s.gates[root] = gate
 	}
 
@@ -87,6 +97,11 @@ type PermissionEmitter interface {
 // nothing is written to disk.
 type Permissions struct {
 	mu sync.Mutex
+	// root is the project the gate belongs to, used to tell a write inside the
+	// project from one outside it.
+	root string
+	// askAll asks for every mutating tool, not only bash and outside writes.
+	askAll bool
 	// emitter is nil until the app of the project is built and bound: a gated
 	// call that arrives with nobody to ask is refused, never run.
 	emitter  PermissionEmitter
@@ -262,6 +277,25 @@ type gatedTool struct {
 
 var _ tools.Tool = (*gatedTool)(nil)
 
+// needsAsk reports whether a call needs the user before it runs: with
+// --approve every mutating tool asks; without it only bash (unbounded) and a
+// path outside the project and the temp dir ask, so a write inside the
+// project runs without a question. SafePath still bounds the call, so an
+// unapproved outside write is refused by the tool, not by the gate.
+func (p *Permissions) needsAsk(name string, args json.RawMessage) bool {
+	if p.askAll || name == "bash" {
+		return true
+	}
+	var fields struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &fields); err != nil || fields.Path == "" {
+		return false
+	}
+	_, err := tools.SafePath(context.Background(), p.root, fields.Path)
+	return err != nil
+}
+
 // Name implements tools.Tool.
 func (t *gatedTool) Name() string { return t.tool.Name() }
 
@@ -275,8 +309,21 @@ func (t *gatedTool) Schema() json.RawMessage { return t.tool.Schema() }
 // the tool runs only on an allow. A refusal is a tool result like any other, so
 // every call the model asked for still gets its result.
 func (t *gatedTool) Execute(ctx context.Context, args json.RawMessage, emit func(string)) (tools.Result, error) {
+	if !t.gate.needsAsk(t.tool.Name(), args) {
+		return t.tool.Execute(ctx, args, emit)
+	}
 	switch t.gate.ask(ctx, t.tool.Name(), args) {
 	case permissionAllowed:
+		// An approved outside path passes SafePath on the resolved path the
+		// gate asked about, so the tool does not refuse it a second time.
+		var fields struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(args, &fields); err == nil && fields.Path != "" {
+			if resolved, err := tools.ResolvePath(t.gate.root, fields.Path); err == nil {
+				ctx = tools.WithApprovedPath(ctx, resolved)
+			}
+		}
 		return t.tool.Execute(ctx, args, emit)
 	case permissionUnbound:
 		return tools.Result{Content: unboundResult, IsError: true}, nil

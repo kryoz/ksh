@@ -300,7 +300,7 @@ func TestWriteRefusesOutsideTheRoot(t *testing.T) {
 	t.Parallel()
 
 	_, _, toolset := editFixture(t, "seed\n")
-	outside := t.TempDir()
+	outside := filepath.Join(filepath.Dir(filepath.Clean(os.TempDir())), "ksh-outside")
 
 	result := call(t, toolset["write"], quoteArgs(map[string]any{
 		"path":    filepath.Join(outside, "victim.txt"),

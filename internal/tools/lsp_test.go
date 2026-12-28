@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -118,7 +119,7 @@ func TestDiagnosticsToolRefusesEscape(t *testing.T) {
 	source := &fakeChecks{reports: map[string]string{}}
 
 	result, err := tools.NewDiagnostics(dir, source).Execute(context.Background(),
-		json.RawMessage(`{"paths":["../outside.go"]}`), nil)
+		json.RawMessage(`{"paths":["`+filepath.Join(filepath.Dir(filepath.Clean(os.TempDir())), "outside.go")+`"]}`), nil)
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}

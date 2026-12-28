@@ -260,6 +260,35 @@ func TestGateDecorateKeepsTheTool(t *testing.T) {
 	}
 }
 
+func TestGateNeedsAsk(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	gate := NewPermissions()
+	gate.root = root
+	cases := []struct {
+		name string
+		tool string
+		args string
+		want bool
+	}{
+		{name: "write inside the project", tool: "write", args: `{"path":"a.go"}`, want: false},
+		{name: "write outside the project", tool: "write", args: `{"path":"/etc/hostname"}`, want: true},
+		{name: "bash always asks", tool: "bash", args: `{"command":"ls"}`, want: true},
+		{name: "write in the temp dir", tool: "write", args: `{"path":"/tmp/ksh-scratch.txt"}`, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := gate.needsAsk(tc.tool, json.RawMessage(tc.args)); got != tc.want {
+				t.Fatalf("needsAsk(%s, %s) = %v, want %v", tc.tool, tc.args, got, tc.want)
+			}
+		})
+	}
+	gate.askAll = true
+	if !gate.needsAsk("write", json.RawMessage(`{"path":"a.go"}`)) {
+		t.Fatal("askAll should ask for an inside write too")
+	}
+}
+
 func TestAnswerValidation(t *testing.T) {
 	t.Parallel()
 

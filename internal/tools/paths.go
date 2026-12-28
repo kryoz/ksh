@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,8 +28,20 @@ func ResolvePath(root, path string) (string, error) {
 // SafePath resolves path inside root and refuses escapes, including the ones
 // that arrive through a symlink pointing outside the project. It bounds the
 // write tools only: they are the side that can damage files outside the project,
-// and a shell command has never been bounded at all.
-func SafePath(root, path string) (string, error) {
+// and a shell command has never been bounded at all. The system temp dir is
+// allowed too: scratch files (release notes, temp outputs) belong there, and
+// it is a scratch area, not a place to damage.
+// approvedPathKey marks a path the permission gate approved for one call: the
+// write still leaves the project, but the user said yes to this exact path.
+type approvedPathKey struct{}
+
+// WithApprovedPath returns ctx carrying the resolved path a gated call was
+// approved for.
+func WithApprovedPath(ctx context.Context, resolved string) context.Context {
+	return context.WithValue(ctx, approvedPathKey{}, resolved)
+}
+
+func SafePath(ctx context.Context, root, path string) (string, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return "", fmt.Errorf("resolving project root: %w", err)
@@ -44,6 +57,18 @@ func SafePath(root, path string) (string, error) {
 	}
 
 	if candidate != resolvedRoot && !strings.HasPrefix(candidate, resolvedRoot+string(os.PathSeparator)) {
+		if approved, ok := ctx.Value(approvedPathKey{}).(string); ok && approved == candidate {
+			return candidate, nil
+		}
+		// os.TempDir() is $TMPDIR on macOS (/var/folders/.../T), not /tmp, so
+		// both spellings of the scratch area are allowed, but only direct
+		// children: a whole-subtree exemption would let one temp-rooted
+		// project write into another.
+		for _, scratch := range []string{os.TempDir(), "/tmp"} {
+			if dir, err := resolveExisting(scratch); err == nil && filepath.Dir(candidate) == dir {
+				return candidate, nil
+			}
+		}
 		return "", fmt.Errorf("path %s is outside the project root", path)
 	}
 

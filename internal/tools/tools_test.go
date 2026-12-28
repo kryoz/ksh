@@ -121,17 +121,15 @@ func TestSafePath(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	outside := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("top secret\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
 	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "src", "a.go"), []byte("package a\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+	// A symlink to the parent of the temp dir: outside both the root and the
+	// temp dir, so it must still be refused.
+	if err := os.Symlink(filepath.Dir(filepath.Clean(os.TempDir())), filepath.Join(root, "link")); err != nil {
 		t.Fatalf("Symlink() error = %v", err)
 	}
 
@@ -142,16 +140,18 @@ func TestSafePath(t *testing.T) {
 	}{
 		{name: "relative inside", path: "src/a.go", wantOK: true},
 		{name: "dot slash inside", path: "./src/a.go", wantOK: true},
-		{name: "parent escape", path: "../outside", wantOK: false},
-		{name: "absolute outside", path: outside + "/secret.txt", wantOK: false},
-		{name: "symlink escape", path: "link/secret.txt", wantOK: false},
+		{name: "parent escape above temp dir", path: filepath.Join(strings.Repeat(".."+string(filepath.Separator), 4), "outside"), wantOK: false},
+		{name: "absolute outside", path: filepath.Join(filepath.Dir(filepath.Clean(os.TempDir())), "ksh-outside-secret.txt"), wantOK: false},
+		{name: "temp dir allowed", path: filepath.Join(os.TempDir(), "ksh-scratch.txt"), wantOK: true},
+		{name: "literal /tmp allowed", path: filepath.Join("/tmp", "ksh-scratch.txt"), wantOK: true},
+		{name: "symlink escape", path: "link/ksh-outside-secret.txt", wantOK: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := tools.SafePath(root, tt.path)
+			got, err := tools.SafePath(context.Background(), root, tt.path)
 			if tt.wantOK && err != nil {
 				t.Fatalf("SafePath(%q) error = %v", tt.path, err)
 			}

@@ -298,9 +298,13 @@ func (c *cli) serveCommand() *cobra.Command {
 			// The gate is a web thing: a stdio client is a program the user
 			// started, and an approval modal has no window to open in.
 			var gates *transport.PermissionSet
-			if approve && !stdio {
+			if !stdio {
 				gates = transport.NewPermissionSet()
-				c.decorate = gates.DecorateFor
+				if approve {
+					c.decorate = gates.DecoratingForAll
+				} else {
+					c.decorate = gates.DecorateFor
+				}
 			}
 
 			// The server runs many projects. The one it started on carries the
@@ -418,7 +422,10 @@ func (c *cli) acpCommand() *cobra.Command {
 				LenientVars: c.lenient,
 				// One ACP connection serves one project, so the root the factory is
 				// asked for is the one the gate already answers.
-				ToolDecorator: func(string) func(tools.Tool) tools.Tool { return gate.Decorate },
+				ToolDecorator: func(root string) func(tools.Tool) tools.Tool {
+					gate.SetRoot(root)
+					return gate.Decorate
+				},
 			})
 			defer func() { _ = registry.Close() }()
 

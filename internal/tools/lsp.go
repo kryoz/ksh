@@ -76,7 +76,7 @@ func (t *Diagnostics) Execute(ctx context.Context, args json.RawMessage, emit fu
 
 	reports := make([]string, 0, len(input.Paths))
 	for _, wanted := range input.Paths {
-		path, err := SafePath(t.root, wanted)
+		path, err := SafePath(ctx, t.root, wanted)
 		if err != nil {
 			reports = append(reports, fmt.Sprintf("%s: %v", wanted, err))
 
