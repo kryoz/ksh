@@ -38,7 +38,8 @@
   --fill-err: rgba(247, 118, 142, .16); --fill-idle: rgba(139, 148, 163, .10);
   /* The hue of a diff row: the change of an edit call is read by color, so a
      theme names the added and the removed of a diff. */
-  --diff-add: rgba(46, 160, 67, .16); --diff-del: rgba(248, 81, 73, .14);
+  --diff-add: rgba(46, 160, 67, .38); --diff-del: rgba(248, 81, 73, .36);
+  --diff-add-fg: #e8fff0; --diff-del-fg: #ffeeee;
   /* --radius is the one corner of the page: every box rounds by it, so the
      softness of the sheet is a change of one line. */
   --radius: 3px;
@@ -88,7 +89,8 @@ html[data-theme="light"] {
   --fill-think: rgba(29, 78, 216, .10);
   --fill-run: rgba(161, 98, 7, .12); --fill-form: rgba(45, 108, 223, .12);
   --fill-err: rgba(200, 55, 47, .12); --fill-idle: rgba(107, 114, 128, .08);
-  --diff-add: #dafbe1; --diff-del: #ffebe9;
+  --diff-add: #a8eabb; --diff-del: #ffc9c2;
+  --diff-add-fg: #14532d; --diff-del-fg: #8a1f1a;
   --surface-hover: #e7ebf2; --accent-hover: #1d5cd0;
   --background-primary: var(--bg); --background-secondary: var(--panel);
   --surface: var(--field); --border: var(--line);
@@ -359,6 +361,9 @@ dialog#modal {
   margin: auto; max-width: min(900px, 90vw); max-height: 80vh; padding: 0; overflow: hidden;
   background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
 }
+/* The git diff needs the room a side-by-side pair takes: each side keeps half
+   the window, so the wide form opens at 1400px instead of the 900px of a panel. */
+dialog#modal.wide { max-width: min(1400px, 96vw); max-height: 90vh; }
 dialog#modal[open] { display: flex; flex-direction: column; }
 dialog#modal::backdrop { background: var(--backdrop); }
 #modal .head { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
@@ -675,12 +680,17 @@ header .prompt-pick #style { flex: 0 0 auto; }
 /* The side-by-side diff: the old side and the new side of one hunk, the
    additions and deletions tinted, the line numbers kept out of the text. */
 .diff-head { color: var(--dim); font-size: 12px; margin: 8px 0 4px; }
-.diff-table { width: 100%; border-collapse: collapse; font: 12px/1.5 var(--mono); }
+.diff-table { width: 100%; border-collapse: collapse; font: 13px/1.5 var(--mono); }
 .diff-table td { padding: 2px 8px; vertical-align: top; }
 .diff-no { width: 6ch; text-align: right; color: var(--dim); user-select: none; white-space: nowrap; }
 .diff-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.diff-add .diff-text { background: color-mix(in srgb, var(--ok) 12%, transparent); }
-.diff-del .diff-text { background: color-mix(in srgb, var(--err) 14%, transparent); }
+/* Each side of a paired row carries its own change, so the tint and the text
+   color sit on the cell of the side that changed, not on the row: a paired
+   row is green on the new side and red on the old one at once. */
+.diff-table td.is-add { background: var(--diff-add); }
+.diff-table td.is-del { background: var(--diff-del); }
+.diff-table .diff-text.is-add { color: var(--diff-add-fg); }
+.diff-table .diff-text.is-del { color: var(--diff-del-fg); }
 .diff-hunk td { color: var(--dim); background: var(--sunken); padding: 4px 8px; }
 
 /* The approval modal: the call the agent asks about, and the note that says

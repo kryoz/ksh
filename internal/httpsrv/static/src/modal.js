@@ -24,15 +24,17 @@ function openDetail(key) {
   modalKey = key;
   // The tools of the session picker belong to that view alone.
   $("sessionsDeleteAll").hidden = true;
+  $("modal").classList.remove("wide");
   buildModal();
   $("modal").showModal();
 }
 
 // openPanel opens the one dialog with a title and a builder: a panel of the page -
 // the memory review, the skills of the project - draws itself into it.
-function openPanel(title, build) {
+function openPanel(title, build, opts) {
   $("sessionsDeleteAll").hidden = true;
   $("modalTitle").textContent = title;
+  $("modal").classList.toggle("wide", !!(opts && opts.wide));
 
   const body = $("modalBody");
   body.textContent = "";

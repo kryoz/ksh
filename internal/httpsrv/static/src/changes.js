@@ -15,7 +15,7 @@ function showChangedFiles() {
       }
       drawChangedFiles(list, r.data.files || []);
     });
-  });
+  }, { wide: true });
 }
 
 function drawChangedFiles(list, files) {
@@ -200,16 +200,24 @@ function diffRow(oldLine, newLine) {
   const kind = newLine && newLine.type === "add" ? "add"
     : oldLine && oldLine.type === "del" ? "del" : "";
   row.className = "diff-" + (kind || "ctx");
-  row.appendChild(diffCell(oldLine ? oldLine.oldNo : null, "diff-no"));
-  row.appendChild(diffCell(oldLine ? oldLine.text : "", "diff-text"));
-  row.appendChild(diffCell(newLine ? newLine.newNo : null, "diff-no"));
-  row.appendChild(diffCell(newLine ? newLine.text : "", "diff-text"));
+  row.appendChild(diffCell(oldLine ? oldLine.oldNo : null, "diff-no", sideClass(oldLine)));
+  row.appendChild(diffCell(oldLine ? oldLine.text : "", "diff-text", sideClass(oldLine)));
+  row.appendChild(diffCell(newLine ? newLine.newNo : null, "diff-no", sideClass(newLine)));
+  row.appendChild(diffCell(newLine ? newLine.text : "", "diff-text", sideClass(newLine)));
   return row;
 }
 
-function diffCell(value, cls) {
+// sideClass names the change of one side: an added line tints green, a removed
+// line red, a context line neither. The two sides of a paired row are marked
+// independently, so a replacement shows red on the old side and green on the new.
+function sideClass(line) {
+  if (!line) return "";
+  return line.type === "add" ? " is-add" : line.type === "del" ? " is-del" : "";
+}
+
+function diffCell(value, cls, extra) {
   const cell = document.createElement("td");
-  cell.className = cls;
+  cell.className = cls + (extra || "");
   cell.textContent = value === null || value === undefined ? "" : String(value);
   return cell;
 }
