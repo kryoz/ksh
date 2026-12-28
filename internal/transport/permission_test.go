@@ -289,6 +289,39 @@ func TestGateNeedsAsk(t *testing.T) {
 	}
 }
 
+func TestIsReadOnlyGit(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		command string
+		want    bool
+	}{
+		{command: "git status", want: true},
+		{command: "git log --oneline", want: true},
+		{command: "git diff HEAD", want: false},
+		{command: "git show HEAD", want: false},
+		{command: "git log -p", want: false},
+		{command: "git branch newname", want: false},
+		{command: "git branch -f old", want: false},
+		{command: "git branch -a", want: true},
+		{command: "git log --ext-diff", want: false},
+		{command: "git show --textconv HEAD", want: false},
+		{command: "git branch", want: true},
+		{command: "git branch -dm old", want: false},
+		{command: "git branch --edit-description", want: false},
+		{command: "git status && git commit", want: false},
+		{command: "git commit -m x", want: false},
+		{command: "ls", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.command, func(t *testing.T) {
+			t.Parallel()
+			if got := isReadOnlyGit(tc.command); got != tc.want {
+				t.Fatalf("isReadOnlyGit(%q) = %v, want %v", tc.command, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAnswerValidation(t *testing.T) {
 	t.Parallel()
 

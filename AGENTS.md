@@ -163,7 +163,7 @@ change must obey:
   is the cached prefix), and a refusal is written as a tool result so every
   call keeps its result. A new gated tool joins the one gated table in
   `internal/tools` (`tools.IsGated`): the ACP gate and the web gate ask the
-  same set, and a second table is a drift bug. The web gate (`--approve`,
+  same set, and a second table is a drift bug. The web gate (`--paranoid`,
   `internal/transport`) asks the web client with a `permission_request` event
   and takes the answer through the `answer_permission` command; its decisions
   are per project.

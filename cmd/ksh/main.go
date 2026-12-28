@@ -283,7 +283,7 @@ func (c *cli) serveCommand() *cobra.Command {
 		httpAddr  string
 		token     string
 		allowBash bool
-		approve   bool
+		paranoid  bool
 	)
 
 	cmd := &cobra.Command{
@@ -300,7 +300,7 @@ func (c *cli) serveCommand() *cobra.Command {
 			var gates *transport.PermissionSet
 			if !stdio {
 				gates = transport.NewPermissionSet()
-				if approve {
+				if paranoid {
 					c.decorate = gates.DecoratingForAll
 				} else {
 					c.decorate = gates.DecorateFor
@@ -396,7 +396,7 @@ func (c *cli) serveCommand() *cobra.Command {
 	cmd.Flags().StringVar(&httpAddr, "http", "", "serve the web client on this address, e.g. 127.0.0.1:8787 (a bare serve listens on 0.0.0.0:8787)")
 	cmd.Flags().StringVar(&token, "token", "", "access token for the web client (generated when empty)")
 	cmd.Flags().BoolVar(&allowBash, "allow-bash", false, "let the web client run shell commands")
-	cmd.Flags().BoolVar(&approve, "approve", false,
+	cmd.Flags().BoolVar(&paranoid, "paranoid", false,
 		"ask the web client for approval before a mutating tool runs (web transport only)")
 	return cmd
 }

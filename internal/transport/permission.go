@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,14 +55,14 @@ func NewPermissionSet() *PermissionSet {
 }
 
 // DecorateFor is the app.Options.ToolDecorator of the set: it returns the
-// decorator of the project the root names. Without --approve it asks only for
+// decorator of the project the root names. Without --paranoid it asks only for
 // bash and for paths outside the project and the temp dir; inside writes run
 // without a question.
 func (s *PermissionSet) DecorateFor(root string) func(tools.Tool) tools.Tool {
 	return s.For(root).Decorate
 }
 
-// DecorateForAll is DecorateFor with --approve: every mutating tool asks.
+// DecorateForAll is DecorateFor with --paranoid: every mutating tool asks.
 func (s *PermissionSet) DecoratingForAll(root string) func(tools.Tool) tools.Tool {
 	gate := s.For(root)
 	gate.askAll = true
@@ -140,7 +141,26 @@ func (p *Permissions) Decorate(tool tools.Tool) tools.Tool {
 	return &gatedTool{tool: tool, gate: p}
 }
 
-// Answer settles one pending request with the decision a client sent. The
+// askKey is the memory key of a call: the tool name, plus the resolved path
+// for an outside write, so an always grant for one outside file does not lift
+// the bound for every other path.
+func (p *Permissions) askKey(name string, args json.RawMessage) string {
+	var fields struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &fields); err != nil || fields.Path == "" {
+		return name
+	}
+	if _, err := tools.SafePath(context.Background(), p.root, fields.Path); err == nil {
+		return name
+	}
+	if resolved, err := tools.ResolvePath(p.root, fields.Path); err == nil {
+		return name + "\x00" + resolved
+	}
+	return name
+}
+
+// Answer settles one pending request with the decision a client sent.
 // request is answered once: a second window that clicks the same button is
 // told so, and the answer of the first stands.
 func (p *Permissions) Answer(ctx context.Context, requestID, decision string) error {
@@ -181,11 +201,14 @@ func (p *Permissions) Answer(ctx context.Context, requestID, decision string) er
 
 // ask puts the request to the clients of the project and waits for the answer.
 // A decision the user made always answers the next call of the same tool
-// without a question.
+// without a question. An outside write is remembered by its path, not by the
+// tool, so an always grant for one outside file does not lift the bound for
+// every other path.
 func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage) permissionOutcome {
+	key := p.askKey(name, args)
 	p.mu.Lock()
 	emitter := p.emitter
-	allowed, rejected := p.allowed[name], p.rejected[name]
+	allowed, rejected := p.allowed[key], p.rejected[key]
 	p.mu.Unlock()
 
 	switch {
@@ -208,7 +231,7 @@ func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage
 
 	p.mu.Lock()
 	p.pending[request.RequestID] = answer
-	p.naming[request.RequestID] = name
+	p.naming[request.RequestID] = key
 	p.mu.Unlock()
 
 	defer p.forget(request.RequestID)
@@ -278,12 +301,23 @@ type gatedTool struct {
 var _ tools.Tool = (*gatedTool)(nil)
 
 // needsAsk reports whether a call needs the user before it runs: with
-// --approve every mutating tool asks; without it only bash (unbounded) and a
+// --paranoid every mutating tool asks; without it only bash (unbounded) and a
 // path outside the project and the temp dir ask, so a write inside the
 // project runs without a question. SafePath still bounds the call, so an
 // unapproved outside write is refused by the tool, not by the gate.
 func (p *Permissions) needsAsk(name string, args json.RawMessage) bool {
-	if p.askAll || name == "bash" {
+	if p.askAll {
+		return true
+	}
+	if name == "bash" {
+		// bash is unbounded, but a read-only git command changes nothing, so
+		// it runs without a question; anything else asks.
+		var fields struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(args, &fields); err == nil && isReadOnlyGit(fields.Command) {
+			return false
+		}
 		return true
 	}
 	var fields struct {
@@ -294,6 +328,52 @@ func (p *Permissions) needsAsk(name string, args json.RawMessage) bool {
 	}
 	_, err := tools.SafePath(context.Background(), p.root, fields.Path)
 	return err != nil
+}
+
+// isReadOnlyGit reports whether a bash command only reads the repo: a
+// whitelisted git subcommand, no shell chaining that could hide a write.
+func isReadOnlyGit(command string) bool {
+	if strings.ContainsAny(command, ";&|$`<>") {
+		return false
+	}
+	fields := strings.Fields(command)
+	if len(fields) < 2 || fields[0] != "git" {
+		return false
+	}
+	// --output writes a file, --ext-diff and --textconv run external diff
+	// drivers: all can write, so they ask like any other command.
+	for _, arg := range fields[2:] {
+		if arg == "--output" || strings.HasPrefix(arg, "--output=") ||
+			arg == "--ext-diff" || arg == "--textconv" {
+			return false
+		}
+	}
+	switch fields[1] {
+	case "status", "rev-parse", "ls-files", "cat-file":
+		return true
+	case "log":
+		// -p shows patches, and patches run textconv drivers from
+		// .gitattributes; a plain log only lists commits.
+		for _, arg := range fields[2:] {
+			if arg == "-p" || arg == "--patch" ||
+				strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'p') {
+				return false
+			}
+		}
+		return true
+	case "branch":
+		// Only the listing form: a positional name creates a ref, -f
+		// force-resets, so any arg but a display flag asks.
+		for _, arg := range fields[2:] {
+			switch arg {
+			case "-a", "--all", "-r", "--remotes", "-v", "--verbose", "--list", "--color", "--no-color":
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // Name implements tools.Tool.

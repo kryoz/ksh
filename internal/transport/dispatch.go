@@ -283,7 +283,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 // same request learns the answer of the first stands.
 func (d *Dispatcher) answerPermission(ctx context.Context, cmd protocol.Command) (any, string, string) {
 	if d.deps.Permissions == nil {
-		return nil, "gate_off", "this project asks no permission: start the server with --approve"
+		return nil, "gate_off", "this project asks no permission: start the server with --paranoid"
 	}
 
 	var params protocol.AnswerPermissionParams

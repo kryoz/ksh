@@ -88,13 +88,33 @@ func (g *Gate) unbind() {
 	g.transport = nil
 }
 
-// ask puts the question to the bound client and reads the option it chose. A
+// askKey is the memory key of a call: the tool name, plus the resolved path
+// for an outside write, so an always grant for one outside file does not lift
+// the bound for every other path.
+func (g *Gate) askKey(name string, args json.RawMessage) string {
+	var fields struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &fields); err != nil || fields.Path == "" {
+		return name
+	}
+	if _, err := tools.SafePath(context.Background(), g.root, fields.Path); err == nil {
+		return name
+	}
+	if resolved, err := tools.ResolvePath(g.root, fields.Path); err == nil {
+		return name + "\x00" + resolved
+	}
+	return name
+}
+
+// ask puts the question to the bound client and reads the option it chose.
 // decision the client made always answers the next call of the same tool
 // without a question.
 func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool, error) {
+	key := g.askKey(name, args)
 	g.mu.Lock()
 	transport := g.transport
-	allowed, rejected := g.allowed[name], g.rejected[name]
+	allowed, rejected := g.allowed[key], g.rejected[key]
 	g.mu.Unlock()
 	if rejected {
 		return false, nil
@@ -112,11 +132,11 @@ func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool
 	}
 	switch {
 	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionAllowAlways:
-		g.remember(name, true)
+		g.remember(key, true)
 
 		return true, nil
 	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionRejectAlways:
-		g.remember(name, false)
+		g.remember(key, false)
 
 		return false, nil
 	}
