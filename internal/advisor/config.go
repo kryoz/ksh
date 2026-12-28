@@ -4,6 +4,8 @@
 // goroutine and delivers notes through Steer, FollowUp or the request tail.
 package advisor
 
+import "github.com/kryoz/ksh/internal/provider"
+
 // Review modes.
 const (
 	// ReviewModeTurn reviews every completed turn.
@@ -63,6 +65,10 @@ type Config struct {
 	MaxNotesPerUpdate int
 	// BudgetRequests bounds the model calls of one review.
 	BudgetRequests int
+	// ReasoningEffort is the thinking level for the advisor model only: it
+	// overrides the catalog entry for the advisor agent and leaves the main
+	// agent on its own effort. Empty leaves the catalog entry as is.
+	ReasoningEffort string
 }
 
 // DefaultConfig returns the built-in configuration: the advisor is off.
@@ -94,6 +100,9 @@ func (c Config) Normalized() Config {
 	}
 	out.MaxNotesPerUpdate = clamp(out.MaxNotesPerUpdate, minMaxNotes, maxMaxNotes)
 	out.BudgetRequests = clamp(out.BudgetRequests, minBudgetRequests, maxBudgetRequests)
+	if out.ReasoningEffort != "" && !provider.ValidEffort(out.ReasoningEffort) {
+		out.ReasoningEffort = ""
+	}
 	return out
 }
 

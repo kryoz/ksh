@@ -25,7 +25,7 @@ func TestLoadAdvisorMergesAndClamps(t *testing.T) {
 	dir := t.TempDir()
 	global := filepath.Join(dir, "global.json")
 	project := filepath.Join(dir, "project.json")
-	if err := os.WriteFile(global, []byte(`{"advisor":{"enabled":true,"model":"review-model","reviewInterval":0,"maxNotesPerUpdate":99,"continueSeverity":"bogus"}}`), 0o600); err != nil {
+	if err := os.WriteFile(global, []byte(`{"advisor":{"enabled":true,"model":"review-model","reviewInterval":0,"maxNotesPerUpdate":99,"continueSeverity":"bogus","reasoningEffort":"high"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(project, []byte(`{"advisor":{"reviewInterval":2}}`), 0o600); err != nil {
@@ -46,6 +46,24 @@ func TestLoadAdvisorMergesAndClamps(t *testing.T) {
 	}
 	if cfg.ContinueSeverity != advisor.SeverityBlocker {
 		t.Fatalf("ContinueSeverity = %q, want blocker fallback for a bogus value", cfg.ContinueSeverity)
+	}
+	if cfg.ReasoningEffort != "high" {
+		t.Fatalf("ReasoningEffort = %q, want high", cfg.ReasoningEffort)
+	}
+}
+
+func TestLoadAdvisorDropsBogusReasoningEffort(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"advisor":{"reasoningEffort":"bogus"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadAdvisor(path)
+	if err != nil {
+		t.Fatalf("LoadAdvisor() error = %v", err)
+	}
+	if cfg.ReasoningEffort != "" {
+		t.Fatalf("ReasoningEffort = %q, want empty for a bogus value", cfg.ReasoningEffort)
 	}
 }
 

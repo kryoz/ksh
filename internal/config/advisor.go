@@ -28,6 +28,7 @@ type AdvisorFile struct {
 	ImmuneTurns       *int   `json:"immuneTurns"`
 	MaxNotesPerUpdate *int   `json:"maxNotesPerUpdate"`
 	BudgetRequests    *int   `json:"budgetRequests"`
+	ReasoningEffort   string `json:"reasoningEffort"`
 }
 
 // advisorSection is the shape of a config file, narrowed to the advisor
@@ -95,6 +96,9 @@ func mergeAdvisorConfig(into advisor.Config, file AdvisorFile) advisor.Config {
 	}
 	if file.BudgetRequests != nil {
 		into.BudgetRequests = *file.BudgetRequests
+	}
+	if file.ReasoningEffort != "" {
+		into.ReasoningEffort = file.ReasoningEffort
 	}
 	return into
 }

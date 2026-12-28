@@ -249,6 +249,23 @@ func TestRuntimeHaltsAfterThreeDroppedDeltas(t *testing.T) {
 		t.Fatalf("advisor calls = %d, want 9 (3 attempts per delta)", got)
 	}
 }
+func TestNewAppliesReasoningEffort(t *testing.T) {
+	dir := t.TempDir()
+	parent := parentAgent(t, dir, nil)
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Model = "review-model"
+	cfg.ReasoningEffort = "high"
+	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: provider.NewFake()}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256, ReasoningEffort: "low"})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer rt.Stop()
+	if rt.model.ReasoningEffort != "high" {
+		t.Fatalf("model.ReasoningEffort = %q, want high from advisor config", rt.model.ReasoningEffort)
+	}
+}
+
 func TestSessionPath(t *testing.T) {
 	got := sessionPath(filepath.Join("a", "sessions"), filepath.Join("a", "sessions", "proj-123.jsonl"))
 	want := filepath.Join("a", "sessions", "advisor", "proj-123-advisor.jsonl")

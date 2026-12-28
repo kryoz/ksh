@@ -93,6 +93,9 @@ type Runtime struct {
 // the advisor does not re-read the old conversation on first enable.
 func New(parent *core.Agent, cfg Config, opts Options, model provider.Model) (*Runtime, error) {
 	cfg = cfg.Normalized()
+	if cfg.ReasoningEffort != "" {
+		model.ReasoningEffort = cfg.ReasoningEffort
+	}
 	role, err := prompt.AdvisorRole(opts.GlobalDir, opts.ProjectDir)
 	if err != nil {
 		return nil, fmt.Errorf("reading the advisor role: %w", err)

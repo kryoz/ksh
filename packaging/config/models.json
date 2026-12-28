@@ -7,6 +7,15 @@
       "baseURL": "http://127.0.0.1:8080/v1",
       "contextWindow": 32768,
       "maxOutput": 4096
+    },
+    {
+      "id": "api",
+      "provider": "openai-compatible",
+      "baseURL": "https://api.openai.com/v1",
+      "apiKeyEnv": "KSH_API_KEY",
+      "contextWindow": 128000,
+      "maxOutput": 16384,
+      "vision": false
     }
   ]
 }
