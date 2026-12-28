@@ -30,10 +30,8 @@ func (r *refArg) UnmarshalJSON(data []byte) error {
 }
 
 func (r refArg) missing(name string) error {
-	if r == "" {
-		return fmt.Errorf("[E_BAD_SHAPE] missing %s", name)
-	}
-	return nil
+	value := string(r)
+	return required(requiredArgument(name, &value))
 }
 
 // Replace removes an anchored line range and writes new text in its place.

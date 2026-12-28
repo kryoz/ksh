@@ -88,6 +88,7 @@ func (a *App) advisorOn(proj *project, modelOverride string) (json.RawMessage, e
 	cfg := proj.advisorConfig
 	if modelOverride != "" {
 		cfg.Model = modelOverride
+		proj.advisorConfig.Model = modelOverride
 	}
 	if cfg.Model == "" {
 		return nil, fmt.Errorf("advisor has no model: set advisor.model in config.json or pass a model")
@@ -114,10 +115,16 @@ func (a *App) advisorOn(proj *project, modelOverride string) (json.RawMessage, e
 	}
 	proj.advisor = rt
 	a.Agent.SetTurnEndHook(rt.Notify)
-	if err := config.WriteAdvisorEnabled(filepath.Join(proj.projectDir, "config.json"), true); err != nil {
+	path := filepath.Join(proj.projectDir, "config.json")
+	if err := config.WriteAdvisorEnabled(path, true); err != nil {
 		proj.stopAdvisor(a.Agent)
 		proj.advisorConfig.Enabled = false
 		return nil, fmt.Errorf("advisor on: %w", err)
+	}
+	if modelOverride != "" {
+		if err := config.WriteAdvisorModel(path, modelOverride); err != nil {
+			return nil, fmt.Errorf("advisor on: %w", err)
+		}
 	}
 	return json.Marshal(proj.advisorStatus())
 }

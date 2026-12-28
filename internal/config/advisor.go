@@ -104,6 +104,18 @@ func mergeAdvisorConfig(into advisor.Config, file AdvisorFile) advisor.Config {
 // the choice is a project setting, so it lands in the project config and the
 // global config stays the default every project inherits.
 func WriteAdvisorEnabled(path string, enabled bool) error {
+	return writeAdvisorKey(path, "enabled", enabled)
+}
+
+// WriteAdvisorModel stores advisor.model in one config file, so /advisor on
+// with an explicit model survives a restart the way the toggle does.
+func WriteAdvisorModel(path, model string) error {
+	return writeAdvisorKey(path, "model", model)
+}
+
+// writeAdvisorKey writes one key of the advisor section, keeping every other
+// key of the file.
+func writeAdvisorKey(path, key string, value any) error {
 	fields := map[string]json.RawMessage{}
 	if data, err := os.ReadFile(path); err == nil {
 		var doc map[string]json.RawMessage
@@ -123,11 +135,11 @@ func WriteAdvisorEnabled(path string, enabled bool) error {
 	if section == nil {
 		section = map[string]json.RawMessage{}
 	}
-	value, err := json.Marshal(enabled)
+	encoded, err := json.Marshal(value)
 	if err != nil {
-		return fmt.Errorf("encoding advisor.enabled: %w", err)
+		return fmt.Errorf("encoding advisor.%s: %w", key, err)
 	}
-	section["enabled"] = value
+	section[key] = encoded
 	raw, err := json.Marshal(section)
 	if err != nil {
 		return fmt.Errorf("encoding advisor section: %w", err)

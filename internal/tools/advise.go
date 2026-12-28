@@ -10,7 +10,7 @@ import (
 // AdviseSink receives one note from the advisor. It returns the ack the
 // advisor reads back: a note accepted by the emission guard is delivered to
 // the main agent, a dropped one answers with the reason it was dropped.
-type AdviseSink func(note, severity string) string
+type AdviseSink func(ctx context.Context, note, severity string) string
 
 // Advise is the advisor's only way to report a note. It is not in the main
 // agent's registry: the schema is part of the advisor's own prefix only.
@@ -49,7 +49,7 @@ func (t *Advise) Schema() json.RawMessage {
 }
 
 // Execute implements Tool.
-func (t *Advise) Execute(_ context.Context, args json.RawMessage, _ func(chunk string)) (Result, error) {
+func (t *Advise) Execute(ctx context.Context, args json.RawMessage, _ func(chunk string)) (Result, error) {
 	var params struct {
 		Note     string `json:"note"`
 		Severity string `json:"severity"`
@@ -73,5 +73,5 @@ func (t *Advise) Execute(_ context.Context, args json.RawMessage, _ func(chunk s
 	if t.sink == nil {
 		return Result{Content: "advise: no reviewer is listening", IsError: true}, nil
 	}
-	return Result{Content: t.sink(note, severity)}, nil
+	return Result{Content: t.sink(ctx, note, severity)}, nil
 }

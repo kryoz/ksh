@@ -44,8 +44,8 @@ func TestLoadAdvisorMergesAndClamps(t *testing.T) {
 	if cfg.MaxNotesPerUpdate != 32 {
 		t.Fatalf("MaxNotesPerUpdate = %d, want clamp 32", cfg.MaxNotesPerUpdate)
 	}
-	if cfg.ContinueSeverity != advisor.SeverityConcern {
-		t.Fatalf("ContinueSeverity = %q, want concern", cfg.ContinueSeverity)
+	if cfg.ContinueSeverity != advisor.SeverityBlocker {
+		t.Fatalf("ContinueSeverity = %q, want blocker fallback for a bogus value", cfg.ContinueSeverity)
 	}
 }
 

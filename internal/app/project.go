@@ -438,7 +438,6 @@ func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
 	todoist := child.New(agent, child.TodoistRole(), p.todoistConfig, todoistOpts, nil)
 	if p.todoistConfig.Enabled {
 		p.todoTool.WithRunner(childSource{runner: todoist})
-		p.todoTool.WithRunner(childSource{runner: todoist})
 	}
 	if rt, err := p.startAdvisor(agent, analyzer); err != nil {
 		agent.Announce(context.Background(), "log", map[string]string{"level": "warn", "message": "advisor: " + err.Error()})

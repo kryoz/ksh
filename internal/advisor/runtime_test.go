@@ -138,6 +138,9 @@ func TestRuntimeConcernWakesIdleParent(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.Model = "review-model"
+	// Concern auto-resume is an explicit opt-in since the default threshold
+	// moved to blocker.
+	cfg.ContinueSeverity = SeverityConcern
 	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -162,7 +165,7 @@ func TestRuntimeImmunityDowngradesConcern(t *testing.T) {
 	}
 	defer rt.Stop()
 	rt.setImmune()
-	if ack := rt.submitNote("check the failing test", SeverityConcern); ack != "Noted." {
+	if ack := rt.submitNote(context.Background(), "check the failing test", SeverityConcern); ack != "Noted." {
 		t.Fatalf("submitNote() ack = %q, want Noted.", ack)
 	}
 	if parent.Running() {
@@ -184,7 +187,7 @@ func TestRuntimeBlockerIgnoresImmunity(t *testing.T) {
 	}
 	defer rt.Stop()
 	rt.setImmune()
-	if ack := rt.submitNote("claims done without a check", SeverityBlocker); ack != "Noted." {
+	if ack := rt.submitNote(context.Background(), "claims done without a check", SeverityBlocker); ack != "Noted." {
 		t.Fatalf("submitNote() ack = %q, want Noted.", ack)
 	}
 	waitFor(t, "blocker follow-up run", func() bool { return len(parent.Messages()) >= 2 })

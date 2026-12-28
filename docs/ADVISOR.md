@@ -37,7 +37,7 @@ Advisor выключен по умолчанию. Включается конф�
     "model": "review-model",
     "reviewMode": "turn",
     "reviewInterval": 1,
-    "continueSeverity": "concern",
+    "continueSeverity": "blocker",
     "immuneTurns": 3,
     "maxNotesPerUpdate": 4,
     "budgetRequests": 12
@@ -176,7 +176,7 @@ Advisor не имеет доступа к `bash`, `edit`, `write`, `insert`,
 | `model` | string | `""` | Id модели из `models.json`. Пусто — advisor не стартует. |
 | `reviewMode` | string | `"turn"` | `turn` или `agent-end`. |
 | `reviewInterval` | int | `1` | Ревью на каждом N-м допустимом событии. |
-| `continueSeverity` | string | `"concern"` | Минимальный severity для пробуждения завершённого хода. |
+| `continueSeverity` | string | `"blocker"` | Минимальный severity для пробуждения завершённого хода. По умолчанию только `blocker` стартует ход без запроса пользователя; `concern` как порог — явная настройка. |
 | `immuneTurns` | int | `3` | Ходов иммунитета после прерывания. `0` — без иммунитета. |
 | `maxNotesPerUpdate` | int | `4` | Максимум не-blocker заметок на ревью, диапазон 1–32. |
 | `budgetRequests` | int | `12` | Бюджет model-вызовов на одно ревью. |
@@ -186,7 +186,7 @@ Advisor не имеет доступа к `bash`, `edit`, `write`, `insert`,
 
 Недопустимые значения клампятся, а не роняют сборку: `reviewMode` не в
 списке → `turn`; `reviewInterval < 1` → `1`; `maxNotesPerUpdate` вне
-1–32 → кламп; неизвестный `continueSeverity` → `concern`.
+1–32 → кламп; неизвестный `continueSeverity` → `blocker`.
 
 ## 4. Архитектура
 

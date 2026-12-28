@@ -68,12 +68,10 @@ func WatchdogText(globalDir, projectDir, root string) (string, error) {
 		dir := root
 		for {
 			path := filepath.Join(dir, ".ksh", WatchdogFile)
-			if dir != projectDir {
-				if text, found, err := readSlotFile(path); err != nil {
-					return "", err
-				} else if found {
-					return text, nil
-				}
+			if text, found, err := readSlotFile(path); err != nil {
+				return "", err
+			} else if found {
+				return text, nil
 			}
 			parent := filepath.Dir(dir)
 			if parent == dir {

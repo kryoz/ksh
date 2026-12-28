@@ -109,6 +109,10 @@ func New(parent *core.Agent, cfg Config, opts Options, model provider.Model) (*R
 			return nil, err
 		}
 	}
+	// The advisor session is append-only like any other, so it grows without
+	// bound over a long-lived project. The ceiling is a fresh /advisor off/on
+	// cycle, which starts a new session file; a real fix folds the old history
+	// the way the blackhole compactor does for the parent.
 	sess, err := session.Open(sessionPath(opts.SessionsDir, parent.Session().Path()))
 	if err != nil {
 		return nil, err
@@ -200,10 +204,13 @@ func (r *Runtime) Notify(willContinue bool) {
 	}
 	r.turnCount++
 	messages := r.parent.Messages()
-	if len(messages) < r.prevLen || len(messages) < r.cursor {
+	if len(messages) < r.cursor {
 		// The history shrank (compaction or a session swap): the cursor is
 		// stale, and the delta restarts from the new beginning.
 		r.cursor = 0
+		// Cards held over the boundary were delivered as tail notes of the
+		// request that just finished; the counter restarts with the delta.
+		r.cards = nil
 	}
 	r.prevLen = len(messages)
 	if r.cursor < len(messages) {
@@ -332,12 +339,16 @@ func (r *Runtime) runReview(ctx context.Context, rendered string) bool {
 	budget := &core.Budget{Limit: r.cfg.BudgetRequests}
 	runCtx, stopBudget := core.WithBudget(ctx, budget)
 	defer stopBudget()
-	prompt := "Review this transcript delta since your last review. Use read-only tools only to check a specific claim. Report each note with advise, or stay silent if nothing is worth a note.\n\n" + rendered
+	reviewPrompt := "Review this transcript delta since your last review. Use read-only tools only to check a specific claim. Report each note with advise, or stay silent if nothing is worth a note.\n\n" + rendered
 	settled := drainAdvisorEvents(r.agent)
-	if err := r.agent.Prompt(runCtx, prompt); err != nil {
+	if err := r.agent.Prompt(runCtx, reviewPrompt); err != nil {
 		return false
 	}
-	<-settled
+	select {
+	case <-settled:
+	case <-ctx.Done():
+		return false
+	}
 	after := r.agent.State().Usage
 	r.mu.Lock()
 	r.lastPrompt = after.PromptTokens - before.PromptTokens
@@ -350,9 +361,11 @@ func (r *Runtime) runReview(ctx context.Context, rendered string) bool {
 func drainAdvisorEvents(agent *core.Agent) chan struct{} {
 	settled := make(chan struct{})
 	go func() {
+		// The close is unconditional: a run that ends without the settled
+		// event must not park the reviewer or its Stop.
+		defer close(settled)
 		for event := range agent.Events() {
 			if event.Type == protocol.EventAgentSettled {
-				close(settled)
 				return
 			}
 		}
@@ -362,7 +375,7 @@ func drainAdvisorEvents(agent *core.Agent) chan struct{} {
 
 // submitNote is the advise tool's sink: the emission guard filters the note,
 // then delivery routes it by severity.
-func (r *Runtime) submitNote(note, severity string) string {
+func (r *Runtime) submitNote(ctx context.Context, note, severity string) string {
 	if !ValidSeverity(severity) {
 		severity = SeverityNit
 	}
@@ -370,14 +383,14 @@ func (r *Runtime) submitNote(note, severity string) string {
 	if !accepted {
 		return ack
 	}
-	r.deliver(note, severity)
+	r.deliver(ctx, note, severity)
 	return "Noted."
 }
 
 // deliver routes one accepted note by severity: nit rides the tail, concern
 // and blocker steer a running agent or wake an idle one, and a note below the
 // continue threshold or after an abort is held as a card for the next prompt.
-func (r *Runtime) deliver(note, severity string) {
+func (r *Runtime) deliver(ctx context.Context, note, severity string) {
 	if severity == SeverityConcern && r.cfg.ImmuneTurns > 0 {
 		r.mu.Lock()
 		immune := r.turnCount < r.immuneUntil
@@ -401,6 +414,9 @@ func (r *Runtime) deliver(note, severity string) {
 		delivered = "card"
 	case SeverityRank(severity) >= SeverityRank(r.cfg.ContinueSeverity):
 		if !r.parent.FollowUp(rendered) {
+			// The resumed run outlives the review that triggered it, so it
+			// must not inherit the review's cancellation: it takes the
+			// background context and ends on its own stop reason or abort.
 			_ = r.parent.Prompt(context.Background(), rendered)
 		}
 		delivered = "follow_up"
@@ -409,7 +425,7 @@ func (r *Runtime) deliver(note, severity string) {
 		r.holdCard(rendered)
 		delivered = "card"
 	}
-	r.parent.Announce(context.Background(), protocol.EventAdvisorNote, protocol.AdvisorNoteData{
+	r.parent.Announce(ctx, protocol.EventAdvisorNote, protocol.AdvisorNoteData{
 		Severity:  severity,
 		Note:      note,
 		Delivered: delivered,

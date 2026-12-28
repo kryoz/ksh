@@ -25,7 +25,7 @@ func TestAdviseExecute(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var gotNote, gotSeverity string
-			tool := NewAdvise(func(note, severity string) string {
+			tool := NewAdvise(func(_ context.Context, note, severity string) string {
 				gotNote, gotSeverity = note, severity
 				return "noted:" + severity
 			})

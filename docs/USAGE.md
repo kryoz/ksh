@@ -381,9 +381,11 @@ Advisor — постоянный второй агент на сессию: по
 `lsp_diagnostics`, `web_fetch`, `web_search`) и своя сессия рядом с родительской
 (`<sessions>/advisor/<parent>-advisor.jsonl`). Основной агент не ждёт advisor:
 ревью идёт в горутине watcher'а. `nit` доезжает в хвост следующего запроса,
-`concern`/`blocker` прерывают ход через `Steer` или пробуждают idle-агента через
 `FollowUp`; заметки ниже порога `continueSeverity` и после `Abort` держатся
-карточками до следующего сообщения пользователя.
+карточками до следующего сообщения пользователя. Порог по умолчанию —
+`blocker`: ход без запроса пользователя может запустить только blocker,
+`concern` как порог — явная настройка. Advisor доступен только в веб-клиенте,
+ACP-транспорт его не отдаёт (решение зафиксировано в DESIGN.md).
 
 Включён по конфигурации `advisor` в `config.json` (`enabled`, `model`,
 `reviewMode`, `reviewInterval`, `continueSeverity`, `immuneTurns`,

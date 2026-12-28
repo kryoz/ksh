@@ -22,11 +22,10 @@ const (
 
 // Runtime states reported by Status.
 const (
-	StateRunning     = "running"
-	StateDisabled    = "disabled"
-	StateNoModel     = "no_model"
-	StateHalted      = "halted"
-	StateQuotaPaused = "quota_paused"
+	StateRunning  = "running"
+	StateDisabled = "disabled"
+	StateNoModel  = "no_model"
+	StateHalted   = "halted"
 )
 
 // Bounds of the tunables. A configured value outside its range is clamped, not
@@ -51,7 +50,10 @@ type Config struct {
 	ReviewMode string
 	// ReviewInterval reviews only on every Nth eligible turn event.
 	ReviewInterval int
-	// ContinueSeverity is the minimum severity that wakes an idle agent.
+	// ContinueSeverity is the minimum severity that wakes an idle agent with
+	// a follow-up run the user did not ask for. The default is blocker, so a
+	// concern never starts a run on its own: only an explicit configuration
+	// opts concerns into auto-resume.
 	ContinueSeverity string
 	// ImmuneTurns is the number of completed turns after a delivered
 	// concern/blocker during which later concerns are downgraded to nit.
@@ -69,7 +71,7 @@ func DefaultConfig() Config {
 		Enabled:           false,
 		ReviewMode:        ReviewModeTurn,
 		ReviewInterval:    1,
-		ContinueSeverity:  SeverityConcern,
+		ContinueSeverity:  SeverityBlocker,
 		ImmuneTurns:       3,
 		MaxNotesPerUpdate: 4,
 		BudgetRequests:    12,
@@ -85,7 +87,7 @@ func (c Config) Normalized() Config {
 	}
 	out.ReviewInterval = clamp(out.ReviewInterval, minReviewInterval, maxReviewInterval)
 	if !ValidSeverity(out.ContinueSeverity) {
-		out.ContinueSeverity = SeverityConcern
+		out.ContinueSeverity = SeverityBlocker
 	}
 	if out.ImmuneTurns < 0 {
 		out.ImmuneTurns = 0

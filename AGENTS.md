@@ -250,4 +250,7 @@ The key-by-key reference - where a key is read, its default, its env switch - is
   reviews the transcript delta after each turn through `core.Agent.OnTurnEnd`,
   reports only via `advise`, and delivers through `Steer`/`FollowUp`/`InjectTail`.
   Its toggle is a project setting: the tools-main button and `/advisor on|off`
-  write `advisor.enabled` to the project `config.json`.
+  write `advisor.enabled` to the project `config.json`. The advisor is a
+  web-client feature by decision: the ACP transport never exposes it. The
+  default `continueSeverity` is `blocker`: only a blocker may start a run the
+  user did not ask for; `concern` as the threshold is an explicit setting.

@@ -403,6 +403,15 @@ func (a *Agent) Aborted() bool {
 	return a.aborted
 }
 
+// turnEndHook reads the OnTurnEnd hook under the lock, so a hook swapped by
+// /advisor on|off mid-run cannot race the read in runOnce.
+func (a *Agent) turnEndHook() func(willContinue bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.cfg.OnTurnEnd
+}
+
 // SetTurnEndHook installs the OnTurnEnd callback of a watcher built after the
 // agent. It is called while the agent is idle: a hook set under a running
 // turn would miss the turn boundary it is meant to catch.
@@ -729,7 +738,9 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 		a.recordUsage(plan, usage)
 		a.emit(protocol.EventTurnEnd, protocol.TurnEndData{StopReason: stop, Usage: usagePayload(usage)})
 		a.emit(protocol.EventCacheReport, protocol.CacheReportData{Usage: usagePayload(usage)})
-		if a.cfg.OnTurnEnd != nil {
+		// The hook is swapped from another goroutine (/advisor on|off), so the
+		// read takes the lock like the write does.
+		if hook := a.turnEndHook(); hook != nil {
 			willContinue := len(calls) > 0 && !cut
 			if !willContinue && !cut && len(calls) == 0 {
 				// A pending steer, a completion note or a retry for an empty
@@ -738,7 +749,7 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 				willContinue = a.pendingSteers() || a.completionNote(assistant.Content) != "" ||
 					(strings.TrimSpace(assistant.Content) == "" && emptyAnswers < emptyAnswerRetries)
 			}
-			a.cfg.OnTurnEnd(willContinue)
+			hook(willContinue)
 		}
 		if cut {
 			break

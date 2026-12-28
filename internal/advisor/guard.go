@@ -2,6 +2,7 @@ package advisor
 
 import (
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -22,6 +23,9 @@ var emptyPhrases = map[string]bool{
 // budget. The seen set persists across reviews of a session; the budget
 // resets on every review.
 type Guard struct {
+	// mu guards seen and accepted: the watcher resets the budget while the
+	// tool goroutine of the review checks notes.
+	mu       sync.Mutex
 	maxNotes int
 	seen     map[string]int
 	accepted int
@@ -35,12 +39,16 @@ func NewGuard(maxNotesPerUpdate int) *Guard {
 // ResetReview starts the budget of one review: the seen set stays, so a note
 // raised in an earlier review is still a repeat.
 func (g *Guard) ResetReview() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	g.accepted = 0
 }
 
 // Check filters one note. The second return is the ack for a dropped note;
 // an accepted note returns ok=true and an empty ack.
 func (g *Guard) Check(note, severity string) (bool, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	normalized := normalizeNote(note)
 	if normalized == "" {
 		return false, "Dropped: nothing actionable."
