@@ -184,6 +184,104 @@ func TestUsageCarriesAdvisor(t *testing.T) {
 	}
 }
 
+// TestUsageCarriesAdvisorQuota pins the advisor quota: a cloud (zai) advisor
+// model on a different account than the main model gets its own quota fetch,
+// labelled advisor, while an advisor on the main model fetches nothing extra.
+func TestUsageCarriesAdvisorQuota(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	quota := `{"success":true,"code":0,"data":{"level":"pro","limits":[
+		{"type":"CREDIT_LIMIT","usage":12000,"currentValue":1438,"percentage":11,"unit":3,"number":5,"nextResetTime":1766080800000}]}}`
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(quota))
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	catalog := fmt.Sprintf(`{"default":"demo","models":[{"id":"demo","provider":"fake","contextWindow":4096,"maxOutput":64},{"id":"glm","provider":"zai","baseURL":%q,"apiKey":"test-key","contextWindow":4096,"maxOutput":64}]}`, srv.URL)
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "models.json"), []byte(catalog), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	writeProjectConfig(t, root, `{"advisor":{"enabled":true,"model":"glm"}}`)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	raw, err := application.Usage(context.Background())
+	if err != nil {
+		t.Fatalf("Usage() error = %v", err)
+	}
+	var report protocol.UsageReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("quota calls = %d, want 1 advisor fetch", calls)
+	}
+	for _, want := range []string{"advisor quota (GLM Coding Plan pro)", "credits 5h: 1438/12000 (12%)"} {
+		if !strings.Contains(report.Text, want) {
+			t.Fatalf("Usage() text misses %q:\n%s", want, report.Text)
+		}
+	}
+	if strings.Contains(report.Text, "\nquota (GLM") {
+		t.Fatalf("Usage() text has a main-model quota too:\n%s", report.Text)
+	}
+}
+
+// TestUsageAdvisorQuotaSameAccountSkipped pins the dedup on endpoint and key:
+// two different zai ids on the same baseURL and API key share one account,
+// so the advisor quota is not fetched a second time.
+func TestUsageAdvisorQuotaSameAccountSkipped(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	quota := `{"success":true,"code":0,"data":{"level":"pro","limits":[
+		{"type":"CREDIT_LIMIT","usage":12000,"currentValue":1438,"percentage":11,"unit":3,"number":5,"nextResetTime":1766080800000}]}}`
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(quota))
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	catalog := fmt.Sprintf(`{"default":"glm","models":[{"id":"glm","provider":"zai","baseURL":%q,"apiKey":"test-key","contextWindow":4096,"maxOutput":64},{"id":"glm-advisor","provider":"zai","baseURL":%q,"apiKey":"test-key","contextWindow":4096,"maxOutput":64}]}`, srv.URL, srv.URL)
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "models.json"), []byte(catalog), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	writeProjectConfig(t, root, `{"advisor":{"enabled":true,"model":"glm-advisor"}}`)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	raw, err := application.Usage(context.Background())
+	if err != nil {
+		t.Fatalf("Usage() error = %v", err)
+	}
+	var report protocol.UsageReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("quota calls = %d, want 1 fetch for the shared account", calls)
+	}
+	if strings.Contains(report.Text, "advisor quota") {
+		t.Fatalf("Usage() text has a duplicate advisor quota:\n%s", report.Text)
+	}
+	if !strings.Contains(report.Text, "quota (GLM Coding Plan pro)") {
+		t.Fatalf("Usage() text misses the main quota:\n%s", report.Text)
+	}
+}
+
 // writeZaiCatalog replaces the fixture catalog with one zai model whose
 // endpoint is the test server.
 func writeZaiCatalog(t *testing.T, root, baseURL string) {

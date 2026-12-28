@@ -41,6 +41,11 @@ func (a *App) Usage(ctx context.Context) (json.RawMessage, error) {
 	if advisor != nil {
 		b.WriteString("\nAdvisor\n")
 		b.WriteString("  " + advisorLine(advisor) + "\n")
+		if q := advisorQuotaLines(ctx, a.current(), advisor, a.Agent.Model()); len(q) > 0 {
+			for _, line := range q {
+				b.WriteString(line + "\n")
+			}
+		}
 	}
 	if q := quotaLines(ctx, a.Agent.Model()); len(q) > 0 {
 		b.WriteString("\n")
@@ -188,22 +193,42 @@ func formatCount(n int) string {
 // that goes wrong becomes one line of the report, never a command failure:
 // the session totals stay useful without the account quota.
 func quotaLines(ctx context.Context, model provider.Model) []string {
+	return quotaLinesLabel(ctx, model, "", "")
+}
+
+// advisorQuotaLines fetch the quota of the advisor's own model, when it is a
+// cloud model with a known quota endpoint. A model on the same endpoint and
+// key as the main one is skipped: the main quota below already covers the
+// same account, even when the advisor model has a different id.
+func advisorQuotaLines(ctx context.Context, proj *project, advisor *protocol.AdvisorUsage, main provider.Model) []string {
+	if proj == nil || advisor.Model == "" {
+		return nil
+	}
+	model, ok := proj.catalog.Get(advisor.Model)
+	if !ok {
+		return nil
+	}
+	if model.BaseURL == main.BaseURL && model.APIKey == main.APIKey {
+		return nil
+	}
+	return quotaLinesLabel(ctx, model, "advisor ", "  ")
+}
+
+func quotaLinesLabel(ctx context.Context, model provider.Model, label, indent string) []string {
 	if !provider.QuotaSupported(model) {
 		return nil
 	}
-
 	report, err := provider.Quota(ctx, model)
 	if err != nil {
-		return []string{"quota: unavailable (" + err.Error() + ")"}
+		return []string{indent + label + "quota: unavailable (" + err.Error() + ")"}
 	}
-
-	head := "quota (GLM Coding Plan"
+	head := indent + label + "quota (GLM Coding Plan"
 	if report.Plan != "" {
 		head += " " + report.Plan
 	}
 	lines := []string{head + ")"}
 	for _, limit := range report.Limits {
-		lines = append(lines, "  "+quotaLine(limit))
+		lines = append(lines, indent+"  "+quotaLine(limit))
 	}
 	return lines
 }
