@@ -12,12 +12,14 @@ function fillModelSelect(models) {
     select.appendChild(option);
   });
   if (currentModel) select.value = currentModel;
-  select.onchange = () => command("set_model", { model: select.value }).then((r) => {
+  // The field clips a long model id, so the tooltip carries it whole.
+  select.title = select.value || "";
+  select.onchange = () => { select.title = select.value; command("set_model", { model: select.value }).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
     // The state read is the source of the running model, so the pick is
     // re-marked from it after the change lands.
     refreshState();
-  });
+  }); };
 }
 
 // fillEffortSelect fills the reasoning-effort pick of the readout. The empty

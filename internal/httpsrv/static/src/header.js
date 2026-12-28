@@ -179,7 +179,10 @@ function refreshState() {
 // leaves the pick of the last building alone.
 function paintModelSelect() {
   const select = $("modelSelect");
-  if (select && currentModel) select.value = currentModel;
+  if (select && currentModel) {
+    select.value = currentModel;
+    select.title = currentModel;
+  }
 }
 
 function loadCommands() {

@@ -819,6 +819,16 @@ func TestPageShipsTheSheet(t *testing.T) {
 		// The rail starts the project at its edge and puts the agent's own marks -
 		// the request and the sheet - on a line under the sheets of the window.
 		"header .brand .dot { display: none; }",
+		// The model pick shrinks inside the rail instead of sticking past it:
+		// a long model id clips in the field and the tooltip carries it whole.
+		"#model select { flex: 1 1 auto; min-width: 0; max-width: none; font: 12px/1.5 var(--mono); padding: 2px 6px; text-overflow: ellipsis; }",
+		"header #model { width: 100%; }",
+		`select.title = select.value || "";`,
+		// The header groups are clamped to the rail: a flex item sized by its
+		// content (a long model id, a project name) must not push past the
+		// rail edge, the way the project field used to.
+		"flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; max-width: 100%;",
+		"header .brand-title { display: flex; align-items: center; min-width: 0; max-width: 100%; }",
 		"header .tools-main, header .tools-aux { display: flex; gap: 6px; }",
 		`<span class="tools-aux">`,
 		// Both voices of the transcript wash by a gradient, each in its own hue.

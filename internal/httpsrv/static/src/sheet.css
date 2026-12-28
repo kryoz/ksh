@@ -417,11 +417,15 @@ dialog#modal::backdrop { background: var(--backdrop); }
    failure, the way the TUI paints it. */
 #modal .edit .prose.err { color: var(--err); background: var(--fill-err); }
 /* The model pick of the readout: the model rides one line, the effort pick and
-   the mark that saves the pick as the default ride the line under it. */
-#model { display: inline-flex; flex-direction: column; gap: 2px; align-items: stretch; }
-#model .model-row { display: inline-flex; gap: 6px; align-items: center; }
-#model select { max-width: 220px; font: 12px/1.5 var(--mono); padding: 2px 6px; }
-#model select#effortSelect { max-width: 140px; }
+/* The model pick of the readout: the model rides one line, the effort pick and
+   the mark that saves the pick as the default ride the line under it. A select
+   takes the width the row leaves it and shrinks instead of sticking past the
+   rail: a long model id clips inside the field, and the title of the pick
+   carries it whole. */
+#model { display: inline-flex; flex-direction: column; gap: 2px; align-items: stretch; max-width: 100%; min-width: 0; }
+#model .model-row { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
+#model select { flex: 1 1 auto; min-width: 0; max-width: none; font: 12px/1.5 var(--mono); padding: 2px 6px; text-overflow: ellipsis; }
+#model #modelSave { flex: 0 0 auto; }
 /* The session picker: one row per session file, the title is its first line and
    the facts line is what a picker shows. The active row is the open session, and
    every row carries the mark that removes it. */
@@ -986,22 +990,25 @@ header .prompt-pick #style { flex: 0 0 auto; }
   /* The session block stands off the top of the rail and off the tools under it:
      the two blocks of the rail read as two blocks, not as one grid of marks. */
   header .brand {
-    flex-direction: column; align-items: stretch; gap: 6px; min-width: 0;
+    flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; max-width: 100%;
     margin: 8px 0 16px;
   }
   /* The rail names the run at its foot - the spinner and the status line - so the
      dot by the project is a second copy of that fact: it goes, and the field of
      the project starts at the edge of the rail, not behind it. */
   header .brand .dot { display: none; }
-  header .brand-title { display: flex; align-items: center; min-width: 0; }
+  header .brand-title { display: flex; align-items: center; min-width: 0; max-width: 100%; }
   header .brand-marks { display: flex; gap: 6px; }
   /* The tools are two lines too: the sheets the window opens, and the pair that
      looks at the agent itself - the request and the sheet - under them. */
-  header .tools { flex-direction: column; align-items: flex-start; gap: 6px; }
+  header .tools { flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; max-width: 100%; }
   header .tools-main, header .tools-aux { display: flex; gap: 6px; }
   header .readout {
-    flex-direction: column; align-items: flex-start; gap: 4px; margin-top: auto;
+    flex-direction: column; align-items: flex-start; gap: 4px; margin-top: auto; min-width: 0; max-width: 100%;
   }
+  /* The model block takes the rail width, so a long model id shrinks inside
+     its field instead of sizing the block past the rail. */
+  header #model { width: 100%; }
   header .state {
     max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   }
