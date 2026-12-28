@@ -351,16 +351,19 @@ func isReadOnlyGit(command string) bool {
 	switch fields[1] {
 	case "status", "rev-parse", "ls-files", "cat-file":
 		return true
-	case "log":
-		// -p shows patches, and patches run textconv drivers from
-		// .gitattributes; a plain log only lists commits.
+	case "log", "diff", "show":
+		// Patches run textconv drivers from .gitattributes, so a patch form
+		// is read-only only with --no-textconv; a plain log lists commits.
+		hasNoTextconv := false
 		for _, arg := range fields[2:] {
-			if arg == "-p" || arg == "--patch" ||
-				strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'p') {
-				return false
+			if arg == "--no-textconv" {
+				hasNoTextconv = true
 			}
 		}
-		return true
+		if fields[1] == "log" && !hasPatchForm(fields[2:]) {
+			return true
+		}
+		return hasNoTextconv
 	case "branch":
 		// Only the listing form: a positional name creates a ref, -f
 		// force-resets, so any arg but a display flag asks.
@@ -372,6 +375,29 @@ func isReadOnlyGit(command string) bool {
 			}
 		}
 		return true
+	}
+	return false
+}
+
+// hasPatchForm reports whether a log call shows patches: -p and its synonyms
+// (-u, --patch-with-raw, --patch-with-stat, -m/--diff-merges), including
+// bundled short flags.
+func hasPatchForm(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "-p", "-u", "--patch", "--patch-with-raw", "--patch-with-stat", "--diff-merges", "-m", "--diff-merges=first-parent":
+			return true
+		}
+		if strings.HasPrefix(arg, "--patch-with-") || strings.HasPrefix(arg, "--diff-merges=") {
+			return true
+		}
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
+			for _, r := range arg[1:] {
+				if r == 'p' || r == 'u' || r == 'm' {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
