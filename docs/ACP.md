@@ -126,11 +126,14 @@ authMethods: []
 
 Гейт оборачивает только мутирующие инструменты: `bash`, `write`, `edit`,
 `replace_match`, `insert`, `undo_last_change`. Остальные выполняются без вопроса.
+Read-only `bash` (whitelist git) не спрашивает, все прочие мутации — включая
+записи внутри проекта — спрашивают.
 
 Перед выполнением агент отправляет `session/request_permission` с `toolCall`
 (имя, аргументы, путь или команда) и опциями `allow_once`, `allow_always`,
 `reject_once`, `reject_always`; для вызовов с путём ещё `allow_directory` и
 `reject_directory` — по родительской директории, для любого инструмента пути.
+Для `bash` `allow_always`/`reject_always` действует только на точную команду.
 `cancelled`. При `reject_once` и `reject_always` инструмент не выполняется, в
 результат хода пишется отказ — инвариант «каждый вызов получает результат»
 сохраняется. При отмене хода клиент обязан ответить `cancelled`.

@@ -276,6 +276,41 @@ func TestGateDirectoryDecision(t *testing.T) {
 	}
 }
 
+func TestGateBashReadOnlyAndPerCommandAlways(t *testing.T) {
+	t.Parallel()
+	gate := NewGate()
+	gate.SetRoot(t.TempDir())
+	base := &stubTool{name: "bash"}
+	tool := gate.Decorate(base).(*gatedTool)
+
+	// A read-only git command runs with no client bound, like in the web gate.
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"git status"}`), nil); err != nil {
+		t.Fatalf("read-only bash: %v", err)
+	}
+	if base.ran != 1 {
+		t.Fatalf("read-only bash ran %d times, want 1", base.ran)
+	}
+
+	// An always grant for one command does not whitelist another.
+	transport := &scriptedTransport{outcomes: []permissionOutcome{
+		{Outcome: outcomeSelected, OptionID: optionAllowAlways},
+		{Outcome: outcomeSelected, OptionID: optionAllowOnce},
+	}}
+	gate.bind(transport)
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"ls"}`), nil); err != nil {
+		t.Fatalf("ls: %v", err)
+	}
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"ls"}`), nil); err != nil {
+		t.Fatalf("ls again: %v", err)
+	}
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"rm -rf /"}`), nil); err != nil {
+		t.Fatalf("rm: %v", err)
+	}
+	if transport.asked != 2 {
+		t.Fatalf("asked %d times, want the second command to ask again", transport.asked)
+	}
+}
+
 func TestTitleArgsCoverEveryGatedTool(t *testing.T) {
 	t.Parallel()
 

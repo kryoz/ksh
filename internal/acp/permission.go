@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/kryoz/ksh/internal/tools"
-	"path/filepath"
 	"sync"
 )
 
@@ -88,40 +87,15 @@ func (g *Gate) unbind() {
 	g.transport = nil
 }
 
-// askKey is the memory key of a call: the tool name, plus the resolved path
-// for an outside write, so an always grant for one outside file does not lift
-// the bound for every other path.
+// askKey is the memory key of a call: the shared rule of
+// tools.PermissionKey, so a bash grant stays on its exact command.
 func (g *Gate) askKey(name string, args json.RawMessage) string {
-	var fields struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(args, &fields); err != nil || fields.Path == "" {
-		return name
-	}
-	if _, err := tools.SafePath(context.Background(), g.root, fields.Path); err == nil {
-		return name
-	}
-	if resolved, err := tools.ResolvePath(g.root, fields.Path); err == nil {
-		return name + "\x00" + resolved
-	}
-	return name
+	return tools.PermissionKey(name, args, g.root)
 }
 
-// dirKeyFor is the memory key of the parent directory of a call's path, so a
-// directory decision covers every later write under that directory, for any
-// path tool. Empty when the call carries no resolvable path.
+// dirKeyFor is the shared directory key of tools.PermissionDirKey.
 func (g *Gate) dirKeyFor(args json.RawMessage) string {
-	var fields struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(args, &fields); err != nil || fields.Path == "" {
-		return ""
-	}
-	resolved, err := tools.ResolvePath(g.root, fields.Path)
-	if err != nil {
-		return ""
-	}
-	return "dir\x00" + filepath.Dir(resolved)
+	return tools.PermissionDirKey(args, g.root)
 }
 
 // hasPathArg reports whether a call carries a path, and so can be approved for
@@ -152,8 +126,8 @@ func permissionOptionsFor(args json.RawMessage) []permissionOption {
 }
 
 // ask puts the question to the bound client and reads the option it chose.
-// decision the client made always answers the next call of the same tool
-// without a question.
+// A decision the client made always answers the next call of the same
+// command or path without a question.
 func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool, error) {
 	key := g.askKey(name, args)
 	dirKey := g.dirKeyFor(args)
@@ -173,7 +147,6 @@ func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool
 	if transport == nil {
 		return false, errors.New("no client is connected to answer the permission request")
 	}
-
 	outcome, err := transport.requestPermission(ctx, name, args)
 	if err != nil {
 		return false, fmt.Errorf("asking the client for permission: %w", err)
@@ -181,7 +154,6 @@ func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool
 	switch {
 	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionAllowAlways:
 		g.remember(key, true)
-
 		return true, nil
 	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionRejectAlways:
 		g.remember(key, false)
@@ -200,7 +172,6 @@ func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool
 	// Only an explicit allow_once runs the tool. A cancelled question, an
 	// unknown option id or a refusal all leave it unrun.
 	allowed = outcome.Outcome == outcomeSelected && outcome.OptionID == optionAllowOnce
-
 	return allowed, nil
 }
 
@@ -237,6 +208,18 @@ func (t *gatedTool) Schema() json.RawMessage { return t.tool.Schema() }
 // the tool runs only on allow_once. A refusal is a tool result like any other,
 // so every call the model asked for still gets its result.
 func (t *gatedTool) Execute(ctx context.Context, args json.RawMessage, emit func(chunk string)) (tools.Result, error) {
+	// Unlike the web gate, the editor gate asks for every mutation, inside
+	// the project included: that is its main value. Only a read-only bash
+	// command runs without a question, the shared classification of
+	// tools.IsReadOnlyBash, so a git status does not ask here either.
+	if t.tool.Name() == "bash" {
+		var fields struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(args, &fields); err == nil && tools.IsReadOnlyBash(fields.Command) {
+			return t.tool.Execute(ctx, args, emit)
+		}
+	}
 	allowed, err := t.gate.ask(ctx, t.tool.Name(), args)
 	if err != nil {
 		if ctx.Err() != nil {

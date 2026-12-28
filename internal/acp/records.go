@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"strconv"
+
+	"github.com/kryoz/ksh/internal/protocol"
 )
 
 // JSON-RPC 2.0 error codes the adapter answers with.
@@ -86,12 +88,12 @@ const (
 
 // Permission option kinds and outcome shapes.
 const (
-	optionAllowOnce       = "allow_once"
-	optionRejectOnce      = "reject_once"
-	optionAllowAlways     = "allow_always"
-	optionRejectAlways    = "reject_always"
-	optionAllowDirectory  = "allow_directory"
-	optionRejectDirectory = "reject_directory"
+	optionAllowOnce       = protocol.DecisionAllowOnce
+	optionRejectOnce      = protocol.DecisionRejectOnce
+	optionAllowAlways     = protocol.DecisionAllowAlways
+	optionRejectAlways    = protocol.DecisionRejectAlways
+	optionAllowDirectory  = protocol.DecisionAllowDirectory
+	optionRejectDirectory = protocol.DecisionRejectDirectory
 	outcomeSelected       = "selected"
 	outcomeCancelled      = "cancelled"
 )

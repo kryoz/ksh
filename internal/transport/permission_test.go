@@ -330,7 +330,7 @@ func TestGateNeedsAsk(t *testing.T) {
 	}
 }
 
-func TestIsReadOnlyGit(t *testing.T) {
+func TestIsReadOnlyBash(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		command string
@@ -362,12 +362,14 @@ func TestIsReadOnlyGit(t *testing.T) {
 		{command: "git status && git commit", want: false},
 		{command: "git commit -m x", want: false},
 		{command: "ls", want: false},
+		{command: "git status\nrm -rf /", want: false},
+		{command: "git status\r\nrm -rf /", want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.command, func(t *testing.T) {
 			t.Parallel()
-			if got := isReadOnlyGit(tc.command); got != tc.want {
-				t.Fatalf("isReadOnlyGit(%q) = %v, want %v", tc.command, got, tc.want)
+			if got := tools.IsReadOnlyBash(tc.command); got != tc.want {
+				t.Fatalf("IsReadOnlyBash(%q) = %v, want %v", tc.command, got, tc.want)
 			}
 		})
 	}
