@@ -178,7 +178,9 @@ function chip(kind, title, key, label, type, into) {
   let labeled = false;
   node.className = base;
   node.title = title;
-  node.appendChild(icon(kind));
+  const iconEl = icon(kind);
+  let iconKind = kind;
+  node.appendChild(iconEl);
   const state = document.createElement("span");
   state.className = "state";
   node.appendChild(state);
@@ -238,6 +240,14 @@ function chip(kind, title, key, label, type, into) {
       base = "chip" + (cls ? " " + cls : "");
       paint();
     },
+    // setIcon swaps the mark when the arguments name a different kind than the
+    // chip opened with: a read whose path has not arrived yet opens as a file
+    // and becomes a skill once the path names SKILL.md.
+    setIcon(next) {
+      if (!next || next === iconKind || !ICONS[next]) return;
+      iconKind = next;
+      iconEl.firstChild.setAttribute("d", ICONS[next]);
+    },
     grow(chunk) {
       const data = full.get(key);
       if (!data) return;
@@ -272,6 +282,7 @@ function chip(kind, title, key, label, type, into) {
       node.title = face.title;
       this.setLabel(face.label);
       this.type(chipColor(name, argsText));
+      this.setIcon(chipMark(name, argsText));
       state.textContent = sizeText(Number(bytes) || 0);
       this.mark("forming");
     },
@@ -284,6 +295,7 @@ function chip(kind, title, key, label, type, into) {
       node.title = face.title;
       this.setLabel(face.label);
       this.type(chipColor(name, argsText));
+      this.setIcon(chipMark(name, argsText));
       // The size of the arguments stays on the face: a call that starts must not
       // lose the volume the reader watched grow, and the result takes it over.
       state.textContent = sizeText(String(argsText || "").length);
@@ -308,12 +320,19 @@ function toolChip(id, name, args, into) {
   // A tool the page does not list is an MCP call: its own mark and family,
   // so it does not read as a plain unknown tool. A read of a skill file takes the
   // mark of the format: the chip says a procedure was picked, not a file.
-  const mark = skillOf(name, argsText) ? "book" : TOOL_ICON[name];
+  const mark = chipMark(name, argsText);
   const made = chip(mark || "plug", face.title, payload(face.title, argsText, name),
     face.label, mark ? chipColor(name, argsText) : "mcp", into);
   made.mark("running");
 
   return made;
+}
+
+// chipMark is the icon of a call: a read of a skill file takes the skill mark,
+// every other call its tool mark. A forming chip opens before its path has
+// arrived, so form and settle re-ask it as the arguments grow.
+function chipMark(name, argsText) {
+  return skillOf(name, argsText) ? "cap" : TOOL_ICON[name];
 }
 
 // skillOf is the skill a call reads, named the way the catalog names it: a read

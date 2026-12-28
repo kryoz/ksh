@@ -57,6 +57,9 @@ const ICONS = {
   tab: "M9 9h11v11H9zM4 15V4h11",
   plus: "M12 5v14M5 12h14",
   book: "M12 6C9.8 4.6 6.6 4 4 4v13c2.6 0 5.8.6 8 2 2.2-1.4 5.4-2 8-2V4c-2.6 0-5.8.6-8 2zM12 6v13",
+  // The skill mark: a graduation cap, knowledge rather than a file, so a
+  // picked skill does not read as a plain read.
+  cap: "M22 10v6M2 10l10-5 10 5-10 5zM6 12.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-3.5",
   history: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2",
   bug: "M8 8a4 4 0 0 1 4-4h1a4 4 0 0 1 4 4v3a4.5 4.5 0 0 1-9 0zM12 8v9M3.5 10h2.5M18 10h2.5M4 17l2.5-1.5M17.5 15.5L20 17M5.5 4.5L8 6.5M18.5 4.5L16 6.5",
   up: "M12 19V5M5 12l7-7 7 7",
