@@ -1077,6 +1077,7 @@ header .prompt-pick #style { flex: 0 0 auto; }
     <span class="tools-main">
       <button id="memoryBtn" class="icon" title="Project memory" aria-label="Project memory"></button>
       <button id="skillsBtn" class="icon" title="Skills" aria-label="Skills"></button>
+      <button id="advisorBtn" class="icon" title="advisor: off" aria-label="toggle advisor" aria-pressed="false"></button>
       <button id="approvalBtn" class="icon" title="Calls waiting for your approval"
               aria-label="Calls waiting for your approval" hidden></button>
     </span>
@@ -1199,6 +1200,7 @@ const ICONS = {
   trash: "M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6",
   sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4",
   moon: "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z",
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   auto: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18M12 3a9 9 0 0 1 0 18",
   folder: "M3 6h6l2 2h10v11H3z",
   // The git branch mark, drawn on the 24x24 grid the rest of the set uses: two nodes
@@ -4939,6 +4941,7 @@ function runSlash(line) {
     case "delete-all": deleteAllSessions(); break;
     case "abort": command("abort").then(refreshState); break;
     case "usage": command("usage").then(done); break;
+    case "advisor": command("advisor", { action: args || "toggle" }).then((r) => { done(r); if (r.success) paintAdvisor(r.data); }); break;
     case "help": report("/help", slash.map((s) => "/" + s.name + (s.args ? " " + s.args : "") + " - " + s.help).join("\n")); break;
     case "quit": meta("close this tab to quit"); break;
     default: meta("/" + name + " is not wired in this client");
@@ -5756,8 +5759,37 @@ function refreshRail() {
     if (gen !== railGen || !settings.success) return;
     templateRow(settings.data);
     paintStyle(settings.data.style);
+    paintAdvisor(settings.data.advisor);
     fillEffortSelect(settings.data);
     if (models.success) fillModelSelect(models.data || []);
+  });
+}
+
+// paintAdvisor paints the tools-main advisor mark for the state the server
+// runs: on is pressed, off is not, and the title names the model it watches
+// with. The choice is a project setting, so a reload paints what the project
+// saved, not what this tab last picked.
+function paintAdvisor(advisor) {
+  const mark = $("advisorBtn");
+  if (!mark) return;
+  const enabled = !!(advisor && advisor.enabled);
+  const model = (advisor && advisor.model) || "";
+  mark.setAttribute("aria-pressed", String(enabled));
+  mark.classList.toggle("on", enabled);
+  mark.title = enabled
+    ? "advisor: on" + (model ? " (" + model + ")" : "") + " - click to turn off"
+    : "advisor: off" + (model ? " (" + model + ")" : "") + " - click to turn on";
+  mark.setAttribute("aria-label", mark.title);
+}
+
+// toggleAdvisor flips the advisor and repaints from the answer: the server
+// stores the choice in the project config, so a refused toggle (no model
+// configured) says so instead of repainting a state that did not land.
+function toggleAdvisor() {
+  command("advisor", { action: "toggle" }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    paintAdvisor(r.data);
+    meta("advisor: " + (r.data.enabled ? "on (" + (r.data.model || "") + ")" : "off") + " (saved to the project config)");
   });
 }
 // templateRow builds the system prompt pick of the rail: the built-in
@@ -6022,6 +6054,10 @@ $("memoryBtn").appendChild(icon("brain"));
 // The skills of the project are a mark too: the book is the mark a skill carries
 // on its chip and on its card.
 $("skillsBtn").appendChild(icon("book"));
+// The advisor is a second pair of eyes on the main agent: the eye mark toggles
+// it, and the choice is saved to the project config, so it survives a restart.
+$("advisorBtn").appendChild(icon("eye"));
+$("advisorBtn").onclick = toggleAdvisor;
 // The changed-files mark is the diff of the working tree against HEAD, and
 // its bubble counts what differs.
 $("changedBtn").appendChild(icon("diff"));
@@ -6240,6 +6276,9 @@ function apply(event) {
       // The agent is waiting on this window: nothing runs until the answer
       // lands, so the modal opens over whatever the reader was doing.
       showPermission(data);
+      break;
+    case "advisor_note":
+      meta("advisor [" + data.severity + "] " + data.note + " (" + data.delivered + ")", data.severity === "blocker" ? "error" : "");
       break;
     case "permission_settled":
       settlePermission(data);

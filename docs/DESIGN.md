@@ -186,6 +186,7 @@ internal/mcp/        MCP-клиент по stdio: handshake, tools/list, tools/c
 internal/skills/     навыки: каталог SKILL.md в слой tooling
 internal/web/        поиск SearXNG, страница, guard на приватные адреса
 internal/child/      дочерние прогоны: роли research и todoist
+internal/advisor/    фоновый ревьюер: watcher дельты, emission guard, доставка по severity
 internal/rtk/        перекоманда через rtk rewrite, компакция вывода, метрики
 internal/deps/       внешние программы машины: таблица, проба PATH, установка
 internal/blackhole/  детерминированная компакция сессии + recall по сырой истории

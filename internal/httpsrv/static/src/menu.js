@@ -81,8 +81,37 @@ function refreshRail() {
     if (gen !== railGen || !settings.success) return;
     templateRow(settings.data);
     paintStyle(settings.data.style);
+    paintAdvisor(settings.data.advisor);
     fillEffortSelect(settings.data);
     if (models.success) fillModelSelect(models.data || []);
+  });
+}
+
+// paintAdvisor paints the tools-main advisor mark for the state the server
+// runs: on is pressed, off is not, and the title names the model it watches
+// with. The choice is a project setting, so a reload paints what the project
+// saved, not what this tab last picked.
+function paintAdvisor(advisor) {
+  const mark = $("advisorBtn");
+  if (!mark) return;
+  const enabled = !!(advisor && advisor.enabled);
+  const model = (advisor && advisor.model) || "";
+  mark.setAttribute("aria-pressed", String(enabled));
+  mark.classList.toggle("on", enabled);
+  mark.title = enabled
+    ? "advisor: on" + (model ? " (" + model + ")" : "") + " - click to turn off"
+    : "advisor: off" + (model ? " (" + model + ")" : "") + " - click to turn on";
+  mark.setAttribute("aria-label", mark.title);
+}
+
+// toggleAdvisor flips the advisor and repaints from the answer: the server
+// stores the choice in the project config, so a refused toggle (no model
+// configured) says so instead of repainting a state that did not land.
+function toggleAdvisor() {
+  command("advisor", { action: "toggle" }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    paintAdvisor(r.data);
+    meta("advisor: " + (r.data.enabled ? "on (" + (r.data.model || "") + ")" : "off") + " (saved to the project config)");
   });
 }
 // templateRow builds the system prompt pick of the rail: the built-in

@@ -146,6 +146,13 @@ type Config struct {
 	// can show them. Nil, or a provider type with no speed endpoint, means the
 	// agent sends no speed report.
 	Speed SpeedProbe
+	// OnTurnEnd is called after a turn completes: the assistant message and
+	// the tool results are already appended to the session. willContinue is
+	// true when the loop is about to make another model call, and false on
+	// the final answer. Nil keeps the run silent. The hook must not block the
+	// run: it hands the turn boundary to whoever watches, and that side
+	// queues the work.
+	OnTurnEnd func(willContinue bool)
 }
 
 // ProjectParts is the set of agent parts a project directory owns: its session
@@ -202,6 +209,14 @@ type Agent struct {
 	followUps []queued
 	usage     provider.Usage
 	speed     provider.Speed
+	// aborted marks a run the user stopped with Abort. It persists until the
+	// next run starts, so a watcher that delivers a note after the run has
+	// settled knows the run was cut short and must not auto-resume it.
+	aborted bool
+	// pendingTailNotes are one-shot tail notes queued from another goroutine
+	// (the advisor). buildPlan drains them into the next request. Guarded by
+	// mu, unlike pendingTail which only the run goroutine touches.
+	pendingTailNotes []string
 	// pending is a project swap queued while a turn runs: the request in
 	// flight keeps the parts it compiled with, and the swap lands when the run
 	// ends. Guarded by mu.
@@ -292,6 +307,7 @@ func (a *Agent) PromptImages(ctx context.Context, text string, images []provider
 		return nil
 	}
 	a.running = true
+	a.aborted = false
 	runCtx, cancel := context.WithCancel(ctx)
 	a.cancel = cancel
 	a.mu.Unlock()
@@ -340,10 +356,60 @@ func (a *Agent) FollowUpImages(text string, images []provider.Image) bool {
 func (a *Agent) Abort() {
 	a.mu.Lock()
 	cancel := a.cancel
+	if cancel != nil {
+		a.aborted = true
+	}
 	a.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// InjectTail queues a one-shot tail note for the next request. The note rides
+// the volatile tail only: it is not persisted to the session, and a note
+// queued while the agent is idle waits for the next prompt. The advisor uses
+// it for notes that must not interrupt the run.
+func (a *Agent) InjectTail(note string) {
+	if note == "" {
+		return
+	}
+	a.mu.Lock()
+	a.pendingTailNotes = append(a.pendingTailNotes, note)
+	a.mu.Unlock()
+}
+
+// drainTailNotes takes the queued one-shot tail notes, oldest first.
+func (a *Agent) drainTailNotes() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	notes := a.pendingTailNotes
+	a.pendingTailNotes = nil
+	return notes
+}
+
+// Running reports whether a run is in progress.
+func (a *Agent) Running() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running
+}
+
+// Aborted reports whether the last run was stopped by Abort and no new run
+// has started since. A watcher delivering a note after an abort must not
+// auto-resume the stopped run.
+func (a *Agent) Aborted() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.aborted
+}
+
+// SetTurnEndHook installs the OnTurnEnd callback of a watcher built after the
+// agent. It is called while the agent is idle: a hook set under a running
+// turn would miss the turn boundary it is meant to catch.
+func (a *Agent) SetTurnEndHook(hook func(willContinue bool)) {
+	a.mu.Lock()
+	a.cfg.OnTurnEnd = hook
+	a.mu.Unlock()
 }
 
 // SetModel switches the model, records the change and emits model_change.
@@ -508,7 +574,7 @@ func (a *Agent) PublishReport() {
 // Preview compiles the request for the current session and runs the
 // pre-flight analyzer without calling the model. It backs analyze_request.
 func (a *Agent) Preview() (json.RawMessage, string, error) {
-	plan, err := a.buildPlan()
+	plan, err := a.buildPlanNoDrain()
 	if err != nil {
 		return nil, "", fmt.Errorf("compiling request: %w", err)
 	}
@@ -663,7 +729,17 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 		a.recordUsage(plan, usage)
 		a.emit(protocol.EventTurnEnd, protocol.TurnEndData{StopReason: stop, Usage: usagePayload(usage)})
 		a.emit(protocol.EventCacheReport, protocol.CacheReportData{Usage: usagePayload(usage)})
-
+		if a.cfg.OnTurnEnd != nil {
+			willContinue := len(calls) > 0 && !cut
+			if !willContinue && !cut && len(calls) == 0 {
+				// A pending steer, a completion note or a retry for an empty
+				// answer all start another model call, so the turn is not
+				// final even with no tool calls.
+				willContinue = a.pendingSteers() || a.completionNote(assistant.Content) != "" ||
+					(strings.TrimSpace(assistant.Content) == "" && emptyAnswers < emptyAnswerRetries)
+			}
+			a.cfg.OnTurnEnd(willContinue)
+		}
 		if cut {
 			break
 		}
@@ -1022,10 +1098,23 @@ func (a *Agent) runTool(ctx context.Context, call provider.ToolCall) tools.Resul
 }
 
 func (a *Agent) buildPlan() (prompt.Plan, error) {
+	return a.buildPlanDrain(true)
+}
+
+func (a *Agent) buildPlanNoDrain() (prompt.Plan, error) {
+	return a.buildPlanDrain(false)
+}
+
+func (a *Agent) buildPlanDrain(drain bool) (prompt.Plan, error) {
 	// A note the loop left for this request outranks the standing tail: it is
 	// the answer to what the model just did, the standing tail is not.
 	tail := a.pendingTail
-	a.pendingTail = ""
+	if drain {
+		a.pendingTail = ""
+		if injected := a.drainTailNotes(); len(injected) > 0 {
+			tail = joinTail(tail, strings.Join(injected, "\n\n"))
+		}
+	}
 	if tail == "" && a.cfg.Tail != nil {
 		tail = a.cfg.Tail()
 	}

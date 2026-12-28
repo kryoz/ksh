@@ -60,6 +60,10 @@ $("memoryBtn").appendChild(icon("brain"));
 // The skills of the project are a mark too: the book is the mark a skill carries
 // on its chip and on its card.
 $("skillsBtn").appendChild(icon("book"));
+// The advisor is a second pair of eyes on the main agent: the eye mark toggles
+// it, and the choice is saved to the project config, so it survives a restart.
+$("advisorBtn").appendChild(icon("eye"));
+$("advisorBtn").onclick = toggleAdvisor;
 // The changed-files mark is the diff of the working tree against HEAD, and
 // its bubble counts what differs.
 $("changedBtn").appendChild(icon("diff"));

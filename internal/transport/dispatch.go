@@ -62,6 +62,12 @@ type Researcher interface {
 	Research(ctx context.Context, goal, scope, report string, emit func(string)) (json.RawMessage, error)
 }
 
+// AdvisorControl answers the /advisor command: on, off, toggle and status.
+// It is the app's method, injected so the transport does not import the app.
+type AdvisorControl interface {
+	Advisor(action, model string) (json.RawMessage, error)
+}
+
 // SkillReporter answers the /skills command: the skills of the open project.
 // It is the app's method, injected so the transport does not import the app.
 type SkillReporter interface {
@@ -125,6 +131,7 @@ type Deps struct {
 	RTK      RTKReporter
 	Doctor   DoctorReporter
 	Research Researcher
+	Advisor  AdvisorControl
 	Compact  Compactor
 	Files    FileLister
 	Project  ProjectSwitcher
@@ -241,6 +248,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.doctor(ctx, cmd)
 	case protocol.CmdResearch:
 		return d.runResearch(ctx, cmd, sink)
+	case protocol.CmdAdvisor:
+		return d.advisor(ctx, cmd)
 	case protocol.CmdSkills:
 		return d.skills(ctx, cmd)
 	case protocol.CmdUsage:
@@ -469,7 +478,14 @@ func (d *Dispatcher) analyze() (any, string, string) {
 }
 
 func (d *Dispatcher) commands() any {
-	models := d.deps.Catalog.List()
+	var toolNames []string
+	if d.deps.Agent != nil {
+		toolNames = d.deps.Agent.Tools().Names()
+	}
+	var models []provider.Model
+	if d.deps.Catalog != nil {
+		models = d.deps.Catalog.List()
+	}
 	ids := make([]string, 0, len(models))
 	for _, model := range models {
 		ids = append(ids, model.ID)
@@ -485,10 +501,11 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdMemoryReview,
 			protocol.CmdSkills, protocol.CmdUsage, protocol.CmdAnswerPermission,
 			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
+			protocol.CmdAdvisor,
 			protocol.CmdResumeSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
 		},
 		"slash":  protocol.SlashCommands(),
-		"tools":  d.deps.Agent.Tools().Names(),
+		"tools":  toolNames,
 		"models": ids,
 	}
 }
@@ -639,7 +656,13 @@ func (d *Dispatcher) settings() (any, string, string) {
 	}
 	language, languages := d.deps.Settings.Lang()
 	style, styles := d.deps.Settings.Style()
-
+	advisorState := map[string]any{"enabled": false, "model": "", "state": "disabled"}
+	if advisorStateProvider, ok := d.deps.Settings.(interface {
+		AdvisorState() (bool, string, string)
+	}); ok {
+		enabled, model, state := advisorStateProvider.AdvisorState()
+		advisorState = map[string]any{"enabled": enabled, "model": model, "state": state}
+	}
 	return map[string]any{
 		"language":  language,
 		"languages": languages,
@@ -647,6 +670,7 @@ func (d *Dispatcher) settings() (any, string, string) {
 		"styles":    styles,
 		"effort":    d.deps.Agent.Model().ReasoningEffort,
 		"efforts":   provider.Efforts(),
+		"advisor":   advisorState,
 	}, "", ""
 }
 
@@ -887,6 +911,24 @@ func (d *Dispatcher) doctor(ctx context.Context, cmd protocol.Command) (any, str
 // runResearch answers the research command: one child run, one report. The run
 // is synchronous: the caller waits for the report, and cancelling the command
 // context kills the child.
+// advisor answers the /advisor command: on, off, toggle or status. An empty
+// action toggles, so a bare /advisor from a client flips the reviewer.
+func (d *Dispatcher) advisor(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	if d.deps.Advisor == nil {
+		return nil, "unsupported", "advisor is not available in this server"
+	}
+	var params protocol.AdvisorParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+	report, err := d.deps.Advisor.Advisor(params.Action, params.Model)
+	if err != nil {
+		return nil, "advisor_failed", err.Error()
+	}
+	return json.RawMessage(report), "", ""
+}
 func (d *Dispatcher) runResearch(ctx context.Context, cmd protocol.Command, sink EventSink) (any, string, string) {
 	if d.deps.Research == nil {
 		return nil, "unsupported", "the research mode is not active in this server"

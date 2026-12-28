@@ -37,6 +37,8 @@ const (
 	CmdRTK = "rtk"
 	// CmdResearch starts one research run: a child agent on its own context.
 	CmdResearch = "research"
+	// CmdAdvisor toggles or reports the background reviewer: on, off, status.
+	CmdAdvisor = "advisor"
 	// CmdListProjects lists the directories a client can pick as the project.
 	CmdListProjects = "list_projects"
 	// CmdSetProject switches the running agent to another project directory: the
@@ -127,6 +129,9 @@ const (
 	// window closes the modal the first one already answered.
 	EventPermissionSettled = "permission_settled"
 	EventLog               = "log"
+	// EventAdvisorNote carries one note the advisor delivered to the main
+	// agent: the client draws it as a reviewer card, not as a user message.
+	EventAdvisorNote = "advisor_note"
 )
 
 // ResponseType is the discriminator value of a response record.
@@ -428,6 +433,20 @@ type ResearchParams struct {
 	Report string `json:"report,omitempty"`
 }
 
+// AdvisorParams is the payload of CmdAdvisor. Action is on, off, status or
+// toggle; Model overrides the configured model for an on action.
+type AdvisorParams struct {
+	Action string `json:"action,omitempty"`
+	Model  string `json:"model,omitempty"`
+}
+
+// AdvisorNoteData is the payload of EventAdvisorNote.
+type AdvisorNoteData struct {
+	Severity  string `json:"severity"`
+	Note      string `json:"note"`
+	Delivered string `json:"delivered"`
+}
+
 // SkillsParams is the payload of CmdSkills. An empty name asks for the catalog;
 // a name asks for the text of that one skill file.
 type SkillsParams struct {
@@ -487,6 +506,7 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "style", Args: "[restrained|creative]", Help: "pick the change style of the system prompt, saved to .ksh/config.json"},
 		{Name: "project", Args: "[path]", Help: "switch the project: /project picks a directory, /project <path> opens it"},
 		{Name: "usage", Help: "token spend of the session: per-model totals; a GLM model adds the live account quota"},
+		{Name: "advisor", Args: "[on|off|status]", Help: "background reviewer: /advisor toggles it, saved to the project config"},
 		{Name: "compact", Help: "fold the old conversation into a deterministic summary; recall reads it back"},
 		{Name: "new", Help: "start a fresh session"},
 		{Name: "resume", Args: "<n>", Help: "resume a saved session"},

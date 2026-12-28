@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kryoz/ksh/internal/advisor"
 	"github.com/kryoz/ksh/internal/anchor"
 	"github.com/kryoz/ksh/internal/blackhole"
 	"github.com/kryoz/ksh/internal/child"
@@ -81,12 +82,14 @@ type project struct {
 	blackholeConfig blackhole.Config
 	researchConfig  child.Config
 	todoistConfig   child.Config
+	advisorConfig   advisor.Config
 
 	// The skills of the project: the catalog the prompt lists and the files the
 	// /skills command shows. Read once with the rest of the configuration.
 	skillsSet *skills.Set
 	compactor *blackhole.Feature
 	runner    *child.Runner
+	advisor   *advisor.Runtime
 
 	// decorate is the tool decorator of the options, nil when none was given.
 	// Tools that join the registry after the build go through it as well.
@@ -173,6 +176,13 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		return nil, err
 	}
 	todoistConfig, err := config.LoadTodoist(
+		filepath.Join(globalDir, "config.json"),
+		filepath.Join(projectDir, "config.json"),
+	)
+	if err != nil {
+		return nil, err
+	}
+	advisorConfig, err := config.LoadAdvisor(
 		filepath.Join(globalDir, "config.json"),
 		filepath.Join(projectDir, "config.json"),
 	)
@@ -374,6 +384,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		blackholeConfig: blackholeConfig,
 		researchConfig:  researchConfig,
 		todoistConfig:   todoistConfig,
+		advisorConfig:   advisorConfig,
 		lang:            primaryLang,
 		style:           promptStyle,
 		memory:          mem,
@@ -427,6 +438,13 @@ func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
 	todoist := child.New(agent, child.TodoistRole(), p.todoistConfig, todoistOpts, nil)
 	if p.todoistConfig.Enabled {
 		p.todoTool.WithRunner(childSource{runner: todoist})
+		p.todoTool.WithRunner(childSource{runner: todoist})
+	}
+	if rt, err := p.startAdvisor(agent, analyzer); err != nil {
+		agent.Announce(context.Background(), "log", map[string]string{"level": "warn", "message": "advisor: " + err.Error()})
+	} else if rt != nil {
+		p.advisor = rt
+		agent.SetTurnEndHook(rt.Notify)
 	}
 }
 
@@ -450,6 +468,10 @@ func (p *project) parts() core.ProjectParts {
 
 // close releases the files and the servers of a project that is being left.
 func (p *project) close() error {
+	if p.advisor != nil {
+		p.advisor.Stop()
+		p.advisor = nil
+	}
 	sessionErr := error(nil)
 	if p.session != nil {
 		sessionErr = p.session.Close()

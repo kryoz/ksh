@@ -25,6 +25,7 @@
 | `blackhole` | `internal/blackhole`, `tools/recall` | `enabled`, `recallMaxChars` | включено |
 | `research` | `internal/child`, `tools/research` | `enabled`, `budgetRequests`, `reportMaxChars`, `prefixSupportMs` | выключено |
 | `todoist` | `internal/child`, `tools/todo` (`run`) | те же ключи для роли-исполнителя | включено |
+| `advisor` | `internal/advisor`, `tools/advise` | `enabled`, `model`, `reviewMode` (`turn`/`agent-end`), `reviewInterval`, `continueSeverity`, `immuneTurns`, `maxNotesPerUpdate`, `budgetRequests` | выключено; кнопка в tools-main и `/advisor on\|off` пишут `enabled` в проектный `config.json` |
 | `mcp` | `internal/mcp`, `internal/app` | `enabled`, серверы (`command`, `args`, `env`, `gate`, `tools`), `timeouts`, `maxResultBytes` | включено; сервер стартует, только когда объявлен и его `gate` прошёл |
 | `memory` | `internal/memory`, `tools/memory_search`, `tools/memory_get`, `tools/memory_propose` | `enabled`, `root`, `recall.mode`, `recall.budgetTokens`, `recall.maxHits`, `recall.minScore`, `recall.sessionBudgetTokens`, `recall.staticFullMaxTokens`, `recall.timeoutMs`, `gate.claimMaxChars`, `gate.requireExistingSourcePath`, `gate.minCyrillicShare`, `write.mode`, `write.maxProposalsPerSession`, `write.maxCaptureOnCompaction`, `write.maxImportPerRun`, `write.updateMinScore`, `consolidate.model`, `consolidate.triggerInboxSize`, `consolidate.timeoutMs`, `embeddings.enabled`, `embeddings.endpoint`, `embeddings.model`, `embeddings.timeoutMs`, `embeddings.batch`, `metrics.enabled`, `metrics.listen`, `metrics.textfilePath`, `metrics.projectLabel`, `metrics.gaugeRefreshSec` | включено; каталог `.ksh/memory` создаётся при первом запуске, `enabled: false` выключает память и её инструменты |
 | `skills` | `internal/skills`, `internal/app` | `enabled`, `dirs` (дополнительные корни навыков); каталог `SKILL.md` входит в заметку слоя `tooling` один раз на сессию | включено; корни `.ksh/skills` проекта и `~/.ksh/skills` установки |
@@ -58,6 +59,7 @@
 | `KSH_BLACKHOLE_ENABLED`, `KSH_BLACKHOLE_RECALL_MAX_CHARS` | компакция истории и бюджет ответа `recall` |
 | `KSH_RESEARCH_ENABLED`, `KSH_RESEARCH_MODE` | роль research (поставляется выключенной) |
 | `KSH_TODOIST_ENABLED` | роль todoist |
+| `KSH_ADVISOR_ENABLED`, `KSH_ADVISOR_MODEL` | фоновый ревьюер advisor |
 | `KSH_MCP_ENABLED` | MCP-серверы проекта |
 | `KSH_SKILLS_ENABLED` | каталог навыков проекта и заметка о них |
 | `VISUAL`, `EDITOR` | редактор, когда его не задала секция `editor` |

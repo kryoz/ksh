@@ -150,6 +150,7 @@ function runSlash(line) {
     case "delete-all": deleteAllSessions(); break;
     case "abort": command("abort").then(refreshState); break;
     case "usage": command("usage").then(done); break;
+    case "advisor": command("advisor", { action: args || "toggle" }).then((r) => { done(r); if (r.success) paintAdvisor(r.data); }); break;
     case "help": report("/help", slash.map((s) => "/" + s.name + (s.args ? " " + s.args : "") + " - " + s.help).join("\n")); break;
     case "quit": meta("close this tab to quit"); break;
     default: meta("/" + name + " is not wired in this client");

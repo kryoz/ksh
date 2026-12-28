@@ -130,6 +130,9 @@ function apply(event) {
       // lands, so the modal opens over whatever the reader was doing.
       showPermission(data);
       break;
+    case "advisor_note":
+      meta("advisor [" + data.severity + "] " + data.note + " (" + data.delivered + ")", data.severity === "blocker" ? "error" : "");
+      break;
     case "permission_settled":
       settlePermission(data);
       break;

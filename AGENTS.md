@@ -244,3 +244,8 @@ The key-by-key reference - where a key is read, its default, its env switch - is
   extension API.
 - No DB, no migrations, no public API contracts here: the only public contract is the
   JSONL protocol, and changing its records is a breaking change.
+- Advisor (`internal/advisor`) is a long-lived watcher, not a `child.Runner`: it
+  reviews the transcript delta after each turn through `core.Agent.OnTurnEnd`,
+  reports only via `advise`, and delivers through `Steer`/`FollowUp`/`InjectTail`.
+  Its toggle is a project setting: the tools-main button and `/advisor on|off`
+  write `advisor.enabled` to the project `config.json`.
