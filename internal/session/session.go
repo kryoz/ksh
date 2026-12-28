@@ -470,6 +470,25 @@ func isSessionFile(name string) bool {
 	return strings.HasSuffix(name, sessionExt) || strings.HasSuffix(name, legacyExt)
 }
 
+// sessionStampLayout is the clock a session file name carries: the family
+// prefix is the stem with the stamp stripped.
+const sessionStampLayout = "20060102-150405.000"
+
+// FamilyOf returns the directory and name prefix of the family a session path
+// belongs to. A stamped name (prefix + stamp + extension) yields the family
+// prefix; an unstamped name yields its whole stem, so List with that prefix
+// finds only identically named files.
+func FamilyOf(path string) (dir, prefix string) {
+	dir = filepath.Dir(path)
+	stem := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), sessionExt), legacyExt)
+	if len(stem) > len(sessionStampLayout)+1 {
+		if _, err := time.Parse(sessionStampLayout, stem[len(stem)-len(sessionStampLayout):]); err == nil {
+			return dir, stem[:len(stem)-len(sessionStampLayout)-1]
+		}
+	}
+	return dir, stem
+}
+
 // removeIndexSidecars drops the derived recall index of a session file: the
 // .idx.db and its WAL sidecars, plus the WAL sidecars of a SQLite session
 // database itself. A missing index is not an error: most sessions are never

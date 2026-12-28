@@ -3,6 +3,7 @@ package blackhole_test
 import (
 	"database/sql"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -267,4 +268,61 @@ func hitIndices(text string) []string {
 	}
 	sort.Strings(indices)
 	return indices
+}
+
+func openSessionAt(t *testing.T, path string, messages ...provider.Message) *session.Session {
+	t.Helper()
+
+	sess, err := session.Open(path)
+	if err != nil {
+		t.Fatalf("Open(%s) error = %v", path, err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	appendAll(t, sess, messages...)
+	return sess
+}
+
+func TestRecallModeSessionsSearchesFamily(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	openSessionAt(t, filepath.Join(dir, "proj-aaa-20260101-000000.000.db"),
+		provider.Message{Role: provider.RoleUser, Content: "the zebra crossing plan"},
+	)
+	current := openSessionAt(t, filepath.Join(dir, "proj-aaa-20260102-000000.000.db"),
+		provider.Message{Role: provider.RoleUser, Content: "unrelated chatter"},
+	)
+	feature := recallFeature(current, blackhole.DefaultConfig())
+
+	text := mustRecall(t, feature, "zebra mode:sessions")
+	if !strings.Contains(text, "zebra crossing plan") {
+		t.Errorf("mode:sessions missed the past session\n%s", text)
+	}
+	if !strings.Contains(text, "(session: proj-aaa-20260101-000000.000.db)") {
+		t.Errorf("mode:sessions hit is not labeled with its session\n%s", text)
+	}
+	if strings.Contains(text, "unrelated chatter") {
+		t.Errorf("mode:sessions matched the non-matching current entry\n%s", text)
+	}
+	if text := mustRecall(t, feature, "quixotic mode:sessions"); !strings.Contains(text, "No matches") {
+		t.Errorf("mode:sessions with no hit = %q, want No matches", text)
+	}
+}
+
+func TestRecallModeSessionsDisabledIndex(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	openSessionAt(t, filepath.Join(dir, "proj-aaa-20260101-000000.000.db"),
+		provider.Message{Role: provider.RoleUser, Content: "zebra alpha"},
+	)
+	current := openSessionAt(t, filepath.Join(dir, "proj-aaa-20260102-000000.000.db"),
+		provider.Message{Role: provider.RoleUser, Content: "zebra beta"},
+	)
+	cfg := blackhole.DefaultConfig()
+	cfg.IndexEnabled = false
+	text := mustRecall(t, recallFeature(current, cfg), "zebra mode:sessions")
+	if !strings.Contains(text, "zebra alpha") || !strings.Contains(text, "zebra beta") {
+		t.Errorf("disabled-index mode:sessions missed a session\n%s", text)
+	}
 }

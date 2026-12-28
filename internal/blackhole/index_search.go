@@ -152,10 +152,10 @@ func metaSet(db *sql.DB, key, value string) error {
 	return nil
 }
 
-// indexedSearch answers a text query through the FTS5 index. The second
+// indexedHits answers a text query through the FTS5 index. The second
 // result is false when the index could not serve the query and the caller
 // falls back to the in-memory search.
-func (f *Feature) indexedSearch(sess *session.Session, q Query, budget int) (string, bool) {
+func (f *Feature) indexedHits(sess *session.Session, q Query) ([]hit, bool) {
 	path := indexPath(sess.Path())
 	db, count, err := openAndCatchUp(path, sess)
 	if err != nil {
@@ -165,24 +165,20 @@ func (f *Feature) indexedSearch(sess *session.Session, q Query, budget int) (str
 		db, count, err = openAndCatchUp(path, sess)
 	}
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	defer func() { _ = db.Close() }()
 	if count == 0 {
-		return "", false
+		return nil, false
 	}
 	if looksRegex(q.Text) {
 		hits, ok := regexFromIndex(db, sess, q)
 		if !ok {
-			return "", false
+			return nil, false
 		}
-		return renderSearchResults(hits, q, budget), true
+		return hits, true
 	}
-	hits, ok := ftsSearch(db, sess, q)
-	if !ok {
-		return "", false
-	}
-	return renderSearchResults(hits, q, budget), true
+	return ftsSearch(db, sess, q)
 }
 
 // openAndCatchUp opens the index and brings it up to the session branch. The

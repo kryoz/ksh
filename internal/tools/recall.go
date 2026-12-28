@@ -32,8 +32,9 @@ func (t *Recall) Description() string {
 	return "Search the raw session history, including the entries a compaction folded away. " +
 		"Free text is ranked, a pattern is honored. #N expands one entry; #N:text pages a stored message body " +
 		"and #N:path the file content a write stored, each with :offset, :offset:limit or :full. " +
-		"mode:file searches written file content only, mode:touched aggregates the files by path, page:N walks the results. " +
-		"The response is bounded: the marker that names the omitted part says how to continue."
+		"mode:file searches written file content only, mode:touched aggregates the files by path, " +
+		"mode:sessions searches every session of the project family (hits are labeled with the session file). " +
+		"page:N walks the results. The response is bounded: the marker that names the omitted part says how to continue."
 }
 
 // Schema implements Tool.
@@ -41,7 +42,7 @@ func (t *Recall) Schema() json.RawMessage {
 	return Schema(map[string]any{
 		"query": map[string]any{
 			"type": "string",
-			"description": "Text, regex, #N, #N:text, #N:path, and the tokens page:N and mode:file|touched. " +
+			"description": "Text, regex, #N, #N:text, #N:path, and the tokens page:N and mode:file|touched|sessions. " +
 				"Empty lists the newest entries.",
 		},
 		"page": map[string]any{

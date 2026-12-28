@@ -2,8 +2,11 @@ package blackhole
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/kryoz/ksh/internal/session"
 )
 
 // Modes of what a recall query searches.
@@ -13,7 +16,10 @@ const (
 	// ModeFile searches the content a write call stored.
 	ModeFile = "file"
 	// ModeTouched aggregates the files the session touched, by path.
+	// ModeTouched aggregates the files the session touched, by path.
 	ModeTouched = "touched"
+	// ModeSessions searches every session of the current session's family.
+	ModeSessions = "sessions"
 )
 
 // Bounds of one recall response.
@@ -64,7 +70,7 @@ func ParseQuery(text string, page int) Query {
 			}
 		case strings.HasPrefix(word, "mode:"):
 			switch mode := strings.TrimPrefix(word, "mode:"); mode {
-			case ModeAll, ModeFile, ModeTouched:
+			case ModeAll, ModeFile, ModeTouched, ModeSessions:
 				query.Mode = mode
 			default:
 				words = append(words, word)
@@ -97,14 +103,25 @@ func (f *Feature) Recall(q Query) (string, error) {
 	}
 	budget := f.cfg.RecallMaxChars
 
+	// A text search over the whole family goes through every session of the
+	// current session's family; drill-downs and entry handles stay on the
+	// current session.
+	if q.Mode == ModeSessions && q.Text != "" {
+		if _, ok := parseDrill(q.Text); !ok {
+			if _, ok := parseIndex(q.Text); !ok {
+				return f.searchSessions(q, budget)
+			}
+		}
+	}
+
 	// A plain text search goes through the FTS5 index when it is enabled; a
 	// drill-down, an entry handle, mode:touched and a query-less recall stay
 	// on the in-memory path, and any index failure falls through to it.
-	if q.Text != "" && q.Mode != ModeTouched && f.cfg.IndexEnabled {
+	if q.Text != "" && q.Mode != ModeTouched && q.Mode != ModeSessions && f.cfg.IndexEnabled {
 		if _, ok := parseDrill(q.Text); !ok {
 			if _, ok := parseIndex(q.Text); !ok {
-				if out, handled := f.indexedSearch(sess, q, budget); handled {
-					return out, nil
+				if hits, ok := f.indexedHits(sess, q); ok {
+					return renderSearchResults(hits, q, budget), nil
 				}
 			}
 		}
@@ -132,6 +149,51 @@ func (f *Feature) Recall(q Query) (string, error) {
 	}
 
 	return f.search(entries, q, budget), nil
+}
+
+// searchSessions searches every session of the current session's family and
+// merges the hits, newest session first on ties. A session that cannot be
+// opened or read is skipped, so one broken file does not hide the rest.
+func (f *Feature) searchSessions(q Query, budget int) (string, error) {
+	sess := f.session()
+	if sess == nil {
+		return "", fmt.Errorf("recalling the session: no session is open")
+	}
+	dir, prefix := session.FamilyOf(sess.Path())
+	summaries, err := session.List(dir, prefix, sess.Path())
+	if err != nil {
+		return "", err
+	}
+	var all []hit
+	for _, sum := range summaries {
+		other, err := session.Open(sum.Path)
+		if err != nil {
+			continue
+		}
+		hits := f.searchOne(other, q)
+		_ = other.Close()
+		for i := range hits {
+			hits[i].Session = filepath.Base(sum.Path)
+		}
+		all = append(all, hits...)
+	}
+	sortHits(all)
+	return renderSearchResults(all, q, budget), nil
+}
+
+// searchOne answers a text query over one session, through its FTS5 index
+// when enabled and the in-memory search otherwise.
+func (f *Feature) searchOne(sess *session.Session, q Query) []hit {
+	if f.cfg.IndexEnabled {
+		if hits, ok := f.indexedHits(sess, q); ok {
+			return hits
+		}
+	}
+	history, err := Load(sess)
+	if err != nil || len(history.Entries) == 0 {
+		return nil
+	}
+	return searchEntries(history.Entries, q.Text, ModeAll)
 }
 
 // parseDrill reads #N:text, #N:path and their paging suffixes. It is anchored at
@@ -334,6 +396,9 @@ func renderSearchResults(hits []hit, q Query, budget int) string {
 	blocks := make([]string, 0, len(shown))
 	for _, item := range shown {
 		block := entryHeader(item.Entry)
+		if item.Session != "" {
+			block += " (session: " + item.Session + ")"
+		}
 		if item.Snippet != "" {
 			block += "\n" + item.Snippet
 		}

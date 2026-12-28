@@ -531,6 +531,23 @@ func writeFamilyFile(t *testing.T, dir, name string) string {
 	return sess.Path()
 }
 
+func TestFamilyOf(t *testing.T) {
+	t.Parallel()
+
+	dir, prefix := session.FamilyOf(filepath.Join("/tmp", "proj-aaa-20260101-000000.000.db"))
+	if dir != "/tmp" || prefix != "proj-aaa" {
+		t.Fatalf("FamilyOf(stamped .db) = %q, %q, want /tmp, proj-aaa", dir, prefix)
+	}
+	_, prefix = session.FamilyOf(filepath.Join("/tmp", "proj-aaa-20260101-000000.000.jsonl"))
+	if prefix != "proj-aaa" {
+		t.Fatalf("FamilyOf(stamped .jsonl) prefix = %q, want proj-aaa", prefix)
+	}
+	_, prefix = session.FamilyOf(filepath.Join("/tmp", "session.jsonl"))
+	if prefix != "session" {
+		t.Fatalf("FamilyOf(unstamped) prefix = %q, want session", prefix)
+	}
+}
+
 func TestFamilySkipsRecallIndex(t *testing.T) {
 	t.Parallel()
 

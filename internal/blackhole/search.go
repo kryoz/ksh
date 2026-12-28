@@ -29,6 +29,9 @@ type hit struct {
 	Entry   Entry
 	Snippet string
 	Score   float64
+	// Session is the file name of the session a hit came from, set only by a
+	// cross-session search; empty for a search of the current session.
+	Session string
 }
 
 // docText is the searchable text of one entry: the message, and what its tool
