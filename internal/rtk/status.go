@@ -95,16 +95,25 @@ func (o *Optimizer) Reset() string {
 	return "rtk settings reset to defaults for this session. config.json is unchanged."
 }
 
-// Note is the guidance the prompt carries while read compaction is lossy. It
-// is deterministic per session, so it cannot move the cached prefix.
+// Note is the guidance the prompt carries about output compaction. It is
+// deterministic per session, so it cannot move the cached prefix.
 func (o *Optimizer) Note() string {
-	if !o.cfg.lossyReadCompaction() {
+	if !o.cfg.Enabled || !o.cfg.Compaction.Enabled {
 		return ""
 	}
-
-	return "rtk: read output compaction is on and lossy. If an edit fails because the " +
-		"served text no longer matches, re-read the file with an explicit offset and " +
-		"limit - a paged read is never compacted - and apply the edit from that."
+	note := "rtk: tool output may be compacted and shortened. A result marked " +
+		"[rtk compacted output: ...] is not the whole output. Do not work around " +
+		"it by dumping a file or repeating the same query: re-run narrower - " +
+		"grep with a narrower pattern or path, bash piped through grep, head " +
+		"or tail, or read with an explicit offset and limit - to get the " +
+		"missing fragment."
+	if o.cfg.lossyReadCompaction() {
+		note += " Read output compaction is on and lossy. If an edit fails because " +
+			"the served text no longer matches, re-read the file with an explicit " +
+			"offset and limit - a paged read is never compacted - and apply the " +
+			"edit from that."
+	}
+	return note
 }
 
 func yesNo(value bool) string {

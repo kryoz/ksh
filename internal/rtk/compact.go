@@ -204,7 +204,14 @@ func (o *Optimizer) settled(tool, original, compacted string, applied []string) 
 		o.metrics.Record(tool, runeLen(original), runeLen(compacted))
 	}
 
-	return "[rtk compacted output: " + strings.Join(applied, ", ") + "]\n" + compacted
+	marker := "[rtk compacted output: " + strings.Join(applied, ", ") + "]"
+	for _, stage := range applied {
+		if stage != "ansi" {
+			marker += " (re-run narrower for the missing part)"
+			break
+		}
+	}
+	return marker + "\n" + compacted
 }
 
 func stripStage(text string) (string, bool) {

@@ -706,6 +706,86 @@ func TestMetricsSummaryFormat(t *testing.T) {
 	}
 }
 
+// TestOptimizerNote pins the prompt guidance: compaction is on by default, so
+// the model must be told to re-run narrower instead of working around it,
+// and the paged-read hint only joins when read compaction is lossy.
+func TestOptimizerNote(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		configure func(*Config)
+		contains  []string
+		absent    []string
+	}{
+		{
+			name:     "default config tells to re-run narrower",
+			contains: []string{"re-run narrower", "[rtk compacted output"},
+			absent:   []string{"Read output compaction is on"},
+		},
+		{
+			name: "disabled compaction says nothing",
+			configure: func(c *Config) {
+				c.Compaction.Enabled = false
+			},
+		},
+		{
+			name: "lossy read compaction adds the paged-read hint",
+			configure: func(c *Config) {
+				c.Compaction.ReadCompaction = true
+				c.Compaction.SourceFilteringOn = true
+				c.Compaction.SourceFiltering = FilterMinimal
+			},
+			contains: []string{"re-run narrower", "a paged read is never compacted"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := DefaultConfig()
+			if test.configure != nil {
+				test.configure(&cfg)
+			}
+			note := New(cfg).Note()
+			if len(test.contains) == 0 {
+				if note != "" {
+					t.Fatalf("Note() = %q, want empty", note)
+				}
+				return
+			}
+			for _, want := range test.contains {
+				if !strings.Contains(note, want) {
+					t.Fatalf("Note() = %q, want it to contain %q", note, want)
+				}
+			}
+			for _, unwanted := range test.absent {
+				if strings.Contains(note, unwanted) {
+					t.Fatalf("Note() = %q, want it not to contain %q", note, unwanted)
+				}
+			}
+		})
+	}
+}
+
+// TestOptimizerCompactLossyHint pins the marker hint: a lossy stage tells the
+// model to re-run narrower, an ansi-only strip does not.
+func TestOptimizerCompactLossyHint(t *testing.T) {
+	t.Parallel()
+	optimizer := New(DefaultConfig())
+
+	got := optimizer.Compact("bash", json.RawMessage(`{"command":"echo hi"}`), "\x1b[32mok\x1b[0m")
+	if strings.Contains(got, "re-run narrower") {
+		t.Fatalf("ansi-only compaction = %q, want no narrower hint", got)
+	}
+
+	long := strings.Repeat("x", DefaultConfig().Compaction.TruncateMaxChars+10)
+	got = optimizer.Compact("bash", json.RawMessage(`{"command":"echo hi"}`), long)
+	if !strings.Contains(got, "[rtk compacted output: truncate] (re-run narrower for the missing part)") {
+		t.Fatalf("truncated compaction = %q, want the narrower hint", firstN(got, 200))
+	}
+}
+
 // fakeRTK writes an executable that answers like rtk: exit codes are its
 // protocol, so the test pins the harness side of that contract.
 func fakeRTK(t *testing.T) string {

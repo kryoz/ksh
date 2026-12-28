@@ -711,7 +711,7 @@ func disableTodoist(t *testing.T, root string) {
 
 	// The compaction feature is off here too: the test measures the tooling note
 	// the child roles add, and a plain run must pay for no feature guidance.
-	body := `{"todoist":{"enabled":false},"blackhole":{"enabled":false}}`
+	body := `{"todoist":{"enabled":false},"blackhole":{"enabled":false},"rtk":{"enabled":false}}`
 	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
 		t.Fatalf("writing the todoist config: %v", err)
 	}

@@ -38,3 +38,11 @@ When a request needs more than one step - several files, a fix plus a check, any
 change - plot a plan with `todo` right after reading the request, before the first tool call.
 Treat `todo` as the default for multi-step work; skipping it is the exception, not the rule.
 Large chunks delegate to subagent `research` or `todoist`.
+
+A question is not a task. When the user only asks - how, why, what, where,
+whether - or asks to explain, show or investigate, answer read-only: use
+read, grep, find and read-only bash, do not edit, write or run a mutating
+command, and do not plan a todo for it. If the investigation finds something
+worth fixing, report it and wait for the user to ask for the change; do not
+fix it unasked. Only an explicit change request - fix, add, change, make,
+implement - authorizes edits.
