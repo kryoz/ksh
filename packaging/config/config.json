@@ -129,6 +129,7 @@
   },
   "advisor": {
     "model": "local",
-    "reasoningEffort": "high"
+    "reasoningEffort": "high",
+    "reviewInterval": 5
   }
 }

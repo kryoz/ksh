@@ -36,7 +36,7 @@ Advisor выключен по умолчанию. Включается конф�
     "enabled": true,
     "model": "review-model",
     "reviewMode": "turn",
-    "reviewInterval": 1,
+    "reviewInterval": 5,
     "continueSeverity": "blocker",
     "immuneTurns": 3,
     "maxNotesPerUpdate": 4,
@@ -175,7 +175,7 @@ Advisor не имеет доступа к `bash`, `edit`, `write`, `insert`,
 | `enabled` | bool | `false` | Мастер-переключатель. |
 | `model` | string | `""` | Id модели из `models.json`. Пусто — advisor не стартует. |
 | `reviewMode` | string | `"turn"` | `turn` или `agent-end`. |
-| `reviewInterval` | int | `1` | Ревью на каждом N-м допустимом событии. |
+| `reviewInterval` | int | `5` | Ревью на каждом N-м допустимом событии. |
 | `continueSeverity` | string | `"blocker"` | Минимальный severity для пробуждения завершённого хода. По умолчанию только `blocker` стартует ход без запроса пользователя; `concern` как порог — явная настройка. |
 | `immuneTurns` | int | `3` | Ходов иммунитета после прерывания. `0` — без иммунитета. |
 | `maxNotesPerUpdate` | int | `4` | Максимум не-blocker заметок на ревью, диапазон 1–32. |
@@ -305,7 +305,7 @@ note text
   "enabled": true,
   "model": "review-model",
   "reviewMode": "turn",
-  "reviewInterval": 1,
+  "reviewInterval": 5,
   "state": "running",
   "context": "12400/200000",
   "promptTokens": 11900,
@@ -397,7 +397,7 @@ advisor — только через `advisor status`.
 ## 9. Критерии готовности
 
 - `advisor.enabled: true` с заданной `model` из каталога: advisor
-  ревьюит каждый ход, `nit` доезжает в хвост, `blocker` прерывает ход.
+  ревьюит каждый пятый ход по умолчанию (`reviewInterval: 5`), `nit` доезжает в хвост, `blocker` прерывает ход.
 - Без `model` или при `enabled: false` сессия работает без advisor,
   без предупреждений при `enabled: false`.
 - `/advisor status` показывает модель, состояние и расход токенов.

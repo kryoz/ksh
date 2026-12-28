@@ -33,12 +33,13 @@ const (
 // Bounds of the tunables. A configured value outside its range is clamped, not
 // rejected: a typo in config.json must not disable the watcher.
 const (
-	minReviewInterval = 1
-	maxReviewInterval = 16
-	minMaxNotes       = 1
-	maxMaxNotes       = 32
-	minBudgetRequests = 1
-	maxBudgetRequests = 64
+	minReviewInterval     = 1
+	maxReviewInterval     = 16
+	defaultReviewInterval = 5
+	minMaxNotes           = 1
+	maxMaxNotes           = 32
+	minBudgetRequests     = 1
+	maxBudgetRequests     = 64
 )
 
 // Config is the runtime configuration of the advisor.
@@ -51,6 +52,7 @@ type Config struct {
 	// ReviewMode is ReviewModeTurn or ReviewModeAgentEnd.
 	ReviewMode string
 	// ReviewInterval reviews only on every Nth eligible turn event.
+	// The default is 5: the advisor reviews every fifth turn.
 	ReviewInterval int
 	// ContinueSeverity is the minimum severity that wakes an idle agent with
 	// a follow-up run the user did not ask for. The default is blocker, so a
@@ -76,7 +78,7 @@ func DefaultConfig() Config {
 	return Config{
 		Enabled:           false,
 		ReviewMode:        ReviewModeTurn,
-		ReviewInterval:    1,
+		ReviewInterval:    defaultReviewInterval,
 		ContinueSeverity:  SeverityBlocker,
 		ImmuneTurns:       3,
 		MaxNotesPerUpdate: 4,

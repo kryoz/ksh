@@ -13,7 +13,7 @@ func TestLoadAdvisorDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAdvisor() error = %v", err)
 	}
-	if cfg.Enabled || cfg.ReviewMode != advisor.ReviewModeTurn || cfg.ReviewInterval != 1 {
+	if cfg.Enabled || cfg.ReviewMode != advisor.ReviewModeTurn || cfg.ReviewInterval != 5 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg.MaxNotesPerUpdate != 4 || cfg.BudgetRequests != 12 || cfg.ImmuneTurns != 3 {

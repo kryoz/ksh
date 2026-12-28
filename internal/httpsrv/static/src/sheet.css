@@ -621,6 +621,15 @@ header button.icon {
 }
 header button.icon svg { width: 15px; height: 15px; color: var(--dim); }
 header button.icon:hover svg { color: var(--accent); }
+/* The advisor mark is the one header button with a pressed state: when the
+   watcher runs, the eye takes the accent and sits on the active wash, so an
+   enabled advisor reads as on at a glance, not only from the title. */
+#advisorBtn.on {
+  background: var(--wash-active);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  border-radius: var(--radius);
+}
+#advisorBtn.on svg { color: var(--accent); }
 /* The Project button carries the name of the open project beside its folder mark:
    a long directory name is clipped in the header, the tooltip carries it whole. */
 #projects {

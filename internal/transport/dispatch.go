@@ -657,7 +657,7 @@ func (d *Dispatcher) settings() (any, string, string) {
 	}
 	language, languages := d.deps.Settings.Lang()
 	style, styles := d.deps.Settings.Style()
-	advisorState := map[string]any{"enabled": false, "model": "", "reasoningEffort": "", "state": "disabled", "reviewInterval": 1, "maxNotesPerUpdate": 4, "immuneTurns": 3, "continueSeverity": "blocker", "reviewMode": "turn"}
+	advisorState := map[string]any{"enabled": false, "model": "", "reasoningEffort": "", "state": "disabled", "reviewInterval": 5, "maxNotesPerUpdate": 4, "immuneTurns": 3, "continueSeverity": "blocker", "reviewMode": "turn"}
 	if advisorStateProvider, ok := d.deps.Settings.(interface {
 		AdvisorState() (bool, string, string, string, int, int, int, string, string)
 	}); ok {

@@ -197,7 +197,7 @@ function showAdvisor() {
         form.appendChild(fieldLabel);
         return input;
       };
-      const reviewInterval = numberField("Review every Nth turn", "advisor review interval", 1, 16, advisor.reviewInterval || 1);
+      const reviewInterval = numberField("Review every Nth turn", "advisor review interval", 1, 16, advisor.reviewInterval || 5);
       const maxNotesPerUpdate = numberField("Max notes per review (non-blocker)", "advisor max notes per update", 1, 32, advisor.maxNotesPerUpdate || 4);
       const immuneTurns = numberField("Immune turns after an interrupt", "advisor immune turns", 0, 16, advisor.immuneTurns != null ? advisor.immuneTurns : 3);
       const continueLabel = document.createElement("label");

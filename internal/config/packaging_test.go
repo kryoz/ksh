@@ -70,7 +70,7 @@ func TestPackagingStarterConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAdvisor() error = %v", err)
 	}
-	if advisorCfg.Model != "local" || advisorCfg.ReasoningEffort != "high" || advisorCfg.Enabled {
+	if advisorCfg.Model != "local" || advisorCfg.ReasoningEffort != "high" || advisorCfg.Enabled || advisorCfg.ReviewInterval != 5 {
 		t.Fatalf("advisor = model %q effort %q enabled %v, want local/high and off", advisorCfg.Model, advisorCfg.ReasoningEffort, advisorCfg.Enabled)
 	}
 

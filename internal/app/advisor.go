@@ -293,7 +293,7 @@ func (a *App) SetAdvisor(params protocol.AdvisorParams) (json.RawMessage, error)
 func (a *App) AdvisorState() (enabled bool, model, effort, state string, reviewInterval, maxNotesPerUpdate, immuneTurns int, continueSeverity, reviewMode string) {
 	proj := a.current()
 	if proj == nil {
-		return false, "", "", advisor.StateDisabled, 1, 4, 3, advisor.SeverityBlocker, advisor.ReviewModeTurn
+		return false, "", "", advisor.StateDisabled, 5, 4, 3, advisor.SeverityBlocker, advisor.ReviewModeTurn
 	}
 	st := proj.advisorStatus()
 	return st.Enabled, st.Model, st.ReasoningEffort, st.State, st.ReviewInterval, st.MaxNotesPerUpdate, st.ImmuneTurns, st.ContinueSeverity, st.ReviewMode

@@ -43,6 +43,7 @@ func TestRuntimeReviewsTurnAndDeliversNit(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.Model = "review-model"
+	cfg.ReviewInterval = 1
 	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -78,6 +79,7 @@ func TestRuntimeAgentEndAccumulates(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.Model = "review-model"
+	cfg.ReviewInterval = 1
 	cfg.ReviewMode = ReviewModeAgentEnd
 	advisorFake := provider.NewFake(provider.TextTurn("silent", provider.Usage{PromptTokens: 10}))
 	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
@@ -138,6 +140,7 @@ func TestRuntimeConcernWakesIdleParent(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.Model = "review-model"
+	cfg.ReviewInterval = 1
 	// Concern auto-resume is an explicit opt-in since the default threshold
 	// moved to blocker.
 	cfg.ContinueSeverity = SeverityConcern
@@ -205,6 +208,7 @@ func TestRuntimeRetriesOnProviderError(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.Model = "review-model"
+	cfg.ReviewInterval = 1
 	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -231,6 +235,7 @@ func TestRuntimeHaltsAfterThreeDroppedDeltas(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.Model = "review-model"
+	cfg.ReviewInterval = 1
 	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -264,6 +269,40 @@ func TestNewAppliesReasoningEffort(t *testing.T) {
 	if rt.model.ReasoningEffort != "high" {
 		t.Fatalf("model.ReasoningEffort = %q, want high from advisor config", rt.model.ReasoningEffort)
 	}
+}
+func TestRuntimeReviewsEveryFifthTurnByDefault(t *testing.T) {
+	dir := t.TempDir()
+	parent := parentAgent(t, dir, nil)
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Model = "review-model"
+	advisorFake := provider.NewFake(provider.TextTurn("silent", provider.Usage{PromptTokens: 10}))
+	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer rt.Stop()
+	if cfg.ReviewInterval != 5 {
+		t.Fatalf("default ReviewInterval = %d, want 5", cfg.ReviewInterval)
+	}
+	for range 4 {
+		if _, err := parent.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "turn"}); err != nil {
+			t.Fatal(err)
+		}
+		rt.Notify(false)
+	}
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(advisorFake.Calls()) != 0 {
+			t.Fatalf("advisor called before the fifth turn: %d calls", len(advisorFake.Calls()))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := parent.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "fifth turn"}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Notify(false)
+	waitFor(t, "advisor review on the fifth turn", func() bool { return len(advisorFake.Calls()) >= 1 })
 }
 
 func TestSessionPath(t *testing.T) {
