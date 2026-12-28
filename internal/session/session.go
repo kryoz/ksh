@@ -1,11 +1,13 @@
-// Package session stores a conversation as an append-only JSONL tree, where
+// Package session stores a conversation as an append-only SQLite tree, where
 // every entry points at its parent and the current entry selects the branch.
+// Legacy JSONL session files are migrated to SQLite on first append.
 package session
 
 import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	_ "modernc.org/sqlite"
 
 	"github.com/kryoz/ksh/internal/provider"
 )
@@ -30,7 +34,14 @@ const (
 )
 
 // sessionExt is the file extension that marks a session file of a family.
-const sessionExt = ".jsonl"
+const sessionExt = ".db"
+
+// legacyExt is the extension of the JSONL session files an older version
+// wrote. They are read on open and migrated to SQLite on the first append.
+const legacyExt = ".jsonl"
+
+// indexExt is the suffix of the derived recall index beside a session file.
+const indexExt = ".idx.db"
 
 // maxLineBytes bounds one line of a session file. A message carries its
 // images base64-encoded, so the bound sits above the protocol record limit
@@ -73,73 +84,168 @@ type Session struct {
 	entries []*Entry
 	byID    map[string]*Entry
 	current *Entry
-	file    *os.File
+	db      *sql.DB
 
 	mu sync.Mutex
 }
 
 // Open loads the session at path when the file exists and stays unbound when it
 // does not: a run that never writes an entry must not leave an empty file
-// behind, so the file appears with the first Append. An existing file is opened
-// for appending: a second process on the same file then adds lines instead of
-// writing over them at an offset it read a moment ago.
+// behind, so the file appears with the first Append. A legacy JSONL file is
+// read into memory and migrated to SQLite on the first append, so opening a
+// session for a listing never rewrites it.
 func Open(path string) (*Session, error) {
 	sess := &Session{
-		path:    path,
-		byID:    map[string]*Entry{},
-		current: nil,
+		path: path,
+		byID: map[string]*Entry{},
 	}
 	info, err := os.Stat(path)
 	switch {
 	case err == nil && info.IsDir():
 		return nil, fmt.Errorf("opening session file: %s is a directory", filepath.Base(path))
+	case err == nil && strings.HasSuffix(path, legacyExt):
+		if err := sess.loadJSONL(path); err != nil {
+			return nil, err
+		}
 	case err == nil:
-		if err := sess.bind(false); err != nil {
+		if err := sess.openStore(path); err != nil {
+			return nil, err
+		}
+		if err := sess.loadDB(); err != nil {
+			_ = sess.Close()
 			return nil, err
 		}
 	case errors.Is(err, os.ErrNotExist):
 		// Unbound: the file of this session is written by its first entry.
+		if strings.HasSuffix(path, legacyExt) {
+			if _, serr := os.Stat(dbPathFor(path)); serr == nil {
+				if err := sess.openStore(dbPathFor(path)); err != nil {
+					return nil, err
+				}
+				if err := sess.loadDB(); err != nil {
+					_ = sess.Close()
+					return nil, err
+				}
+				sess.path = dbPathFor(path)
+			}
+		}
 	default:
 		return nil, fmt.Errorf("reading session file: %w", err)
 	}
-
-	if err := sess.load(); err != nil {
-		_ = sess.Close()
-
-		return nil, err
-	}
-
 	return sess, nil
 }
 
-// bind opens the backing file for appending. create is set only by the first
-// entry of an unbound session, which is the moment the file comes to life.
-func (s *Session) bind(create bool) error {
-	flags := os.O_RDWR | os.O_APPEND
-	if create {
-		flags |= os.O_CREATE
-	}
-	file, err := os.OpenFile(s.path, flags, 0o600)
+// openStore opens the SQLite database at path, creating the entries table on
+// a fresh file.
+func (s *Session) openStore(path string) error {
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
-		return fmt.Errorf("opening session file: %w", err)
+		return fmt.Errorf("opening session database: %w", err)
 	}
-	s.file = file
-
+	// One connection is the writer and the reader at once: a pool would open a
+	// second writer, and SQLite refuses it even in WAL mode.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("enabling WAL on session database: %w", err)
+	}
+	if _, err := db.Exec(`PRAGMA synchronous = FULL`); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("setting synchronous on session database: %w", err)
+	}
+	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("setting busy_timeout on session database: %w", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS entries (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT,
+		id TEXT NOT NULL UNIQUE,
+		parent TEXT NOT NULL DEFAULT '',
+		ts TEXT NOT NULL,
+		type TEXT NOT NULL,
+		payload BLOB NOT NULL
+	)`); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("creating the session table: %w", err)
+	}
+	s.db = db
 	return nil
 }
 
 // ensure is the lazy half of Open: an unbound session has no file, so the first
-// write makes the directory and the file. It runs under mu, where appends are
-// serialized, so one file is opened once.
+// write makes the directory and the database. It runs under mu, where appends
+// are serialized, so one database is opened once. A session opened from a
+// legacy JSONL file migrates here: the entries already in memory go into the
+// new database, and the JSONL file is removed.
 func (s *Session) ensure() error {
-	if s.file != nil {
+	if s.db != nil {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+	target := dbPathFor(s.path)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("creating session directory: %w", err)
 	}
+	_, statErr := os.Stat(target)
+	if err := s.openStore(target); err != nil {
+		return err
+	}
+	if statErr == nil {
+		// Another handle or an earlier migration created the database: read
+		// what it holds so the append chains onto its tip and no row is lost.
+		if err := s.loadDB(); err != nil {
+			return err
+		}
+	}
+	if len(s.entries) > 0 {
+		if err := s.migrateEntries(); err != nil {
+			return err
+		}
+	}
+	if target != s.path {
+		s.path = target
+		if strings.HasSuffix(target, sessionExt) {
+			_ = os.Remove(strings.TrimSuffix(target, sessionExt) + legacyExt)
+		}
+	}
+	return nil
+}
 
-	return s.bind(true)
+// migrateEntries writes the entries loaded from a legacy JSONL file into the
+// new database, in one transaction.
+func (s *Session) migrateEntries() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("starting the migration transaction: %w", err)
+	}
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO entries(id, parent, ts, type, payload) VALUES (?, ?, ?, ?, ?)`)
+	if err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("preparing the migration insert: %w", err)
+	}
+	for _, entry := range s.entries {
+		if _, err := stmt.Exec(entry.ID, entry.Parent, entry.TS.Format(time.RFC3339Nano), entry.Type, entry.Payload); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			return fmt.Errorf("migrating entry %s: %w", entry.ID, err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("closing the migration insert: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing the migration: %w", err)
+	}
+	return nil
+}
+
+// dbPathFor is the SQLite database of a session path: a legacy JSONL path
+// maps to its .db sibling, any other path is already the database.
+func dbPathFor(path string) string {
+	if strings.HasSuffix(path, legacyExt) {
+		return strings.TrimSuffix(path, legacyExt) + sessionExt
+	}
+	return path
 }
 
 // Path returns the file backing this session.
@@ -169,7 +275,7 @@ func Latest(dir, prefix string) (path string, found bool, err error) {
 
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".jsonl") {
+		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !isSessionFile(name) {
 			continue
 		}
 		info, statErr := entry.Info()
@@ -218,7 +324,7 @@ func List(dir, prefix, activePath string) ([]Summary, error) {
 	summaries := make([]Summary, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".jsonl") {
+		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !isSessionFile(name) {
 			continue
 		}
 		info, statErr := entry.Info()
@@ -296,7 +402,7 @@ func FamilyPath(dir, prefix, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving session path: %w", err)
 	}
-	if filepath.Dir(abs) != dir || !strings.HasPrefix(filepath.Base(abs), prefix) || !strings.HasSuffix(abs, sessionExt) {
+	if filepath.Dir(abs) != dir || !strings.HasPrefix(filepath.Base(abs), prefix) || !isSessionFile(abs) {
 		return "", fmt.Errorf("session %s does not belong to the family %s", filepath.Base(abs), prefix)
 	}
 
@@ -318,6 +424,7 @@ func Delete(dir, prefix, path, activePath string) (string, error) {
 	if err := os.Remove(abs); err != nil {
 		return "", fmt.Errorf("deleting session %s: %w", filepath.Base(abs), err)
 	}
+	removeIndexSidecars(abs)
 
 	return abs, nil
 }
@@ -337,7 +444,7 @@ func DeleteAll(dir, prefix, activePath string) (int, error) {
 	removed := 0
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, sessionExt) {
+		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !isSessionFile(name) {
 			continue
 		}
 		path := filepath.Join(dir, name)
@@ -347,10 +454,35 @@ func DeleteAll(dir, prefix, activePath string) (int, error) {
 		if err := os.Remove(path); err != nil {
 			return removed, fmt.Errorf("deleting session %s: %w", name, err)
 		}
+		removeIndexSidecars(path)
 		removed++
 	}
 
 	return removed, nil
+}
+
+// isSessionFile reports a name that marks a session file of a family: a
+// current SQLite database or a legacy JSONL file.
+func isSessionFile(name string) bool {
+	if strings.HasSuffix(name, indexExt) {
+		return false
+	}
+	return strings.HasSuffix(name, sessionExt) || strings.HasSuffix(name, legacyExt)
+}
+
+// removeIndexSidecars drops the derived recall index of a session file: the
+// .idx.db and its WAL sidecars, plus the WAL sidecars of a SQLite session
+// database itself. A missing index is not an error: most sessions are never
+// searched, so no index was ever built.
+func removeIndexSidecars(path string) {
+	base := strings.TrimSuffix(strings.TrimSuffix(path, sessionExt), legacyExt) + indexExt
+	_ = os.Remove(base)
+	_ = os.Remove(base + "-wal")
+	_ = os.Remove(base + "-shm")
+	if strings.HasSuffix(path, sessionExt) {
+		_ = os.Remove(path + "-wal")
+		_ = os.Remove(path + "-shm")
+	}
 }
 
 // Close flushes and closes the backing file. A session that was never written
@@ -359,11 +491,11 @@ func (s *Session) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.file == nil {
+	if s.db == nil {
 		return nil
 	}
-	if err := s.file.Close(); err != nil {
-		return fmt.Errorf("closing session file: %w", err)
+	if err := s.db.Close(); err != nil {
+		return fmt.Errorf("closing session database: %w", err)
 	}
 
 	return nil
@@ -399,16 +531,9 @@ func (s *Session) Append(typ string, payload any) (*Entry, error) {
 	if s.current != nil {
 		entry.Parent = s.current.ID
 	}
-	line, err := json.Marshal(entry)
-	if err != nil {
-		return nil, fmt.Errorf("encoding session entry: %w", err)
-	}
-	line = append(line, '\n')
-	if _, err := s.file.Write(line); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO entries(id, parent, ts, type, payload) VALUES (?, ?, ?, ?, ?)`,
+		entry.ID, entry.Parent, entry.TS.Format(time.RFC3339Nano), entry.Type, entry.Payload); err != nil {
 		return nil, fmt.Errorf("writing session entry: %w", err)
-	}
-	if err := s.file.Sync(); err != nil {
-		return nil, fmt.Errorf("syncing session file: %w", err)
 	}
 
 	s.index(entry)
@@ -521,16 +646,40 @@ func (s *Session) Navigate(id string) (*Entry, error) {
 	return entry, nil
 }
 
-// load indexes every line of the file. A crash between a write and its sync
-// can leave a torn line at the very end; it is cut off, because a session
-// that cannot be opened loses everything before that line as well. A final
-// line that is complete but lacks its terminator is kept and terminated, so
-// the next append does not glue itself onto it.
-func (s *Session) load() error {
-	if s.file == nil {
-		return nil // unbound: there is no file to index yet
+// loadDB indexes every entry of the database, oldest first. A crash between
+// an INSERT and its commit leaves no torn row: the transaction either landed
+// or it did not.
+func (s *Session) loadDB() error {
+	rows, err := s.db.Query(`SELECT id, parent, ts, type, payload FROM entries ORDER BY seq`)
+	if err != nil {
+		return fmt.Errorf("reading session entries: %w", err)
 	}
-	file, err := os.Open(s.path)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var entry Entry
+		var ts string
+		if err := rows.Scan(&entry.ID, &entry.Parent, &ts, &entry.Type, &entry.Payload); err != nil {
+			return fmt.Errorf("reading session entry: %w", err)
+		}
+		if _, known := s.byID[entry.ID]; known {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			return fmt.Errorf("parsing session entry time %q: %w", ts, err)
+		}
+		entry.TS = parsed
+		s.index(&entry)
+	}
+	return rows.Err()
+}
+
+// loadJSONL indexes a legacy JSONL session file. A crash between a write and
+// its sync can leave a torn line at the very end; it is dropped, because the
+// file is migrated to SQLite on the first append and a session that cannot be
+// opened loses everything before that line as well.
+func (s *Session) loadJSONL(path string) error {
+	file, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("reading session file: %w", err)
 	}
@@ -540,19 +689,16 @@ func (s *Session) load() error {
 	scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
 	scanner.Split(splitLines)
 	line := 0
-	var offset int64
 	for scanner.Scan() {
 		raw := scanner.Bytes()
 		line++
-		offset += int64(len(raw))
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
-
 		var entry Entry
 		if err := json.Unmarshal(raw, &entry); err != nil || entry.ID == "" {
 			if !bytes.HasSuffix(raw, []byte("\n")) {
-				return s.cutTail(offset - int64(len(raw)))
+				break // torn tail: drop the fragment, keep what is before it
 			}
 			if err != nil {
 				return fmt.Errorf("parsing session file line %d: %w", line, err)
@@ -560,28 +706,8 @@ func (s *Session) load() error {
 			return fmt.Errorf("parsing session file line %d: entry has no id", line)
 		}
 		s.index(&entry)
-		if !bytes.HasSuffix(raw, []byte("\n")) {
-			if _, err := s.file.WriteString("\n"); err != nil {
-				return fmt.Errorf("terminating session file: %w", err)
-			}
-		}
 	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("reading session file: %w", err)
-	}
-	return nil
-}
-
-// cutTail removes the torn last line, so the next append starts on a fresh
-// line instead of extending the fragment.
-func (s *Session) cutTail(offset int64) error {
-	if err := s.file.Truncate(offset); err != nil {
-		return fmt.Errorf("cutting the torn tail of session file: %w", err)
-	}
-	if err := s.file.Sync(); err != nil {
-		return fmt.Errorf("syncing session file: %w", err)
-	}
-	return nil
+	return scanner.Err()
 }
 
 func (s *Session) index(entry *Entry) {

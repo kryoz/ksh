@@ -21,7 +21,7 @@ import (
 
 // sessionExt is the file extension of a session file, the same one the app uses
 // for a project family.
-const sessionExt = ".jsonl"
+const sessionExt = ".db"
 
 // Options are the parts a child run needs that the parent does not hand over by
 // itself: the project location and the hooks the run reports through.

@@ -157,7 +157,7 @@ type rotator struct {
 
 func (r *rotator) NewSession() (string, error) {
 	r.seq++
-	path := filepath.Join(r.dir, fmt.Sprintf("session-%d.jsonl", r.seq))
+	path := filepath.Join(r.dir, fmt.Sprintf("session-%d.db", r.seq))
 	sess, err := session.Open(path)
 	if err != nil {
 		return "", err
@@ -180,7 +180,7 @@ func (r *rotator) ListSessions() ([]session.Summary, error) {
 	}
 	var summaries []session.Summary
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".db") {
 			continue
 		}
 		info, err := entry.Info()
@@ -254,7 +254,7 @@ type rig struct {
 func startRig(t *testing.T, turns [][]provider.Event) *rig {
 	t.Helper()
 
-	return startRigIn(t, t.TempDir(), "session.jsonl", turns)
+	return startRigIn(t, t.TempDir(), "session.db", turns)
 }
 
 // startRigIn builds a rig on the given directory and session file.
@@ -1290,7 +1290,7 @@ func TestServerLoadAfterReconnect(t *testing.T) {
 		t.Fatalf("prompt error = %+v", got.Error)
 	}
 
-	second := startRigIn(t, dir, "fresh.jsonl", nil)
+	second := startRigIn(t, dir, "fresh.db", nil)
 	second.mustInitialize()
 	second.client.send(map[string]any{"jsonrpc": "2.0", "id": "load", "method": methodSessionLoad,
 		"params": map[string]any{"sessionId": sessionID, "cwd": dir}})

@@ -13,8 +13,9 @@ import (
 // Environment overrides of the blackhole section. An operator switches the
 // feature off for one run without editing configuration.
 const (
-	EnvBlackholeEnabled    = "KSH_BLACKHOLE_ENABLED"
-	EnvBlackholeRecallChar = "KSH_BLACKHOLE_RECALL_MAX_CHARS"
+	EnvBlackholeEnabled      = "KSH_BLACKHOLE_ENABLED"
+	EnvBlackholeRecallChar   = "KSH_BLACKHOLE_RECALL_MAX_CHARS"
+	EnvBlackholeIndexEnabled = "KSH_BLACKHOLE_INDEX_ENABLED"
 )
 
 // BlackholeFile is the on-disk shape of the blackhole section of config.json.
@@ -23,6 +24,7 @@ const (
 type BlackholeFile struct {
 	Enabled        *bool `json:"enabled"`
 	RecallMaxChars int   `json:"recallMaxChars"`
+	IndexEnabled   *bool `json:"indexEnabled"`
 }
 
 // BlackholeSection is the shape of a config file, narrowed to the blackhole
@@ -65,6 +67,9 @@ func LoadBlackhole(paths ...string) (blackhole.Config, error) {
 		if file.RecallMaxChars > 0 {
 			merged.RecallMaxChars = file.RecallMaxChars
 		}
+		if file.IndexEnabled != nil {
+			merged.IndexEnabled = *file.IndexEnabled
+		}
 	}
 
 	if value := strings.TrimSpace(os.Getenv(EnvBlackholeEnabled)); value != "" {
@@ -74,6 +79,9 @@ func LoadBlackhole(paths ...string) (blackhole.Config, error) {
 		if chars, convErr := strconv.Atoi(value); convErr == nil && chars > 0 {
 			merged.RecallMaxChars = chars
 		}
+	}
+	if value := strings.TrimSpace(os.Getenv(EnvBlackholeIndexEnabled)); value != "" {
+		merged.IndexEnabled = truthy(value)
 	}
 
 	return merged.Normalized(), nil

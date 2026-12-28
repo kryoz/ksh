@@ -57,8 +57,8 @@ Read the map before a change that spans packages.
    marks the replaced range; it never rewrites records. A turn cut short
    (abort, broken stream, `finish_reason: length`) still records a result
    for every tool call the model asked for; `Session.Messages()` repairs
-   the model-visible copy of files written before that rule. The file is
-   append-only, a torn last line is cut at open, `Session` is mutex-guarded,
+   the model-visible copy of files written before that rule. The store is
+   SQLite (`.db`, WAL), append-only by INSERT, `Session` is mutex-guarded,
    and a session file is swapped only while no turn runs
    (`Agent.TrySetProject`). A custom entry (`entry`) is harness state, not
    a message: the todo list appends one snapshot per commit, and the newest

@@ -573,14 +573,14 @@ func TestServeNewSession(t *testing.T) {
 	}
 
 	resp := got["1"]
-	if resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "session-1.jsonl") {
+	if resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "session-1.db") {
 		t.Fatalf("new_session response = %+v", resp)
 	}
 	if sessions.count != 1 {
 		t.Fatalf("rotator calls = %d, want one", sessions.count)
 	}
 	state := got["2"]
-	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session-1.jsonl") {
+	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session-1.db") {
 		t.Fatalf("get_state after new_session = %+v, want the new file reported", state)
 	}
 }
@@ -593,9 +593,9 @@ func TestServeListAndResumeSessions(t *testing.T) {
 	t.Parallel()
 
 	clientIn, records, sessions := startServer(t, nil)
-	first := filepath.Join(sessions.dir, "session.jsonl")
+	first := filepath.Join(sessions.dir, "session.db")
 	writeSessionFile(t, first, "kept")
-	writeSessionFile(t, filepath.Join(sessions.dir, "session-1.jsonl"), "fresh")
+	writeSessionFile(t, filepath.Join(sessions.dir, "session-1.db"), "fresh")
 	send(t, clientIn, `{"id":"1","type":"new_session"}`)
 	send(t, clientIn, `{"id":"2","type":"list_sessions"}`)
 	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"resume_session","params":{"path":%q}}`, first))
@@ -626,12 +626,12 @@ func TestServeListAndResumeSessions(t *testing.T) {
 	if len(data.Sessions) != 2 {
 		t.Fatalf("sessions = %+v, want the first file and the rotated one", data.Sessions)
 	}
-	if newest := data.Sessions[0]; !newest.Active || filepath.Base(newest.Path) != "session-1.jsonl" {
-		t.Fatalf("newest session = %+v, want session-1.jsonl marked active", newest)
+	if newest := data.Sessions[0]; !newest.Active || filepath.Base(newest.Path) != "session-1.db" {
+		t.Fatalf("newest session = %+v, want session-1.db marked active", newest)
 	}
 
 	resumed := got["3"]
-	if resumed == nil || !resumed.Success || !strings.Contains(string(resumed.Data), "session.jsonl") {
+	if resumed == nil || !resumed.Success || !strings.Contains(string(resumed.Data), "session.db") {
 		t.Fatalf("resume_session response = %+v", resumed)
 	}
 	if path := sessions.agent.Session().Path(); path != first {
@@ -644,7 +644,7 @@ func TestServeListAndResumeSessions(t *testing.T) {
 	}
 
 	state := got["5"]
-	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session.jsonl") {
+	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session.db") {
 		t.Fatalf("get_state after resume = %+v, want the resumed file reported", state)
 	}
 }
@@ -655,9 +655,9 @@ func TestServeDeleteSessions(t *testing.T) {
 	t.Parallel()
 
 	clientIn, records, sessions := startServer(t, nil)
-	active := filepath.Join(sessions.dir, "session.jsonl")
+	active := filepath.Join(sessions.dir, "session.db")
 	writeSessionFile(t, active, "kept")
-	picked := filepath.Join(sessions.dir, "session-9.jsonl")
+	picked := filepath.Join(sessions.dir, "session-9.db")
 	writeSessionFile(t, picked, "gone")
 
 	send(t, clientIn, fmt.Sprintf(`{"id":"1","type":"delete_session","params":{"path":%q}}`, picked))
@@ -678,7 +678,7 @@ func TestServeDeleteSessions(t *testing.T) {
 	}
 
 	deleted := got["1"]
-	if deleted == nil || !deleted.Success || !strings.Contains(string(deleted.Data), "session-9.jsonl") {
+	if deleted == nil || !deleted.Success || !strings.Contains(string(deleted.Data), "session-9.db") {
 		t.Fatalf("delete_session response = %+v", deleted)
 	}
 	if _, err := os.Stat(picked); !errors.Is(err, os.ErrNotExist) {
@@ -704,7 +704,7 @@ func TestServeDeleteSessions(t *testing.T) {
 	}
 
 	list := got["5"]
-	if list == nil || !list.Success || !strings.Contains(string(list.Data), "session.jsonl") {
+	if list == nil || !list.Success || !strings.Contains(string(list.Data), "session.db") {
 		t.Fatalf("list_sessions after the removals = %+v, want the open session listed", list)
 	}
 }
@@ -726,7 +726,7 @@ type rotator struct {
 // NewSession implements transport.SessionRotator.
 func (r *rotator) NewSession() (string, error) {
 	r.count++
-	sess, err := session.Open(filepath.Join(r.dir, fmt.Sprintf("session-%d.jsonl", r.count)))
+	sess, err := session.Open(filepath.Join(r.dir, fmt.Sprintf("session-%d.db", r.count)))
 	if err != nil {
 		return "", err
 	}
@@ -835,7 +835,7 @@ func startServerWith(t *testing.T, turns []([]provider.Event), wire func(*transp
 		t.Fatal("catalog.Default() not found")
 	}
 
-	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
+	sess, err := session.Open(filepath.Join(dir, "session.db"))
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
 	}

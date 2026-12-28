@@ -1,6 +1,8 @@
 package session_test
 
 import (
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -219,12 +221,13 @@ func TestSessionOpenRepairsTornTail(t *testing.T) {
 			if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "after"}); err != nil {
 				t.Fatalf("AppendMessage() error = %v", err)
 			}
-			raw, err := os.ReadFile(path)
+			reopened, err := session.Open(sess.Path())
 			if err != nil {
-				t.Fatalf("ReadFile() error = %v", err)
+				t.Fatalf("Open() reopened error = %v", err)
 			}
-			if lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(lines) != len(tc.want)+1 {
-				t.Fatalf("file has %d lines, want %d:\n%s", len(lines), len(tc.want)+1, raw)
+			defer func() { _ = reopened.Close() }()
+			if got := len(reopened.Messages()); got != len(tc.want)+1 {
+				t.Fatalf("reopened messages = %d, want %d (kept entries plus the append)", got, len(tc.want)+1)
 			}
 		})
 	}
@@ -325,7 +328,8 @@ func TestSessionTwoHandlesAppendWithoutOverwriting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() second error = %v", err)
 	}
-	if _, err := second.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "two"}); err != nil {
+	secondEntry, err := second.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "two"})
+	if err != nil {
 		t.Fatalf("AppendMessage() second error = %v", err)
 	}
 	if _, err := first.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "three"}); err != nil {
@@ -333,17 +337,21 @@ func TestSessionTwoHandlesAppendWithoutOverwriting(t *testing.T) {
 	}
 	_ = second.Close()
 
-	raw, err := os.ReadFile(path)
+	reopened, err := session.Open(path)
 	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
+		t.Fatalf("Open() reopened error = %v", err)
 	}
-	for _, text := range []string{"one", "two", "three"} {
-		if !strings.Contains(string(raw), text) {
-			t.Fatalf("file lost %q:\n%s", text, raw)
-		}
+	defer func() { _ = reopened.Close() }()
+	messages := reopened.Messages()
+	if len(messages) != 2 || messages[0].Content != "one" || messages[1].Content != "three" {
+		t.Fatalf("Messages() = %+v, want the first handle's chain one, three", messages)
 	}
-	if lines := strings.Count(string(raw), "\n"); lines != 3 {
-		t.Fatalf("file has %d lines, want 3:\n%s", lines, raw)
+	if _, err := reopened.Navigate(secondEntry.ID); err != nil {
+		t.Fatalf("Navigate() to the second handle's entry error = %v", err)
+	}
+	messages = reopened.Messages()
+	if len(messages) != 2 || messages[0].Content != "one" || messages[1].Content != "two" {
+		t.Fatalf("Messages() after Navigate = %+v, want the second handle's chain one, two", messages)
 	}
 }
 
@@ -424,12 +432,13 @@ func TestSessionFileAppearsWithFirstEntry(t *testing.T) {
 	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "first"}); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
 	}
-	info, statErr := os.Stat(path)
+	dbPath := strings.TrimSuffix(path, ".jsonl") + ".db"
+	info, statErr := os.Stat(dbPath)
 	if statErr != nil {
-		t.Fatalf("Stat(%s) after the first entry = %v", path, statErr)
+		t.Fatalf("Stat(%s) after the first entry = %v", dbPath, statErr)
 	}
 	if info.Size() == 0 {
-		t.Fatal("the session file is empty after the first entry")
+		t.Fatal("the session database is empty after the first entry")
 	}
 
 	reopened, err := session.Open(path)
@@ -519,6 +528,147 @@ func writeFamilyFile(t *testing.T, dir, name string) string {
 	if _, err := sess.AppendMessage(msg); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
 	}
+	return sess.Path()
+}
 
-	return path
+func TestFamilySkipsRecallIndex(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	const sessionName = "proj-aaa-20260101-000000.000.db"
+	const indexName = "proj-aaa-20260102-000000.000.idx.db"
+	touch(t, dir, sessionName, time.Unix(1000, 0))
+	touch(t, dir, indexName, time.Unix(2000, 0))
+
+	latest, found, err := session.Latest(dir, "proj-aaa")
+	if err != nil {
+		t.Fatalf("Latest() error = %v", err)
+	}
+	if !found || filepath.Base(latest) != sessionName {
+		t.Fatalf("Latest() = %q, %v, want %s", latest, found, sessionName)
+	}
+	summaries, err := session.List(dir, "proj-aaa", "")
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(summaries) != 1 || filepath.Base(summaries[0].Path) != sessionName {
+		t.Fatalf("List() = %+v, want only %s", summaries, sessionName)
+	}
+	if _, err := session.FamilyPath(dir, "proj-aaa", filepath.Join(dir, indexName)); err == nil {
+		t.Fatal("FamilyPath() accepted the recall index as a session")
+	}
+	removed, err := session.DeleteAll(dir, "proj-aaa", "")
+	if err != nil {
+		t.Fatalf("DeleteAll() error = %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("DeleteAll() removed %d files, want only the session", removed)
+	}
+}
+
+func TestLegacyMigrationMergesExistingDatabase(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "session.db")
+	jsonlPath := filepath.Join(dir, "session.jsonl")
+
+	seed, err := session.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(%s) error = %v", dbPath, err)
+	}
+	for _, text := range []string{"one", "two"} {
+		if _, err := seed.AppendMessage(provider.Message{Role: provider.RoleUser, Content: text}); err != nil {
+			t.Fatalf("AppendMessage() error = %v", err)
+		}
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	writeJSONLFromDB(t, dbPath, jsonlPath)
+
+	// A newer handle appends to the database only: the legacy copy is stale.
+	newer, err := session.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(%s) error = %v", dbPath, err)
+	}
+	if _, err := newer.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "three"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	_ = newer.Close()
+
+	legacy, err := session.Open(jsonlPath)
+	if err != nil {
+		t.Fatalf("Open(%s) error = %v", jsonlPath, err)
+	}
+	if _, err := legacy.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "four"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	if legacy.Path() != dbPath {
+		t.Fatalf("Path() = %q, want the migrated database %q", legacy.Path(), dbPath)
+	}
+	_ = legacy.Close()
+	if _, err := os.Stat(jsonlPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want the legacy file removed after migration", jsonlPath, err)
+	}
+
+	reopened, err := session.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(%s) error = %v", dbPath, err)
+	}
+	defer func() { _ = reopened.Close() }()
+	got := messageContents(reopened.Messages())
+	want := []string{"one", "two", "three", "four"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("Messages() = %v, want %v", got, want)
+	}
+}
+
+// writeJSONLFromDB copies the rows of a session database into a legacy JSONL
+// file, the state a crash between migration and cleanup leaves on disk.
+func writeJSONLFromDB(t *testing.T, dbPath, jsonlPath string) {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("opening %s: %v", dbPath, err)
+	}
+	defer func() { _ = db.Close() }()
+	rows, err := db.Query(`SELECT id, parent, ts, type, payload FROM entries ORDER BY seq`)
+	if err != nil {
+		t.Fatalf("reading entries: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var lines []string
+	for rows.Next() {
+		var entry session.Entry
+		var ts string
+		if err := rows.Scan(&entry.ID, &entry.Parent, &ts, &entry.Type, &entry.Payload); err != nil {
+			t.Fatalf("scanning entry: %v", err)
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			t.Fatalf("parsing time %q: %v", ts, err)
+		}
+		entry.TS = parsed
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatalf("encoding entry: %v", err)
+		}
+		lines = append(lines, string(raw))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading entries: %v", err)
+	}
+	if err := os.WriteFile(jsonlPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("writing %s: %v", jsonlPath, err)
+	}
+}
+
+func messageContents(messages []provider.Message) []string {
+	contents := make([]string, 0, len(messages))
+	for _, msg := range messages {
+		contents = append(contents, msg.Content)
+	}
+	return contents
 }

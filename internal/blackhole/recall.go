@@ -89,14 +89,6 @@ func (f *Feature) Recall(q Query) (string, error) {
 	if sess == nil {
 		return "", fmt.Errorf("recalling the session: no session is open")
 	}
-	history, err := Load(sess)
-	if err != nil {
-		return "", err
-	}
-	entries := history.Entries
-	if len(entries) == 0 {
-		return "The session holds no entries yet.", nil
-	}
 	if q.Page < 1 {
 		q.Page = 1
 	}
@@ -105,6 +97,27 @@ func (f *Feature) Recall(q Query) (string, error) {
 	}
 	budget := f.cfg.RecallMaxChars
 
+	// A plain text search goes through the FTS5 index when it is enabled; a
+	// drill-down, an entry handle, mode:touched and a query-less recall stay
+	// on the in-memory path, and any index failure falls through to it.
+	if q.Text != "" && q.Mode != ModeTouched && f.cfg.IndexEnabled {
+		if _, ok := parseDrill(q.Text); !ok {
+			if _, ok := parseIndex(q.Text); !ok {
+				if out, handled := f.indexedSearch(sess, q, budget); handled {
+					return out, nil
+				}
+			}
+		}
+	}
+
+	history, err := Load(sess)
+	if err != nil {
+		return "", err
+	}
+	entries := history.Entries
+	if len(entries) == 0 {
+		return "The session holds no entries yet.", nil
+	}
 	if drill, ok := parseDrill(q.Text); ok {
 		return f.drill(entries, drill, budget)
 	}
@@ -291,6 +304,11 @@ func writtenContent(entry Entry) string {
 // search runs the query and renders one page of ranked hits.
 func (f *Feature) search(entries []Entry, q Query, budget int) string {
 	hits := searchEntries(entries, q.Text, q.Mode)
+	return renderSearchResults(hits, q, budget)
+}
+
+// renderSearchResults pages ranked hits into one response.
+func renderSearchResults(hits []hit, q Query, budget int) string {
 	if len(hits) == 0 {
 		return fmt.Sprintf("No matches for %q in the session history. Try fewer terms, or a regex pattern.", q.Text)
 	}

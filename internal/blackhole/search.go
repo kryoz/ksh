@@ -115,13 +115,9 @@ func searchEntries(entries []Entry, query, mode string) []hit {
 // regexHits scores an entry by how many times the pattern matches it, newest
 // first among equals.
 func regexHits(entries []Entry, docs []string, query string) []hit {
-	pattern, err := regexp.Compile(`(?i)` + query)
-	if err != nil {
-		literal := regexp.QuoteMeta(query)
-		pattern, err = regexp.Compile(`(?i)` + literal)
-		if err != nil {
-			return nil
-		}
+	pattern := compileRegex(query)
+	if pattern == nil {
+		return nil
 	}
 
 	hits := make([]hit, 0, len(entries))
@@ -139,6 +135,20 @@ func regexHits(entries []Entry, docs []string, query string) []hit {
 	sortHits(hits)
 
 	return hits
+}
+
+// compileRegex builds the case-insensitive matcher of a query, falling back to
+// a literal pattern when the query is not valid regular expression syntax.
+func compileRegex(query string) *regexp.Regexp {
+	pattern, err := regexp.Compile(`(?i)` + query)
+	if err != nil {
+		pattern, err = regexp.Compile(`(?i)` + regexp.QuoteMeta(query))
+		if err != nil {
+			return nil
+		}
+	}
+
+	return pattern
 }
 
 // bm25Hits ranks the corpus by BM25+ over the query terms and drops the hits

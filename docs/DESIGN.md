@@ -184,7 +184,7 @@ App хранит и переиспользует при смене сессии 
 cmd/ksh/             точка входа: tui | serve | print | analyze | models | doctor | mem | acp
 internal/protocol/   записи, JSONL-кодек, id-корреляция, таблица слэш-команд
 internal/core/       цикл агента, очереди steer/follow_up, отмена, бюджет прогона
-internal/session/    append-only JSONL-дерево сессий, ветки, custom-записи
+internal/session/    append-only SQLite-дерево сессий (.db), ветки, custom-записи; legacy .jsonl мигрирует при первом append
 internal/prompt/     слои, слоты, {{ var }}, план кэша, головы ролей
 internal/analysis/   правила K001-K012, K014, репорт, вердикт
 internal/provider/   OpenAI-совместимый SSE-стриминг, fake, квоты, скорости
@@ -407,11 +407,11 @@ slot 4: tooling           протокол якорей, собран в бин�
 
 ## 9. Сессия
 
-JSONL-дерево: каждая запись имеет `id` и `parent`, текущая запись задаёт
+SQLite-дерево (`.db`, WAL): каждая запись имеет `id` и `parent`, текущая запись задаёт
 активную ветку. Типы: `message`, `model_change`, `compaction`,
-`session_info`, `entry`. Файл открыт для append (два процесса добавляют
-строки, а не пишут поверх чужих), оборванная последняя строка отрезается при
-открытии, файл создаётся с первой записью.
+`session_info`, `entry`. Запись — один `INSERT` в транзакции, два handle
+добавляют записи независимо, файл создаётся с первой записью. Legacy
+`.jsonl` мигрирует в `.db` при первом append.
 
 `entry` несёт `{kind, ...}` и пропускается читателем при незнакомом `kind`.
 Две записи пишет сам харнес: снимок todo-списка при каждом изменении (список

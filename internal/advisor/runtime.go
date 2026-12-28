@@ -162,11 +162,11 @@ func New(parent *core.Agent, cfg Config, opts Options, model provider.Model) (*R
 // sessions family.
 func sessionPath(sessionsDir, parentPath string) string {
 	base := filepath.Base(parentPath)
-	stem := strings.TrimSuffix(base, ".jsonl")
+	stem := strings.TrimSuffix(strings.TrimSuffix(base, ".db"), ".jsonl")
 	if sessionsDir == "" {
 		sessionsDir = filepath.Dir(parentPath)
 	}
-	return filepath.Join(sessionsDir, "advisor", stem+"-advisor.jsonl")
+	return filepath.Join(sessionsDir, "advisor", stem+"-advisor.db")
 }
 
 // registry builds the read-only tool list of the advisor agent from the

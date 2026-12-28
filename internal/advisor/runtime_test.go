@@ -307,7 +307,7 @@ func TestRuntimeReviewsEveryFifthTurnByDefault(t *testing.T) {
 
 func TestSessionPath(t *testing.T) {
 	got := sessionPath(filepath.Join("a", "sessions"), filepath.Join("a", "sessions", "proj-123.jsonl"))
-	want := filepath.Join("a", "sessions", "advisor", "proj-123-advisor.jsonl")
+	want := filepath.Join("a", "sessions", "advisor", "proj-123-advisor.db")
 	if got != want {
 		t.Fatalf("sessionPath = %q, want %q", got, want)
 	}

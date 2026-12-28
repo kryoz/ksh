@@ -23,7 +23,7 @@
 | `lsp` | `internal/lsp`, `internal/app` | `enabled`, серверы, окна диагностик | включено; сервер стартует, только если команда в `PATH` |
 | `web` | `internal/web` | `enabled`, `provider`, `baseURL`, `apiKey`, лимиты выдачи и страницы | включено; бэкенда нет, пока не задан `baseURL` |
 | `rtk` | `internal/rtk`, `tools/bash` | `enabled`, `binary`, `mode`, компакция вывода, `showRewriteNotices` | включено; `read` остаётся точным, lossy-компакция чтения — по запросу |
-| `blackhole` | `internal/blackhole`, `tools/recall` | `enabled`, `recallMaxChars` | включено |
+| `blackhole` | `internal/blackhole`, `tools/recall` | `enabled`, `recallMaxChars`, `indexEnabled` (FTS5-индекс recall; выключен — поиск в памяти, как раньше) | включено |
 | `research` | `internal/child`, `tools/research` | `enabled`, `budgetRequests`, `reportMaxChars`, `prefixSupportMs` | выключено |
 | `todoist` | `internal/child`, `tools/todo` (`run`) | те же ключи для роли-исполнителя | включено |
 | `permissions` | `internal/transport`, `internal/acp` | `allowAll` — все gated-инструменты без вопроса | выключено; `allow_all` в модалке пишет `allowAll: true` в проектный `.ksh/config.json`, проектный перекрывает глобальный |
@@ -58,7 +58,7 @@
 | Переменная | Что двигает |
 |---|---|
 | `KSH_RTK_ENABLED`, `KSH_RTK_MODE`, `KSH_RTK_BINARY` | оптимизатор rtk: вкл/выкл, режим, путь к бинарю |
-| `KSH_BLACKHOLE_ENABLED`, `KSH_BLACKHOLE_RECALL_MAX_CHARS` | компакция истории и бюджет ответа `recall` |
+| `KSH_BLACKHOLE_ENABLED`, `KSH_BLACKHOLE_RECALL_MAX_CHARS`, `KSH_BLACKHOLE_INDEX_ENABLED` | компакция истории, бюджет ответа `recall`, FTS5-индекс recall |
 | `KSH_RESEARCH_ENABLED`, `KSH_RESEARCH_MODE` | роль research (поставляется выключенной) |
 | `KSH_TODOIST_ENABLED` | роль todoist |
 | `KSH_ADVISOR_ENABLED`, `KSH_ADVISOR_MODEL` | фоновый ревьюер advisor |

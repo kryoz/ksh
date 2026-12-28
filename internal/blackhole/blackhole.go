@@ -31,6 +31,9 @@ type Config struct {
 	Enabled bool
 	// RecallMaxChars bounds one recall response.
 	RecallMaxChars int
+	// IndexEnabled switches the SQLite FTS5 recall index on. Off, recall
+	// keeps the in-memory BM25 path and builds no index file.
+	IndexEnabled bool
 }
 
 // Feature is the compaction and recall engine of one project. The session is
@@ -57,7 +60,7 @@ type Report struct {
 // DefaultConfig returns the built-in configuration: the feature is on, so a
 // compaction is one command away in every project that does not opt out.
 func DefaultConfig() Config {
-	return Config{Enabled: true, RecallMaxChars: DefaultRecallMaxChars}
+	return Config{Enabled: true, RecallMaxChars: DefaultRecallMaxChars, IndexEnabled: true}
 }
 
 // New builds the feature for one project.

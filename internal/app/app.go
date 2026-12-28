@@ -30,7 +30,7 @@ import (
 )
 
 // sessionExt is the file extension that marks a session file of a family.
-const sessionExt = ".jsonl"
+const sessionExt = ".db"
 
 // Options selects the project, model and session for one run.
 type Options struct {
@@ -579,7 +579,7 @@ func newSessionPath(dir, prefix string) string {
 // that carries no readable clock yields the zero time, and the compiler then
 // takes its own now.
 func sessionStamp(path string) time.Time {
-	name := strings.TrimSuffix(filepath.Base(path), sessionExt)
+	name := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), sessionExt), ".jsonl")
 	if len(name) < len(sessionStampLayout) {
 		return time.Time{}
 	}
