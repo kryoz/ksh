@@ -16,6 +16,7 @@
 | `models[].vision` | `internal/provider`, `tools/read` | `true` — единственное, по чему модель видит изображения | `false` |
 | `models[].reasoningEffort` | `internal/provider` | усилие рассуждения модели; словарь `provider.Efforts` | пусто — решает эндпоинт |
 | `models[].thinkingFormat` | `internal/provider` | диалект провода уровня рассуждения; пока один — `zai`: объект `thinking` рядом с `reasoning_effort`, без усилия уходит `disabled` | пусто — решает эндпоинт |
+| `models[].provider` = `openai-codex` | `internal/provider` | ChatGPT/Codex через Responses API; без `apiKey` вход по `ksh codex-login` (device-code OAuth, грант в `~/.ksh/codex-auth.json`), квоты из `wham/usage` в `/usage` | `https://chatgpt.com/backend-api` |
 | `reasoningEffort` | `internal/config`, `core.Agent.SetEffort` | то же усилие для всего проекта; `/effort` пишет этот ключ | пусто |
 | `primaryProjectLang` | `internal/config` -> `prompt.Options.PrimaryLang` | шаблон специализации системного промпта; пишет `/lang`, читает компилятор один раз за запуск | ключа нет — авторские слоты без профиля |
 | `promptStyle` | `internal/config` -> `prompt.Options.Style` | сценарий правок системного промпта: `restrained` (по умолчанию) или `creative`; пишет `/style` | ключа нет — сценарий `restrained` |

@@ -222,7 +222,11 @@ func quotaLinesLabel(ctx context.Context, model provider.Model, label, indent st
 	if err != nil {
 		return []string{indent + label + "quota: unavailable (" + err.Error() + ")"}
 	}
-	head := indent + label + "quota (GLM Coding Plan"
+	kind := "GLM Coding Plan"
+	if model.Provider == "openai-codex" {
+		kind = "ChatGPT"
+	}
+	head := indent + label + "quota (" + kind
 	if report.Plan != "" {
 		head += " " + report.Plan
 	}

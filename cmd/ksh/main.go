@@ -73,6 +73,7 @@ func newRootCommand() *cobra.Command {
 		c.analyzeCommand(),
 		c.modelsCommand(),
 		c.doctorCommand(),
+		c.codexLoginCommand(),
 		c.memoryCommand(),
 		c.acpCommand(),
 	)

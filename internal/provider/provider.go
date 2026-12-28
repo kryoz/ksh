@@ -81,6 +81,15 @@ type Message struct {
 	// is kept so a thinking-mode endpoint gets it back for the tool loop
 	// of its own turn, which is where one asks for it.
 	Thinking string `json:"thinking,omitempty"`
+	// ReasoningItems are the raw reasoning items the Responses API returned
+	// for this turn (encrypted content included). Only the Codex provider
+	// sets them, and only it replays them: a function_call without its
+	// preceding reasoning item is a 400 on the Codex models.
+	ReasoningItems []json.RawMessage `json:"reasoning_items,omitempty"`
+	// ReasoningModel is the model that produced ReasoningItems. Encrypted
+	// reasoning is model-bound: replaying it to another model is a 400, so
+	// the Codex provider replays only items from its own model.
+	ReasoningModel string `json:"reasoning_model,omitempty"`
 	// TS is the time the session recorded the message. It is nil for a message
 	// that has no entry of its own, a stand-in result of a run cut short.
 	TS *time.Time `json:"ts,omitempty"`
@@ -146,12 +155,15 @@ type Usage struct {
 // ToolCall is emitted once per assembled call; Usage and FinishReason arrive
 // with the final events.
 type Event struct {
-	Type         string   `json:"type"`
-	Text         string   `json:"text,omitempty"`
-	Thinking     string   `json:"thinking,omitempty"`
-	ToolCall     ToolCall `json:"tool_call,omitempty"`
-	FinishReason string   `json:"finish_reason,omitempty"`
-	Usage        Usage    `json:"usage,omitempty"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
+	// Reasoning is one completed raw reasoning item of a Responses stream,
+	// carried on a delta event so the caller can store it for replay.
+	Reasoning    json.RawMessage `json:"reasoning,omitempty"`
+	ToolCall     ToolCall        `json:"tool_call,omitempty"`
+	FinishReason string          `json:"finish_reason,omitempty"`
+	Usage        Usage           `json:"usage,omitempty"`
 	// Speed is the throughput measured over this stream, set on the usage
 	// event of providers ksh cannot probe for rates.
 	Speed Speed  `json:"speed,omitempty"`

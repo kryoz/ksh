@@ -16,6 +16,14 @@
       "contextWindow": 128000,
       "maxOutput": 16384,
       "vision": false
+    },
+    {
+      "id": "gpt-5.1-codex",
+      "provider": "openai-codex",
+      "baseURL": "https://chatgpt.com/backend-api",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "vision": true
     }
   ]
 }

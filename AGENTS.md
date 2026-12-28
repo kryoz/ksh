@@ -179,6 +179,10 @@ The key-by-key reference - where a key is read, its default, its env switch - is
 - Analysis verdict `block` stops the request. Thresholds are named constants in
   `internal/analysis/rules.go`, not literals in a body.
 - Tests run on `provider: fake`; real external services never appear in tests.
+- `openai-codex` speaks the Responses API over a ChatGPT OAuth grant
+  (`~/.ksh/codex-auth.json`, `ksh codex-login` device flow) or an API key;
+  it replays encrypted reasoning items, model-bound, and reads plan quota
+  from `wham/usage` in `/usage`.
 - `vision: true` on a model entry is the only way a model sees images: a `read` of an
   image file attaches it on such a model and stays a refusal on the rest.
 - rtk and blackhole are built-in, not extensions. `read` stays exact by

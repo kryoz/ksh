@@ -836,11 +836,12 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 	a.budget(ctx).add()
 
 	var (
-		text     strings.Builder
-		thinking strings.Builder
-		calls    []provider.ToolCall
-		usage    provider.Usage
-		done     provider.Event
+		text           strings.Builder
+		thinking       strings.Builder
+		calls          []provider.ToolCall
+		reasoningItems []json.RawMessage
+		usage          provider.Usage
+		done           provider.Event
 		// measured is the rate the stream itself reported: the reading of an
 		// endpoint ksh cannot probe, preferred over the last probe answer.
 		measured *provider.Speed
@@ -860,6 +861,9 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 				thinking.WriteString(ev.Thinking)
 				a.emit(protocol.EventThinkingDelta, protocol.ThinkingDeltaData{Thinking: ev.Thinking})
 			}
+			if len(ev.Reasoning) > 0 {
+				reasoningItems = append(reasoningItems, ev.Reasoning)
+			}
 			if ev.Error != "" {
 				a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: ev.Error})
 			}
@@ -878,10 +882,14 @@ func (a *Agent) streamTurn(ctx context.Context, plan prompt.Plan) (provider.Mess
 	}
 
 	assistant := provider.Message{
-		Role:      provider.RoleAssistant,
-		Content:   text.String(),
-		Thinking:  thinking.String(),
-		ToolCalls: calls,
+		Role:           provider.RoleAssistant,
+		Content:        text.String(),
+		Thinking:       thinking.String(),
+		ToolCalls:      calls,
+		ReasoningItems: reasoningItems,
+	}
+	if len(reasoningItems) > 0 {
+		assistant.ReasoningModel = plan.Model.ID
 	}
 	a.emit(protocol.EventMessageEnd, nil)
 	if measured != nil {

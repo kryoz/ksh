@@ -8,6 +8,8 @@ func For(model Model) (Provider, error) {
 	switch model.Provider {
 	case "fake":
 		return NewFake(TextTurn("", Usage{})), nil
+	case "openai-codex":
+		return NewCodex(model.Provider), nil
 	case "", "openai", "openai-compatible", "openai-responses", "qwen", "deepseek", "zai", "llama.cpp", "vllm", "ollama", "strata", "gufo":
 		return NewOpenAI(model.Provider), nil
 	default:

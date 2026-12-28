@@ -83,15 +83,20 @@ type zaiQuotaPayload struct {
 }
 
 // QuotaSupported reports whether the harness knows how to fetch the account
-// quota of a model's provider: today only the Z.AI GLM endpoints answer.
+// quota of a model's provider: the Z.AI GLM endpoints and the ChatGPT
+// Codex backend answer.
 func QuotaSupported(model Model) bool {
-	return model.Provider == "zai"
+	return model.Provider == "zai" || model.Provider == "openai-codex"
 }
 
-// Quota fetches the GLM Coding Plan quota of the account the model's key
-// belongs to. An account without a coding plan is an error, not an empty
-// report: the caller renders the reason as one line.
+// Quota fetches the account quota of a model's provider: the GLM Coding
+// Plan quota for zai, the ChatGPT plan quota for openai-codex. An account
+// without a plan is an error, not an empty report: the caller renders the
+// reason as one line.
 func Quota(ctx context.Context, model Model) (*QuotaReport, error) {
+	if model.Provider == "openai-codex" {
+		return CodexQuota(ctx, model)
+	}
 	if model.APIKey == "" {
 		return nil, errors.New("model has no API key")
 	}
