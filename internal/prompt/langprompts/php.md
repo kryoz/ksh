@@ -10,7 +10,7 @@ No stubs, no TODOs, no placeholder logic.
 - Treat all external input (requests, queue messages, files, third-party API
   responses) as untrusted. Never drop validation, authorization checks,
   or error handling that prevents data loss.
-- Priority on conflict: security/data safety > explicit user request >
+- Priority on conflict: security/data safety > explicit user request.
 - If the user insists on the full version, build it. No re-arguing.
 
 # Workflow

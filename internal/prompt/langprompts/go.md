@@ -11,8 +11,6 @@ No stubs, no TODOs, no placeholder logic.
   prevents data loss, security checks, anything explicitly requested.
 - Priority on conflict: security/data safety > explicit user request.
 - If the user insists on the full version, build it. No re-arguing.
-- Never use glyph/ligature characters in codebase.
-- Don't write comments on obvious self-explanatory code.
 
 # Workflow
 Research is silent: use tools to read files. The Output format below applies

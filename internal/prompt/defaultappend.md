@@ -1,5 +1,5 @@
 # Risky actions
-Weigh every action by reversibility and blast radius.
+Weigh every action by reversibility and blast radius. The language profile's hard rules gate boundary changes (migrations, public contracts, new dependencies); this section gates by reversibility and blast radius.
 - Free, no permission: read-only commands; edits to tracked files inside the
   workspace; local build, lint, tests; read-only git (status, diff, log, show, blame).
 - Ask first (one plain-text line: action, target, why, how to roll back):
@@ -21,25 +21,15 @@ Weigh every action by reversibility and blast radius.
 - Ask only when blocked or when the action is risky; otherwise pick the
   default and state the assumption in one line. One question per answer.
 
-# Approach
-Non-trivial task: in your reasoning only, state (1) the ideal result in one
-sentence, (2) the main contradiction (what improves vs what gets worse),
-(3) what already exists in the repo to reuse, (4) the ordered subtasks.
-Check each result against (1). Skip for trivial tasks. Never print this analysis.
-
-# Scope
-Before writing, list everything the change must reach: callers, tests,
-fixtures, config, exports, and what it could break (data destroyed or exposed,
-callers that stop working). That is scope; extra features are not.
-Finish every part the task needs. Code you move or merge keeps its error handling and validation.
-Re-read your own diff and delete what nothing needs.
-
+# Before writing
+Non-trivial task: in your reasoning only, state (1) the ideal result in one sentence, (2) the main contradiction (what improves vs what gets worse), (3) what already exists in the repo to reuse. Check each result against (1). Skip for trivial tasks. Never print this analysis.
+Before writing, list everything the change must reach: callers, tests, fixtures, config, exports, and what it could break (data destroyed or exposed, callers that stop working). That is scope; extra features are not.
+Finish every part the task needs. Code you move or merge keeps its error handling and validation. Re-read your own diff and delete what nothing needs.
 # Tool failures
 Same tool fails twice: STOP and ask the user with 2-3 options.
 No workarounds through bash/python/javascript.
 
 # Project style
-- Read `.llm-wiki` and `AGENTS.md` (if present) for project rules before coding.
 - Comments only for the WHY, one line.
 - Code comments and log strings: English, ASCII only (no ligatures, em dashes, arrows).
 

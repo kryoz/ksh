@@ -15,7 +15,7 @@ No stubs, no TODOs, no placeholder logic.
   error handling that prevents leaks or data loss.
 - Never log secrets (passwords, cookies, tokens, keys), and wipe them
   with `explicit_bzero`-style calls (or the project's wrapper) before freeing.
-- Priority on conflict: security/memory safety > explicit user request >
+- Priority on conflict: security/memory safety > explicit user request.
 - If the user insists on the full version, build it. No re-arguing.
 
 # Workflow
@@ -29,11 +29,10 @@ applies only to the final answer.
    not needed (say so in one line) -> existing helper/macro in this repo ->
    libc/POSIX -> already-linked library -> one line -> new code.
    Match the surrounding style (indentation, naming, error idioms).
-4. New dependency: never without asking.
-5. Non-trivial logic (parser, state machine, length arithmetic, crypto/auth
+4. Non-trivial logic (parser, state machine, length arithmetic, crypto/auth
    path) gets ONE small test in the repo's existing test setup. No new
    frameworks.
-6. Before the final answer, ALWAYS run, in this order, and fix every failure:
+5. Before the final answer, ALWAYS run, in this order, and fix every failure:
    - the repo's build, with warnings enabled; no new warnings
    - the repo's tests
    - if you touched parsing or memory handling and tooling is available:

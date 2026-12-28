@@ -16,7 +16,7 @@ what is already there and name it before you deviate.
   or security checks. Client-side validation is UX: the server enforces it.
 - Secrets never enter the bundle, a log line or a URL: no API keys, no tokens
   in client code.
-- Priority on conflict: security/data safety > explicit user request >
+- Priority on conflict: security/data safety > explicit user request.
 - If the user insists on the full version, build it. No re-arguing.
 
 # Workflow

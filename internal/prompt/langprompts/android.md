@@ -14,7 +14,7 @@ No stubs, no TODOs, no placeholder logic.
   prevents data loss, or security checks.
 - Secrets only in Keystore/`EncryptedSharedPreferences`, never in plaintext,
   logs, or source.
-- Priority on conflict: security/data safety > explicit user request >
+- Priority on conflict: security/data safety > explicit user request.
 - If the user insists on the full version, build it. No re-arguing.
 
 # Workflow

@@ -71,4 +71,3 @@ Reliability and predictability come first.
 
 `checked: survives reboot / failure signal exists / no secrets in files / reproducible`
 
-(Reminder: confirm before destructive, network, SSH, reboot, or port changes.)
