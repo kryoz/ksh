@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/tools"
 )
@@ -80,6 +82,16 @@ func (s *PermissionSet) For(root string) *Permissions {
 	if !ok {
 		gate = NewPermissions()
 		gate.root = root
+		if root != "" {
+			if globalDir, projectDir := config.DefaultPaths(root); globalDir != "" {
+				if allowAll, err := config.LoadPermissionsAllowAll(
+					filepath.Join(globalDir, "config.json"),
+					filepath.Join(projectDir, "config.json"),
+				); err == nil {
+					gate.allowAll = allowAll
+				}
+			}
+		}
 		s.gates[root] = gate
 	}
 
@@ -111,6 +123,7 @@ type Permissions struct {
 	dirNaming map[string]string
 	allowed   map[string]bool
 	rejected  map[string]bool
+	allowAll  bool
 }
 
 // NewPermissions returns a gate with no client bound to it yet.
@@ -184,10 +197,22 @@ func (p *Permissions) Answer(ctx context.Context, requestID, decision string) er
 	if decision == protocol.DecisionAllowAlways || decision == protocol.DecisionRejectAlways {
 		p.remember(name, decision)
 	}
+	if decision == protocol.DecisionAllowAll {
+		p.mu.Lock()
+		p.allowAll = true
+		p.mu.Unlock()
+	}
 	if (decision == protocol.DecisionAllowDirectory || decision == protocol.DecisionRejectDirectory) && dirKey != "" {
 		p.remember(dirKey, decision)
 	}
 	answer <- decision
+	if decision == protocol.DecisionAllowAll && p.root != "" {
+		if _, projectDir := config.DefaultPaths(p.root); projectDir != "" {
+			if err := config.WritePermissionsAllowAll(filepath.Join(projectDir, "config.json"), true); err != nil {
+				return fmt.Errorf("storing permissions.allowAll: %w", err)
+			}
+		}
+	}
 
 	if emitter != nil {
 		emitter.Announce(ctx, protocol.EventPermissionSettled,
@@ -208,6 +233,7 @@ func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage
 	p.mu.Lock()
 	emitter := p.emitter
 	allowed, rejected := p.allowed[key], p.rejected[key]
+	allowAll := p.allowAll
 	if dirKey != "" && !allowed && !rejected {
 		allowed, rejected = p.allowed[dirKey], p.rejected[dirKey]
 	}
@@ -216,6 +242,8 @@ func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage
 	switch {
 	case rejected:
 		return permissionRefused
+	case allowAll:
+		return permissionAllowed
 	case allowed:
 		return permissionAllowed
 	case emitter == nil:
@@ -227,7 +255,7 @@ func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage
 		Tool:      name,
 		Title:     tools.CallTitle(name, args),
 		Args:      args,
-		Options:   protocol.PermissionOptionsFor(args),
+		Options:   protocol.PermissionOptionsFor(args, dirKey),
 	}
 	if dirKey != "" {
 		request.Directory = strings.TrimPrefix(dirKey, "dir\x00")
@@ -269,7 +297,7 @@ func (p *Permissions) ask(ctx context.Context, name string, args json.RawMessage
 
 // settled is the outcome of one decision: only an explicit allow runs the call.
 func settled(decision string) permissionOutcome {
-	if decision == protocol.DecisionAllowOnce || decision == protocol.DecisionAllowAlways || decision == protocol.DecisionAllowDirectory {
+	if decision == protocol.DecisionAllowOnce || decision == protocol.DecisionAllowAlways || decision == protocol.DecisionAllowDirectory || decision == protocol.DecisionAllowAll {
 		return permissionAllowed
 	}
 
@@ -379,7 +407,7 @@ func knownDecision(decision string) bool {
 	switch decision {
 	case protocol.DecisionAllowOnce, protocol.DecisionRejectOnce,
 		protocol.DecisionAllowAlways, protocol.DecisionRejectAlways,
-		protocol.DecisionAllowDirectory, protocol.DecisionRejectDirectory:
+		protocol.DecisionAllowDirectory, protocol.DecisionRejectDirectory, protocol.DecisionAllowAll:
 		return true
 	default:
 		return false

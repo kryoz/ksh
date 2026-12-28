@@ -151,6 +151,7 @@ const (
 	DecisionAllowOnce    = "allow_once"
 	DecisionRejectOnce   = "reject_once"
 	DecisionAllowAlways  = "allow_always"
+	DecisionAllowAll     = "allow_all"
 	DecisionRejectAlways = "reject_always"
 	// Directory decisions remember the parent directory of the path, not the
 	// exact file: every later write under that directory is settled without a
@@ -724,20 +725,19 @@ func PermissionOptions() []PermissionOption {
 	return []PermissionOption{
 		{ID: DecisionAllowOnce, Name: "Allow once", Kind: "allow_once"},
 		{ID: DecisionAllowAlways, Name: "Always allow", Kind: "allow_always"},
+		{ID: DecisionAllowAll, Name: "Allow all", Kind: "allow_all"},
 		{ID: DecisionRejectOnce, Name: "Reject once", Kind: "reject_once"},
 		{ID: DecisionRejectAlways, Name: "Always reject", Kind: "reject_always"},
 	}
 }
 
 // PermissionOptionsFor returns the answers for one call: the base set, plus
-// the directory decisions when the call carries a path. A bash call has no
-// directory to approve, so it gets only the base set.
-func PermissionOptionsFor(args json.RawMessage) []PermissionOption {
+// the directory decisions when dirKey names the directory the call acts in.
+// A bash call with no single directory, or a call with no path, gets only
+// the base set.
+func PermissionOptionsFor(args json.RawMessage, dirKey string) []PermissionOption {
 	options := PermissionOptions()
-	var fields struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(args, &fields); err != nil || fields.Path == "" {
+	if dirKey == "" {
 		return options
 	}
 	return append(options,

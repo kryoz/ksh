@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+
+	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/tools"
 	"sync"
 )
@@ -40,6 +43,7 @@ type Gate struct {
 	// allowed and rejected are the tools the client answered always for.
 	allowed  map[string]bool
 	rejected map[string]bool
+	allowAll bool
 }
 
 // NewGate returns a gate no client is bound to yet.
@@ -56,6 +60,16 @@ func (g *Gate) SetRoot(root string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.root = root
+	if root != "" {
+		if globalDir, projectDir := config.DefaultPaths(root); globalDir != "" {
+			if allowAll, err := config.LoadPermissionsAllowAll(
+				filepath.Join(globalDir, "config.json"),
+				filepath.Join(projectDir, "config.json"),
+			); err == nil {
+				g.allowAll = allowAll
+			}
+		}
+	}
 }
 
 // Decorate implements app.Options.ToolDecorator: a mutating tool is wrapped,
@@ -77,6 +91,7 @@ func (g *Gate) bind(transport permissionTransport) {
 	g.transport = transport
 	g.allowed = map[string]bool{}
 	g.rejected = map[string]bool{}
+	g.allowAll = false
 }
 
 // unbind forgets the client: a question still waiting ends unanswered.
@@ -98,25 +113,17 @@ func (g *Gate) dirKeyFor(args json.RawMessage) string {
 	return tools.PermissionDirKey(args, g.root)
 }
 
-// hasPathArg reports whether a call carries a path, and so can be approved for
-// its whole directory.
-func hasPathArg(args json.RawMessage) bool {
-	var fields struct {
-		Path string `json:"path"`
-	}
-	return json.Unmarshal(args, &fields) == nil && fields.Path != ""
-}
-
 // permissionOptionsFor returns the answers for one call: the base set, plus
-// the directory decisions when the call carries a path.
-func permissionOptionsFor(args json.RawMessage) []permissionOption {
+// the directory decisions when the call acts in one directory.
+func permissionOptionsFor(args json.RawMessage, root string) []permissionOption {
 	options := []permissionOption{
 		{OptionID: optionAllowOnce, Name: "Allow", Kind: optionAllowOnce},
 		{OptionID: optionAllowAlways, Name: "Always allow", Kind: optionAllowAlways},
+		{OptionID: optionAllowAll, Name: "Allow all", Kind: optionAllowAll},
 		{OptionID: optionRejectOnce, Name: "Reject", Kind: optionRejectOnce},
 		{OptionID: optionRejectAlways, Name: "Always reject", Kind: optionRejectAlways},
 	}
-	if hasPathArg(args) {
+	if tools.PermissionDirKey(args, root) != "" {
 		options = append(options,
 			permissionOption{OptionID: optionAllowDirectory, Name: "Allow for directory", Kind: optionAllowDirectory},
 			permissionOption{OptionID: optionRejectDirectory, Name: "Reject for directory", Kind: optionRejectDirectory},
@@ -134,12 +141,16 @@ func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool
 	g.mu.Lock()
 	transport := g.transport
 	allowed, rejected := g.allowed[key], g.rejected[key]
+	allowAll := g.allowAll
 	if dirKey != "" && !allowed && !rejected {
 		allowed, rejected = g.allowed[dirKey], g.rejected[dirKey]
 	}
 	g.mu.Unlock()
 	if rejected {
 		return false, nil
+	}
+	if allowAll {
+		return true, nil
 	}
 	if allowed {
 		return true, nil
@@ -154,6 +165,17 @@ func (g *Gate) ask(ctx context.Context, name string, args json.RawMessage) (bool
 	switch {
 	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionAllowAlways:
 		g.remember(key, true)
+		return true, nil
+	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionAllowAll:
+		g.mu.Lock()
+		g.allowAll = true
+		root := g.root
+		g.mu.Unlock()
+		if root != "" {
+			if _, projectDir := config.DefaultPaths(root); projectDir != "" {
+				_ = config.WritePermissionsAllowAll(filepath.Join(projectDir, "config.json"), true)
+			}
+		}
 		return true, nil
 	case outcome.Outcome == outcomeSelected && outcome.OptionID == optionRejectAlways:
 		g.remember(key, false)

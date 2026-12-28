@@ -579,6 +579,7 @@ func (c *client) waitPermission() (string, requestPermissionParams) {
 		want := []permissionOption{
 			{OptionID: optionAllowOnce, Name: "Allow", Kind: optionAllowOnce},
 			{OptionID: optionAllowAlways, Name: "Always allow", Kind: optionAllowAlways},
+			{OptionID: optionAllowAll, Name: "Allow all", Kind: optionAllowAll},
 			{OptionID: optionRejectOnce, Name: "Reject", Kind: optionRejectOnce},
 			{OptionID: optionRejectAlways, Name: "Always reject", Kind: optionRejectAlways},
 		}

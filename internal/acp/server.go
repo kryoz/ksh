@@ -854,7 +854,7 @@ func (s *Server) requestPermission(ctx context.Context, name string, args json.R
 		Params: requestPermissionParams{
 			SessionID: sessionID,
 			ToolCall:  call,
-			Options:   permissionOptionsFor(args),
+			Options:   permissionOptionsFor(args, root),
 		},
 	})
 

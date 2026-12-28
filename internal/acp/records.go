@@ -91,6 +91,7 @@ const (
 	optionAllowOnce       = protocol.DecisionAllowOnce
 	optionRejectOnce      = protocol.DecisionRejectOnce
 	optionAllowAlways     = protocol.DecisionAllowAlways
+	optionAllowAll        = protocol.DecisionAllowAll
 	optionRejectAlways    = protocol.DecisionRejectAlways
 	optionAllowDirectory  = protocol.DecisionAllowDirectory
 	optionRejectDirectory = protocol.DecisionRejectDirectory

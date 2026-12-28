@@ -129,6 +129,7 @@ func TestGateDecisions(t *testing.T) {
 		{name: "a reject_once refuses one call and asks again", decision: protocol.DecisionRejectOnce, wantRuns: 0, wantAsked: 2, wantResult: rejectedResult},
 		{name: "an allow_always answers without asking again", decision: protocol.DecisionAllowAlways, wantRuns: 2, wantAsked: 1},
 		{name: "a reject_always refuses without asking again", decision: protocol.DecisionRejectAlways, wantRuns: 0, wantAsked: 1, wantResult: rejectedResult},
+		{name: "an allow_all answers without asking again", decision: protocol.DecisionAllowAll, wantRuns: 2, wantAsked: 1},
 	}
 
 	for _, test := range cases {
@@ -364,6 +365,34 @@ func TestIsReadOnlyBash(t *testing.T) {
 		{command: "ls", want: false},
 		{command: "git status\nrm -rf /", want: false},
 		{command: "git status\r\nrm -rf /", want: false},
+		{command: "make lint test", want: true},
+		{command: "make test", want: true},
+		{command: "make -j4 test", want: true},
+		{command: "make dist", want: false},
+		{command: "make clean", want: false},
+		{command: "make -f other.mk test", want: false},
+		{command: "make", want: false},
+		{command: "go test ./...", want: true},
+		{command: "go test ./internal/...", want: true},
+		{command: "go vet ./...", want: true},
+		{command: "go build ./...", want: true},
+		{command: "go build .", want: false},
+		{command: "go build -o bin/ksh ./...", want: false},
+		{command: "go test -c ./...", want: false},
+		{command: "go test -coverprofile=cover.out ./...", want: false},
+		{command: "go list ./...", want: true},
+		{command: "go version", want: true},
+		{command: "go install ./...", want: false},
+		{command: "go build -obin/ksh ./...", want: false},
+		{command: "go test -trace x.out ./...", want: false},
+		{command: "go test -cpuprofile=cpu.out ./...", want: false},
+		{command: "go test -memprofile=mem.out ./...", want: false},
+		{command: "go test -outputdir=/tmp/out ./...", want: false},
+		{command: "go vet -vettool=prog ./...", want: false},
+		{command: "go env -w GOFLAGS=-mod=mod", want: false},
+		{command: "go env -u GOFLAGS", want: false},
+		{command: "go test -mod=mod ./...", want: false},
+		{command: "go test -fuzz=Fuzz ./...", want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.command, func(t *testing.T) {
@@ -416,7 +445,7 @@ func TestGateRequestCarriesTheCall(t *testing.T) {
 	gate.Bind(emitter)
 
 	gated := gate.Decorate(&fakeTool{})
-	if _, err := gated.Execute(context.Background(), json.RawMessage(`{"command":"go test"}`), func(string) {}); err != nil {
+	if _, err := gated.Execute(context.Background(), json.RawMessage(`{"command":"go test -c ./..."}`), func(string) {}); err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
 
@@ -431,10 +460,10 @@ func TestGateRequestCarriesTheCall(t *testing.T) {
 	}
 
 	request := emitter.requests[0]
-	if request.Tool != "bash" || request.Title != "bash: go test" {
+	if request.Tool != "bash" || request.Title != "bash: go test -c ./..." {
 		t.Fatalf("request = %+v, want the tool and the line a reader scans", request)
 	}
-	if string(request.Args) != `{"command":"go test"}` {
+	if string(request.Args) != `{"command":"go test -c ./..."}` {
 		t.Fatalf("args = %s, want the arguments of the call", request.Args)
 	}
 	if len(request.Options) != len(protocol.PermissionOptions()) {

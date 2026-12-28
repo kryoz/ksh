@@ -63,13 +63,17 @@ function drawApproval() {
   openPanel("Approval: " + request.tool, (body) => {
     body.appendChild(mkText("code", "approval-call", request.title || request.tool));
     if (request.directory) body.appendChild(mkText("p", "approval-note", "Directory: " + request.directory));
-    const actions = mk("div", "memory-actions");
+    const allowActions = mk("div", "memory-actions");
+    const rejectActions = mk("div", "memory-actions");
     (request.options || []).forEach((option) => {
       const allows = option.kind && option.kind.indexOf("allow") === 0;
-      actions.appendChild(memoryButton(option.name, option.id,
-        () => answerPermission(request, option.id), allows ? "" : "danger"));
+      const button = memoryButton(option.name, option.id,
+        () => answerPermission(request, option.id), allows ? "" : "danger");
+      if (allows) allowActions.appendChild(button);
+      else rejectActions.appendChild(button);
     });
-    body.appendChild(actions);
+    body.appendChild(allowActions);
+    body.appendChild(rejectActions);
     body.appendChild(mkText("p", "approval-note", "Nothing runs until you allow it. Closing this dialog leaves the call waiting."));
   });
 }
