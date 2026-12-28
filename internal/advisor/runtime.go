@@ -46,11 +46,15 @@ type Options struct {
 // Status is the advisor state a client reads through the advisor status
 // action.
 type Status struct {
-	Enabled        bool   `json:"enabled"`
-	Model          string `json:"model"`
-	ReviewMode     string `json:"reviewMode"`
-	ReviewInterval int    `json:"reviewInterval"`
-	State          string `json:"state"`
+	Enabled           bool   `json:"enabled"`
+	Model             string `json:"model"`
+	ReasoningEffort   string `json:"reasoningEffort,omitempty"`
+	ReviewInterval    int    `json:"reviewInterval"`
+	ReviewMode        string `json:"reviewMode"`
+	MaxNotesPerUpdate int    `json:"maxNotesPerUpdate"`
+	ImmuneTurns       int    `json:"immuneTurns"`
+	ContinueSeverity  string `json:"continueSeverity"`
+	State             string `json:"state"`
 	// Context is the prompt tokens of the last review against the model window.
 	Context          string `json:"context,omitempty"`
 	PromptTokens     int    `json:"promptTokens"`
@@ -256,14 +260,18 @@ func (r *Runtime) Status() Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	st := Status{
-		Enabled:          true,
-		Model:            r.model.ID,
-		ReviewMode:       r.cfg.ReviewMode,
-		ReviewInterval:   r.cfg.ReviewInterval,
-		State:            r.state,
-		PromptTokens:     r.agent.State().Usage.PromptTokens,
-		CompletionTokens: r.agent.State().Usage.CompletionTokens,
-		PendingCards:     len(r.cards),
+		Enabled:           true,
+		Model:             r.model.ID,
+		ReasoningEffort:   r.cfg.ReasoningEffort,
+		ReviewMode:        r.cfg.ReviewMode,
+		ReviewInterval:    r.cfg.ReviewInterval,
+		MaxNotesPerUpdate: r.cfg.MaxNotesPerUpdate,
+		ImmuneTurns:       r.cfg.ImmuneTurns,
+		ContinueSeverity:  r.cfg.ContinueSeverity,
+		State:             r.state,
+		PromptTokens:      r.agent.State().Usage.PromptTokens,
+		CompletionTokens:  r.agent.State().Usage.CompletionTokens,
+		PendingCards:      len(r.cards),
 	}
 	if r.model.ContextWindow > 0 {
 		st.Context = fmt.Sprintf("%d/%d", r.lastPrompt, r.model.ContextWindow)

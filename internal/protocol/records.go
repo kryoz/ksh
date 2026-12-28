@@ -433,11 +433,22 @@ type ResearchParams struct {
 	Report string `json:"report,omitempty"`
 }
 
-// AdvisorParams is the payload of CmdAdvisor. Action is on, off, status or
-// toggle; Model overrides the configured model for an on action.
+// AdvisorParams is the payload of CmdAdvisor. Action is on, off, status,
+// toggle or set; Model overrides the configured model for an on action.
+// A set action carries the whole advisor choice at once: Enabled, Model and
+// ReasoningEffort (empty effort is the endpoint default), plus the tuning
+// fields. A nil tuning field keeps the current value, so an old client that
+// sends only enabled, model and effort leaves the tuning alone.
 type AdvisorParams struct {
-	Action string `json:"action,omitempty"`
-	Model  string `json:"model,omitempty"`
+	Action            string `json:"action,omitempty"`
+	Model             string `json:"model,omitempty"`
+	Enabled           bool   `json:"enabled,omitempty"`
+	ReasoningEffort   string `json:"reasoningEffort,omitempty"`
+	ReviewInterval    *int   `json:"reviewInterval,omitempty"`
+	MaxNotesPerUpdate *int   `json:"maxNotesPerUpdate,omitempty"`
+	ImmuneTurns       *int   `json:"immuneTurns,omitempty"`
+	ContinueSeverity  string `json:"continueSeverity,omitempty"`
+	ReviewMode        string `json:"reviewMode,omitempty"`
 }
 
 // AdvisorNoteData is the payload of EventAdvisorNote.

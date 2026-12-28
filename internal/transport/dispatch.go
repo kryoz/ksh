@@ -66,6 +66,7 @@ type Researcher interface {
 // It is the app's method, injected so the transport does not import the app.
 type AdvisorControl interface {
 	Advisor(action, model string) (json.RawMessage, error)
+	SetAdvisor(params protocol.AdvisorParams) (json.RawMessage, error)
 }
 
 // SkillReporter answers the /skills command: the skills of the open project.
@@ -656,12 +657,12 @@ func (d *Dispatcher) settings() (any, string, string) {
 	}
 	language, languages := d.deps.Settings.Lang()
 	style, styles := d.deps.Settings.Style()
-	advisorState := map[string]any{"enabled": false, "model": "", "state": "disabled"}
+	advisorState := map[string]any{"enabled": false, "model": "", "reasoningEffort": "", "state": "disabled", "reviewInterval": 1, "maxNotesPerUpdate": 4, "immuneTurns": 3, "continueSeverity": "blocker", "reviewMode": "turn"}
 	if advisorStateProvider, ok := d.deps.Settings.(interface {
-		AdvisorState() (bool, string, string)
+		AdvisorState() (bool, string, string, string, int, int, int, string, string)
 	}); ok {
-		enabled, model, state := advisorStateProvider.AdvisorState()
-		advisorState = map[string]any{"enabled": enabled, "model": model, "state": state}
+		enabled, model, effort, state, reviewInterval, maxNotesPerUpdate, immuneTurns, continueSeverity, reviewMode := advisorStateProvider.AdvisorState()
+		advisorState = map[string]any{"enabled": enabled, "model": model, "reasoningEffort": effort, "state": state, "reviewInterval": reviewInterval, "maxNotesPerUpdate": maxNotesPerUpdate, "immuneTurns": immuneTurns, "continueSeverity": continueSeverity, "reviewMode": reviewMode}
 	}
 	return map[string]any{
 		"language":  language,
@@ -922,6 +923,13 @@ func (d *Dispatcher) advisor(ctx context.Context, cmd protocol.Command) (any, st
 		if err := json.Unmarshal(cmd.Params, &params); err != nil {
 			return nil, "bad_params", err.Error()
 		}
+	}
+	if params.Action == "set" {
+		report, err := d.deps.Advisor.SetAdvisor(params)
+		if err != nil {
+			return nil, "advisor_failed", err.Error()
+		}
+		return json.RawMessage(report), "", ""
 	}
 	report, err := d.deps.Advisor.Advisor(params.Action, params.Model)
 	if err != nil {

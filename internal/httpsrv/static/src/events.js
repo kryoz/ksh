@@ -131,7 +131,10 @@ function apply(event) {
       showPermission(data);
       break;
     case "advisor_note":
-      meta("advisor [" + data.severity + "] " + data.note + " (" + data.delivered + ")", data.severity === "blocker" ? "error" : "");
+      // The same block a loaded history draws for a stored note: the live
+      // event carries the note plain, without the envelope the model was sent.
+      const entry = block("advisor", "ADVISOR " + data.severity, { text: () => data.note });
+      render(entry.body, data.note);
       break;
     case "permission_settled":
       settlePermission(data);

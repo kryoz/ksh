@@ -105,3 +105,32 @@ func TestWriteAdvisorEnabledRoundTrip(t *testing.T) {
 		t.Fatalf("after write false, Enabled = %v", cfg.Enabled)
 	}
 }
+
+func TestWriteAdvisorTuningRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".ksh", "config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteAdvisorReviewInterval(path, 3); err != nil {
+		t.Fatalf("WriteAdvisorReviewInterval: %v", err)
+	}
+	if err := WriteAdvisorMaxNotesPerUpdate(path, 2); err != nil {
+		t.Fatalf("WriteAdvisorMaxNotesPerUpdate: %v", err)
+	}
+	if err := WriteAdvisorImmuneTurns(path, 0); err != nil {
+		t.Fatalf("WriteAdvisorImmuneTurns: %v", err)
+	}
+	if err := WriteAdvisorContinueSeverity(path, "concern"); err != nil {
+		t.Fatalf("WriteAdvisorContinueSeverity: %v", err)
+	}
+	if err := WriteAdvisorReviewMode(path, "agent-end"); err != nil {
+		t.Fatalf("WriteAdvisorReviewMode: %v", err)
+	}
+	cfg, err := LoadAdvisor(path)
+	if err != nil {
+		t.Fatalf("LoadAdvisor() error = %v", err)
+	}
+	if cfg.ReviewInterval != 3 || cfg.MaxNotesPerUpdate != 2 || cfg.ImmuneTurns != 0 || cfg.ContinueSeverity != "concern" || cfg.ReviewMode != "agent-end" {
+		t.Fatalf("tuning = %+v, want interval 3, maxNotes 2, immune 0, continue concern, mode agent-end", cfg)
+	}
+}

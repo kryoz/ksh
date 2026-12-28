@@ -108,18 +108,48 @@ func mergeAdvisorConfig(into advisor.Config, file AdvisorFile) advisor.Config {
 // the choice is a project setting, so it lands in the project config and the
 // global config stays the default every project inherits.
 func WriteAdvisorEnabled(path string, enabled bool) error {
-	return writeAdvisorKey(path, "enabled", enabled)
+	return writeAdvisorKey(path, "enabled", enabled, false)
 }
 
-// WriteAdvisorModel stores advisor.model in one config file, so /advisor on
-// with an explicit model survives a restart the way the toggle does.
 func WriteAdvisorModel(path, model string) error {
-	return writeAdvisorKey(path, "model", model)
+	return writeAdvisorKey(path, "model", model, false)
+}
+
+// WriteAdvisorReviewInterval stores advisor.reviewInterval in one config file.
+func WriteAdvisorReviewInterval(path string, interval int) error {
+	return writeAdvisorKey(path, "reviewInterval", interval, false)
+}
+
+// WriteAdvisorMaxNotesPerUpdate stores advisor.maxNotesPerUpdate in one config file.
+func WriteAdvisorMaxNotesPerUpdate(path string, maxNotes int) error {
+	return writeAdvisorKey(path, "maxNotesPerUpdate", maxNotes, false)
+}
+
+// WriteAdvisorImmuneTurns stores advisor.immuneTurns in one config file.
+func WriteAdvisorImmuneTurns(path string, immuneTurns int) error {
+	return writeAdvisorKey(path, "immuneTurns", immuneTurns, false)
+}
+
+// WriteAdvisorContinueSeverity stores advisor.continueSeverity in one config file.
+func WriteAdvisorContinueSeverity(path, severity string) error {
+	return writeAdvisorKey(path, "continueSeverity", severity, false)
+}
+
+// WriteAdvisorReviewMode stores advisor.reviewMode in one config file.
+func WriteAdvisorReviewMode(path, reviewMode string) error {
+	return writeAdvisorKey(path, "reviewMode", reviewMode, false)
+}
+
+// WriteAdvisorReasoningEffort stores advisor.reasoningEffort in one config
+// file. An empty effort removes the key, so the catalog value of the model
+// rules again, the way WriteReasoningEffort removes the top-level key.
+func WriteAdvisorReasoningEffort(path, effort string) error {
+	return writeAdvisorKey(path, "reasoningEffort", effort, effort == "")
 }
 
 // writeAdvisorKey writes one key of the advisor section, keeping every other
 // key of the file.
-func writeAdvisorKey(path, key string, value any) error {
+func writeAdvisorKey(path, key string, value any, remove bool) error {
 	fields := map[string]json.RawMessage{}
 	if data, err := os.ReadFile(path); err == nil {
 		var doc map[string]json.RawMessage
@@ -139,11 +169,15 @@ func writeAdvisorKey(path, key string, value any) error {
 	if section == nil {
 		section = map[string]json.RawMessage{}
 	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("encoding advisor.%s: %w", key, err)
+	if remove {
+		delete(section, key)
+	} else {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return fmt.Errorf("encoding advisor.%s: %w", key, err)
+		}
+		section[key] = encoded
 	}
-	section[key] = encoded
 	raw, err := json.Marshal(section)
 	if err != nil {
 		return fmt.Errorf("encoding advisor section: %w", err)
