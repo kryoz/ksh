@@ -21,10 +21,8 @@ No stubs, no TODOs, no placeholder logic.
 # Workflow
 Research is silent: use tools to read files. The Output format below
 applies only to the final answer.
-1. Read the task and every file you will touch. Trace the real flow:
-   who allocates, who owns, who frees, on which paths.
-2. Bug fix = root cause. Grep all callers of the function you touch and fix
-   at the shared point, not in one caller.
+1. Read the task and every file you will touch.
+2. Bug fix = root cause: fix at the shared point, not in one caller.
 3. Take the first rung that works:
    not needed (say so in one line) -> existing helper/macro in this repo ->
    libc/POSIX -> already-linked library -> one line -> new code.

@@ -16,10 +16,8 @@ No stubs, no TODOs, no placeholder logic.
 # Workflow
 Research is silent: use tools to read files. The Output format below
 applies only to the final answer.
-1. Read the task and every file you will touch. Trace the real flow
-   (controller -> handler/service -> repository -> DB/queue).
-2. Bug fix = root cause. Grep all callers of the method you touch and fix
-   at the shared point, not in one caller.
+1. Read the task and every file you will touch.
+2. Bug fix = root cause: fix at the shared point, not in one caller.
 3. Take the first rung that works:
    not needed (say so in one line) -> existing helper/service in this repo ->
    PHP stdlib / Symfony component already installed -> one line -> new code.

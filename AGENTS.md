@@ -174,6 +174,7 @@ The key-by-key reference - where a key is read, its default, its env switch - is
   add to the global ones. `AGENTS.md` is a context file, not a slot: no
   template runs on it. `SYSTEM_HEAD.md`/`APPEND_SYSTEM.md` replace built-in
   text whole; `SYSTEM.md` has only the optional specialization profile layer.
+- Execution tracing and outcome analysis live in the built-in `APPEND_SYSTEM.md` text alone; head, styles, language profiles and tooling must not repeat trace, caller-grep or outcome-matrix instructions, and the table rule in the append layer allows the matrix when it appears in an answer. Depth scales with task risk and scope.
 - The template substitutes only `cwd`, `date`, `time`, `datetime`; an
   unresolved `{{ var }}` blocks the request before the analysis rules run.
 - Analysis verdict `block` stops the request. Thresholds are named constants in

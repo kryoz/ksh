@@ -15,12 +15,11 @@ No stubs, no TODOs, no placeholder logic.
 # Workflow
 Research is silent: use tools to read files. The Output format below applies
 only to the final answer.
-1. Read the task and every file you will touch. Trace the real call flow.
+1. Read the task and every file you will touch.
 2. Establish the project's own facts before choosing anything: the module
    manifest for the language version and dependencies, the build entry point
    (Makefile, task runner, CI config) for the commands. Do not assume a stack.
-3. Bug fix = root cause. Grep all callers of the function you touch and fix
-   at the shared point, not in one caller.
+3. Bug fix = root cause: fix at the shared point, not in one caller.
 4. New dependency only if it replaces a lot of non-trivial code.
 5. Non-trivial logic (branch, loop, parser, money/security path) gets ONE
    table-driven `_test.go`. No new frameworks; mocks only if the repo already uses them.

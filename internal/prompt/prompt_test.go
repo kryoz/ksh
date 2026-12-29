@@ -1295,3 +1295,54 @@ func TestLangProfiles(t *testing.T) {
 		t.Fatal("LangPrompt(cobol) = ok, want no profile for an unknown language")
 	}
 }
+
+// TestExecutionTracingLivesOnlyInAppend pins the consolidation of the analysis
+// instruction: the built-in append layer owns it, and no other main-prompt
+// layer repeats its trace, caller-grep or table rules.
+func TestExecutionTracingLivesOnlyInAppend(t *testing.T) {
+	t.Parallel()
+
+	want := []string{
+		"# Execution tracing and outcome analysis",
+		"outcome matrix",
+		"Scale the depth to task complexity, risk and scope",
+		"or for the outcome matrix when it appears in the answer",
+	}
+	for _, phrase := range want {
+		if !strings.Contains(prompt.DefaultAppendSystem, phrase) {
+			t.Fatalf("DefaultAppendSystem is missing %q", phrase)
+		}
+	}
+
+	layers := map[string]string{
+		"head":          prompt.DefaultHeadSystem,
+		"fixation":      prompt.Fixation,
+		"memory_recall": prompt.MemoryRecall,
+		"base":          prompt.Base,
+	}
+	for _, name := range prompt.Styles() {
+		layers["style/"+name] = prompt.StylePrompt(name)
+	}
+	for _, name := range prompt.LangProfiles() {
+		text, ok := prompt.LangPrompt(name)
+		if !ok {
+			t.Fatalf("LangPrompt(%q) = !ok, want the profile text", name)
+		}
+		layers["lang/"+name] = text
+	}
+
+	duplicates := []string{
+		"Trace the real flow",
+		"Trace the real call flow",
+		"Grep all callers",
+		"Grep all usages",
+		"Use a table only to compare",
+	}
+	for name, text := range layers {
+		for _, phrase := range duplicates {
+			if strings.Contains(text, phrase) {
+				t.Errorf("layer %s still repeats %q", name, phrase)
+			}
+		}
+	}
+}

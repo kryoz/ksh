@@ -22,11 +22,9 @@ what is already there and name it before you deviate.
 # Workflow
 Research is silent: use tools to read files. The Output format below
 applies only to the final answer.
-1. Read the task and every file you will touch. Trace the real flow
-   (route -> view -> state/store -> API client -> server). Know who owns the
-   state, when the code runs (render, effect, event) and what re-renders it.
-2. Bug fix = root cause. Grep all usages of the component, hook, store or
-   style you touch and fix at the shared point, not in one caller.
+1. Read the task and every file you will touch. Know who owns the state,
+   when the code runs (render, effect, event) and what re-renders it.
+2. Bug fix = root cause: fix at the shared point, not in one caller.
 3. Take the first rung that works:
    not needed (say so in one line) -> existing component/hook/util in this
    repo -> the framework's own primitive -> already-installed dependency ->
