@@ -213,3 +213,93 @@ func TestCodexRequestBody(t *testing.T) {
 		t.Errorf("input types = %v, want %v", types, want)
 	}
 }
+
+// TestCodexReasoningSwitch pins the reasoning toggle on the Responses wire:
+// false sends effort none, drops encrypted-content replay, and wins over a
+// configured effort; true enables reasoning even without an effort level.
+func TestCodexReasoningSwitch(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		reason      *bool
+		effort      string
+		wantEffort  any
+		wantReason  bool
+		wantInclude bool
+		wantTypes   string
+	}{
+		{name: "false turns reasoning off and skips replay", reason: boolPtr(false), effort: "high",
+			wantEffort: "none", wantReason: true, wantTypes: "message,function_call,function_call_output"},
+		{name: "true sends the configured effort", reason: boolPtr(true), effort: "high",
+			wantEffort: "high", wantReason: true, wantInclude: true,
+			wantTypes: "message,reasoning,function_call,function_call_output"},
+		{name: "true enables without an effort", reason: boolPtr(true),
+			wantReason: true, wantInclude: true, wantTypes: "message,reasoning,function_call,function_call_output"},
+		{name: "absence keeps the endpoint default", wantInclude: true,
+			wantTypes: "message,reasoning,function_call,function_call_output"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var captured []byte
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				captured, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, sseBody(`{"type":"response.completed","response":{"status":"completed"}}`))
+			}))
+			defer server.Close()
+
+			req := provider.Request{
+				Model: provider.Model{
+					ID: "gpt-5.1-codex", Provider: "openai-codex", BaseURL: server.URL, APIKey: "k",
+					Reasoning: tc.reason, ReasoningEffort: tc.effort,
+				},
+				Messages: []provider.Message{
+					{Role: provider.RoleUser, Content: "read a file"},
+					{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{{ID: "call_1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}},
+						ReasoningItems: []json.RawMessage{json.RawMessage(`{"id":"rs_1","type":"reasoning","encrypted_content":"enc"}`)},
+						ReasoningModel: "gpt-5.1-codex"},
+					{Role: provider.RoleTool, ToolCallID: "call_1", Content: "file contents"},
+				},
+			}
+			stream, err := provider.NewCodex("openai-codex").Stream(context.Background(), req)
+			if err != nil {
+				t.Fatalf("Stream() error = %v", err)
+			}
+			for range stream {
+			}
+
+			var body map[string]any
+			if err := json.Unmarshal(captured, &body); err != nil {
+				t.Fatalf("decoding captured body: %v", err)
+			}
+			reasoning, hasReasoning := body["reasoning"].(map[string]any)
+			if hasReasoning != tc.wantReason {
+				t.Fatalf("reasoning present = %v, want %v", hasReasoning, tc.wantReason)
+			}
+			if hasReasoning && reasoning["effort"] != tc.wantEffort {
+				t.Fatalf("reasoning.effort = %v, want %v", reasoning["effort"], tc.wantEffort)
+			}
+			include, _ := body["include"].([]any)
+			if (len(include) > 0) != tc.wantInclude {
+				t.Fatalf("include = %v, want present = %v", include, tc.wantInclude)
+			}
+			if tc.wantInclude && len(include) > 0 && include[0] != "reasoning.encrypted_content" {
+				t.Fatalf("include[0] = %v, want reasoning.encrypted_content", include[0])
+			}
+			input, _ := body["input"].([]any)
+			var types []string
+			for _, item := range input {
+				if m, ok := item.(map[string]any); ok {
+					types = append(types, m["type"].(string))
+				}
+			}
+			if got := strings.Join(types, ","); got != tc.wantTypes {
+				t.Fatalf("input types = %q, want %q", got, tc.wantTypes)
+			}
+		})
+	}
+}

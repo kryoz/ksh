@@ -65,6 +65,55 @@ func TestAppReasoningEffort(t *testing.T) {
 	}
 }
 
+// TestAppEffortWithReasoningOff pins the priority of the model switch over the
+// effort command: a non-empty effort is refused before anything is saved, while
+// clearing the project key stays available.
+func TestAppEffortWithReasoningOff(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	catalog := `{"default":"demo","models":[{"id":"demo","provider":"fake","reasoning":false,"contextWindow":4096,"maxOutput":64}]}`
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "models.json"), []byte(catalog), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	writeProjectConfig(t, root, `{"reasoningEffort":"high","primaryProjectLang":"go"}`)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	if _, err := application.SetEffort("low"); err == nil || !strings.Contains(err.Error(), "reasoning is switched off") {
+		t.Fatalf("SetEffort(low) error = %v, want a refusal naming the switch", err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal([]byte(readProjectConfig(t, root)), &saved); err != nil {
+		t.Fatalf("decoding the config: %v", err)
+	}
+	if saved["reasoningEffort"] != "high" {
+		t.Fatalf("the config is %v, want the saved effort untouched", saved)
+	}
+	if got := application.Model().ReasoningEffort; got != "high" {
+		t.Fatalf("ReasoningEffort = %q, want the running model untouched", got)
+	}
+
+	if _, err := application.SetEffort(""); err != nil {
+		t.Fatalf("SetEffort() error = %v, want clearing the project key to succeed", err)
+	}
+	saved = map[string]any{}
+	if err := json.Unmarshal([]byte(readProjectConfig(t, root)), &saved); err != nil {
+		t.Fatalf("decoding the config: %v", err)
+	}
+	if _, ok := saved["reasoningEffort"]; ok {
+		t.Fatalf("the config is %v, want the effort key removed", saved)
+	}
+	if saved["primaryProjectLang"] != "go" {
+		t.Fatalf("the config is %v, want the other key kept", saved)
+	}
+}
+
 // TestAppDefaultModel pins the default model of an install: the command writes the
 // key of the global catalog, a later run without --model opens on it, and a model
 // the global catalog does not declare is refused, because a default that file does

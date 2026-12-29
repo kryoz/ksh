@@ -3116,7 +3116,7 @@ function modelsText(models) {
     m.provider || "openai",
     m.context_window ? kfmt(m.context_window) : "-",
     m.max_output ? kfmt(m.max_output) : "-",
-    [m.vision ? "vision" : "", m.reasoning_effort ? "effort " + m.reasoning_effort : ""].filter(Boolean).join(", "),
+    [m.vision ? "vision" : "", m.reasoning === false ? "no reasoning" : m.reasoning === true ? "reasoning" : "", m.reasoning_effort ? "effort " + m.reasoning_effort : ""].filter(Boolean).join(", "),
   ]);
   rows.unshift(["  model", "provider", "ctx", "out", "caps"]);
   return tableText(rows);
@@ -5939,7 +5939,7 @@ function fillModelSelect(models) {
   models.forEach((m) => {
     const option = document.createElement("option");
     option.value = m.id;
-    option.textContent = m.id;
+    option.textContent = m.name || m.id;
     select.appendChild(option);
   });
   if (currentModel) select.value = currentModel;
@@ -6077,7 +6077,7 @@ function showAdvisor() {
       for (const m of modelList) {
         const option = document.createElement("option");
         option.value = m.id;
-        option.textContent = m.id;
+        option.textContent = m.name || m.id;
         modelSelect.appendChild(option);
       }
       if (advisor.model) {

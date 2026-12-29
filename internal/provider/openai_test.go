@@ -555,6 +555,92 @@ func TestOpenAIThinkingFormatDialect(t *testing.T) {
 	}
 }
 
+// TestOpenAIReasoningSwitch pins the reasoning toggle on chat-completions:
+// false suppresses the effort even when configured, true enables the Z.AI
+// dialect without an effort, absence keeps the existing wire behavior, and
+// a switched-off model never replays the thinking of an earlier one.
+func TestOpenAIReasoningSwitch(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		reason     *bool
+		effort     string
+		format     string
+		replay     bool
+		want       any
+		thinking   any
+		wantReplay bool
+	}{
+		{name: "false suppresses a configured effort", reason: boolPtr(false), effort: "high", want: nil},
+		{name: "false disables the zai dialect", reason: boolPtr(false), effort: "high", format: "zai",
+			thinking: map[string]any{"type": "disabled"}},
+		{name: "false drops the thinking of an earlier model", reason: boolPtr(false), effort: "high", replay: true},
+		{name: "true keeps a configured effort", reason: boolPtr(true), effort: "high", want: "high"},
+		{name: "true enables the zai dialect without an effort", reason: boolPtr(true), format: "zai",
+			thinking: map[string]any{"type": "enabled"}},
+		{name: "absence keeps the effort", effort: "medium", want: "medium"},
+		{name: "absence replays the thinking with the tool calls", effort: "medium", want: "medium", replay: true, wantReplay: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Fatalf("Decode() error = %v", err)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, sseBody(`{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`))
+			}))
+			defer srv.Close()
+
+			req := provider.Request{
+				Model: provider.Model{
+					ID:              "m",
+					BaseURL:         srv.URL,
+					Reasoning:       tc.reason,
+					ReasoningEffort: tc.effort,
+					ThinkingFormat:  tc.format,
+				},
+				Messages: []provider.Message{{Role: provider.RoleUser, Content: "hi"}},
+			}
+			if tc.replay {
+				req.Messages = append(req.Messages, provider.Message{
+					Role: provider.RoleAssistant,
+					ToolCalls: []provider.ToolCall{{
+						ID: "call_1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`),
+					}},
+					Thinking: "why read the file",
+				})
+			}
+			if _, err := provider.NewOpenAI("openai").Stream(context.Background(), req); err != nil {
+				t.Fatalf("Stream() error = %v", err)
+			}
+			if got["reasoning_effort"] != tc.want {
+				t.Fatalf("reasoning_effort = %v, want %v", got["reasoning_effort"], tc.want)
+			}
+			if tc.format != "" {
+				if fmt.Sprint(got["thinking"]) != fmt.Sprint(tc.thinking) {
+					t.Fatalf("thinking = %v, want %v", got["thinking"], tc.thinking)
+				}
+			}
+			messages, _ := got["messages"].([]any)
+			replayed := false
+			for _, m := range messages {
+				if m, ok := m.(map[string]any); ok && m["role"] == "assistant" {
+					_, replayed = m["reasoning_content"]
+				}
+			}
+			if replayed != tc.wantReplay {
+				t.Fatalf("reasoning_content replayed = %v, want %v", replayed, tc.wantReplay)
+			}
+		})
+	}
+}
+
 // TestOpenAIMeasuredSpeed pins the rates the stream measures itself: an
 // external endpoint reports token counts only, so prefill and decode come
 // from the time to the first token and the time the rest of the answer took.
@@ -658,3 +744,5 @@ func sseServer(t *testing.T, body string) *httptest.Server {
 		_, _ = fmt.Fprint(w, body)
 	}))
 }
+
+func boolPtr(v bool) *bool { return &v }

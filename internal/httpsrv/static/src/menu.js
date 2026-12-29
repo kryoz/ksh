@@ -8,7 +8,7 @@ function fillModelSelect(models) {
   models.forEach((m) => {
     const option = document.createElement("option");
     option.value = m.id;
-    option.textContent = m.id;
+    option.textContent = m.name || m.id;
     select.appendChild(option);
   });
   if (currentModel) select.value = currentModel;
@@ -146,7 +146,7 @@ function showAdvisor() {
       for (const m of modelList) {
         const option = document.createElement("option");
         option.value = m.id;
-        option.textContent = m.id;
+        option.textContent = m.name || m.id;
         modelSelect.appendChild(option);
       }
       if (advisor.model) {

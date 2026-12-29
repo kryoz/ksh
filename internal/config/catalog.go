@@ -26,9 +26,9 @@ const keyCommandTimeout = 5 * time.Second
 // is not on the list is a typo, and a typo here is invisible: the field reads
 // as empty and the model fails at request time.
 var modelKeyNames = []string{
-	"default", "models", "id", "provider", "baseURL", "apiKey", "apiKeyEnv",
+	"default", "models", "id", "name", "provider", "baseURL", "apiKey", "apiKeyEnv",
 	"contextWindow", "maxOutput", "promptCacheId", "temperature",
-	"isDefault", "vision", "reasoningEffort", "thinkingFormat",
+	"isDefault", "vision", "reasoning", "reasoningEffort", "thinkingFormat",
 }
 
 // strictModelFile decodes a catalog file and refuses keys it does not know.
@@ -89,6 +89,7 @@ type ModelFile struct {
 // trimmed stdout is the key.
 type ModelEntry struct {
 	ID            string  `json:"id"`
+	Name          string  `json:"name"`
 	Provider      string  `json:"provider"`
 	BaseURL       string  `json:"baseURL"`
 	APIKey        string  `json:"apiKey"`
@@ -103,6 +104,9 @@ type ModelEntry struct {
 	// ReasoningEffort asks the endpoint for a thinking level: minimal, low,
 	// medium or high. Empty sends no field, which is the endpoint's own default.
 	ReasoningEffort string `json:"reasoningEffort"`
+	// Reasoning switches reasoning on or off for the model. Absent leaves the
+	// choice to ReasoningEffort and the endpoint, so older catalogs keep working.
+	Reasoning *bool `json:"reasoning"`
 	// ThinkingFormat names the wire dialect of that level: "zai" is the
 	// Z.AI/GLM shape, where the level rides a `thinking` object. Empty sends no
 	// dialect field and leaves the decision to the endpoint.
@@ -202,6 +206,7 @@ func (c *Catalog) put(entry ModelEntry) error {
 
 	model := provider.Model{
 		ID:              entry.ID,
+		Name:            strings.TrimSpace(entry.Name),
 		Provider:        entry.Provider,
 		BaseURL:         entry.BaseURL,
 		APIKey:          apiKey,
@@ -211,6 +216,7 @@ func (c *Catalog) put(entry ModelEntry) error {
 		Temperature:     entry.Temperature,
 		Vision:          entry.Vision,
 		ReasoningEffort: strings.TrimSpace(entry.ReasoningEffort),
+		Reasoning:       entry.Reasoning,
 		ThinkingFormat:  strings.TrimSpace(entry.ThinkingFormat),
 	}
 	if _, exists := c.byID[model.ID]; !exists {

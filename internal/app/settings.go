@@ -169,11 +169,17 @@ func langSwapNote(now bool) string {
 // SetEffort answers the /effort command: it sets the reasoning effort of the model
 // the agent runs on and stores it in the project config, so the choice survives the
 // restart and every model of this project asks the endpoint for it. An empty effort
-// removes the project key, and the catalog value of the model rules again.
+// removes the project key, and the catalog value of the model rules again. A model
+// with reasoning switched off refuses a non-empty effort: the switch wins over the
+// level, so accepting it would announce a setting the wire never sends.
 func (a *App) SetEffort(effort string) (json.RawMessage, error) {
 	if !provider.ValidEffort(effort) {
 		return nil, fmt.Errorf("unknown reasoning effort %q: known efforts: %s",
 			effort, strings.Join(provider.Efforts(), ", "))
+	}
+	model := a.Agent.Model()
+	if effort != "" && model.ReasoningDisabled() {
+		return nil, fmt.Errorf("reasoning is switched off for model %q: remove \"reasoning\": false from the catalog before setting an effort", model.ID)
 	}
 	proj := a.current()
 	path := filepath.Join(proj.projectDir, "config.json")
@@ -184,10 +190,10 @@ func (a *App) SetEffort(effort string) (json.RawMessage, error) {
 
 	raw, err := json.Marshal(map[string]any{
 		"effort": effort,
-		"model":  a.Agent.Model().ID,
+		"model":  model.ID,
 		"config": path,
 		"text": "reasoning effort: " + effortLabel(effort) +
-			"\nmodel: " + a.Agent.Model().ID +
+			"\nmodel: " + model.ID +
 			"\nconfig: " + path +
 			"\n" + effortSavedNote(effort),
 	})

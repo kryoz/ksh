@@ -328,18 +328,20 @@ func buildBody(req Request) ([]byte, error) {
 	if req.Model.Temperature > 0 {
 		body["temperature"] = req.Model.Temperature
 	}
-	// The effort is sent only when one is set: an endpoint that has never been
-	// asked for a level keeps its own default, and a field it does not know is
-	// a 400 on the strictest of them.
-	if req.Model.ReasoningEffort != "" {
-		body["reasoning_effort"] = req.Model.ReasoningEffort
+	// The effort is sent only when one is set and reasoning is not switched off:
+	// an endpoint that has never been asked for a level keeps its own default,
+	// and a field it does not know is a 400 on the strictest of them.
+	effort := req.Model.EffectiveEffort()
+	if effort != "" {
+		body["reasoning_effort"] = effort
 	}
 	// The Z.AI dialect carries the level in two fields at once: `thinking` is the
 	// toggle and `reasoning_effort` the depth. A request that names no level says
-	// "off" itself, because the endpoint thinks by default.
+	// "off" itself, because the endpoint thinks by default; an explicit switch on
+	// says "enabled" even when the depth is left to the endpoint.
 	if req.Model.ThinkingFormat == ThinkingFormatZai {
 		kind := "disabled"
-		if req.Model.ReasoningEffort != "" {
+		if effort != "" || req.Model.ReasoningEnabled() {
 			kind = "enabled"
 		}
 		body["thinking"] = map[string]any{"type": kind}
@@ -407,8 +409,9 @@ func toWire(msg Message, model Model) (wireMessage, []Image) {
 	}
 	// Thinking-mode endpoints read the reasoning back with the tool calls it
 	// preceded; the finished turns of a conversation do not carry it, so it
-	// does not grow with every turn.
-	if len(msg.ToolCalls) > 0 && msg.Thinking != "" {
+	// does not grow with every turn. A model with reasoning off never replays
+	// it: the thinking of an earlier model is a field this one never asked for.
+	if len(msg.ToolCalls) > 0 && msg.Thinking != "" && !model.ReasoningDisabled() {
 		base.ReasoningContent = msg.Thinking
 	}
 	if len(msg.Images) == 0 {

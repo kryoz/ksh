@@ -436,7 +436,7 @@ func renderModels(models []provider.Model) string {
 	fmt.Fprintf(&b, "\n  models (%d)\n", len(models))
 	for _, model := range models {
 		fmt.Fprintf(&b, "    %-24s provider %-10s context %d\n",
-			clipped(model.ID, 24), clipped(model.Provider, 10), model.ContextWindow)
+			clipped(model.Display(), 24), clipped(model.Provider, 10), model.ContextWindow)
 	}
 	return b.String()
 }

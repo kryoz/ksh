@@ -43,7 +43,7 @@ function modelsText(models) {
     m.provider || "openai",
     m.context_window ? kfmt(m.context_window) : "-",
     m.max_output ? kfmt(m.max_output) : "-",
-    [m.vision ? "vision" : "", m.reasoning_effort ? "effort " + m.reasoning_effort : ""].filter(Boolean).join(", "),
+    [m.vision ? "vision" : "", m.reasoning === false ? "no reasoning" : m.reasoning === true ? "reasoning" : "", m.reasoning_effort ? "effort " + m.reasoning_effort : ""].filter(Boolean).join(", "),
   ]);
   rows.unshift(["  model", "provider", "ctx", "out", "caps"]);
   return tableText(rows);

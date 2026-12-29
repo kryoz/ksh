@@ -67,6 +67,43 @@ func TestLoadCatalog(t *testing.T) {
 	}
 }
 
+func TestLoadCatalogModelName(t *testing.T) {
+	tests := []struct {
+		name     string
+		entry    string
+		wantID   string
+		wantDisp string
+	}{
+		{name: "name shown when set", entry: `{"id":"gpt","provider":"openai","name":"ChatGPT"}`,
+			wantID: "gpt", wantDisp: "ChatGPT"},
+		{name: "id shown when name is empty", entry: `{"id":"gpt","provider":"openai"}`,
+			wantID: "gpt", wantDisp: "gpt"},
+		{name: "name of only whitespace is treated as absent", entry: `{"id":"gpt","provider":"openai","name":"   "}`,
+			wantID: "gpt", wantDisp: "gpt"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			write(t, dir, "models.json", `{"models":[`+test.entry+`]}`)
+
+			catalog, err := config.LoadCatalog(filepath.Join(dir, "models.json"))
+			if err != nil {
+				t.Fatalf("LoadCatalog() error = %v", err)
+			}
+			model, ok := catalog.Get(test.wantID)
+			if !ok {
+				t.Fatalf("Get(%q) not found", test.wantID)
+			}
+			if got := model.Display(); got != test.wantDisp {
+				t.Fatalf("Display() = %q, want %q", got, test.wantDisp)
+			}
+		})
+	}
+}
+
 func TestLoadCatalogRefusesUnknownKey(t *testing.T) {
 	t.Parallel()
 
@@ -201,6 +238,56 @@ func TestLoadCatalogThinkingFormat(t *testing.T) {
 	}
 }
 
+// TestLoadCatalogReasoning pins the reasoning switch: true and false reach the
+// model as an explicit tri-state, absence leaves it unset for older catalogs,
+// and a non-boolean value is refused where the entry was written.
+func TestLoadCatalogReasoning(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		field   string
+		want    *bool
+		wantErr bool
+	}{
+		{name: "absent leaves reasoning unset", field: ""},
+		{name: "true enables", field: `,"reasoning":true`, want: boolPtr(true)},
+		{name: "false disables", field: `,"reasoning":false`, want: boolPtr(false)},
+		{name: "non-boolean is refused", field: `,"reasoning":"yes"`, wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			write(t, dir, "models.json", `{"models":[{"id":"m","provider":"openai-compatible","baseURL":"https://example.test/v1"`+tc.field+`}]}`)
+
+			catalog, err := config.LoadCatalog(filepath.Join(dir, "models.json"))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("LoadCatalog() error = nil, want a refusal")
+				}
+				if !strings.Contains(err.Error(), "reasoning") {
+					t.Fatalf("LoadCatalog() error = %v, want it to name reasoning", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadCatalog() error = %v", err)
+			}
+			model, ok := catalog.Get("m")
+			if !ok {
+				t.Fatal("Get(m) not found")
+			}
+			if (model.Reasoning == nil) != (tc.want == nil) ||
+				(model.Reasoning != nil && *model.Reasoning != *tc.want) {
+				t.Fatalf("Reasoning = %v, want %v", model.Reasoning, tc.want)
+			}
+		})
+	}
+}
+
 // TestLoadCatalogRefusesUnknownThinkingFormat pins the refusal: a dialect the
 // harness does not know sends no dialect field at all, and the model would then
 // think at the endpoint's own default without anyone asking for it.
@@ -286,3 +373,5 @@ func TestWriteDefaultModel(t *testing.T) {
 		})
 	}
 }
+
+func boolPtr(v bool) *bool { return &v }

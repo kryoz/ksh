@@ -13,7 +13,9 @@
 | Секция / ключ | Где читается | Что задаёт | Дефолт |
 |---|---|---|---|
 | `models.json` (`default`, `models[]`) | `internal/config` -> `internal/provider` | каталог и эндпоинты; `provider: fake` — офлайн-прогон; `default` пишет `/model <id> --default` в глобальный файл | записи `id`, `provider`, `baseURL`, `apiKey` (окружение `$NAME`, литерал или `!команда`), `apiKeyEnv`, `contextWindow`, `maxOutput` |
+| `models[].name` | списки моделей (web, TUI, ACP) | подпись модели в списках; без неё показывается `id`; переключение и `default` работают по `id` | пусто — показывается `id` |
 | `models[].vision` | `internal/provider`, `tools/read` | `true` — единственное, по чему модель видит изображения | `false` |
+| `models[].reasoning` | `internal/provider` | `true`/`false` — явно включить или выключить рассуждение; `false` гасит усилие и поля рассуждения на проводе, даже если задан `reasoningEffort` | ключа нет — решает `reasoningEffort` и эндпоинт |
 | `models[].reasoningEffort` | `internal/provider` | усилие рассуждения модели; словарь `provider.Efforts` | пусто — решает эндпоинт |
 | `models[].thinkingFormat` | `internal/provider` | диалект провода уровня рассуждения; пока один — `zai`: объект `thinking` рядом с `reasoning_effort`, без усилия уходит `disabled` | пусто — решает эндпоинт |
 | `models[].provider` = `openai-codex` | `internal/provider` | ChatGPT/Codex через Responses API; без `apiKey` вход по `ksh codex-login` (device-code OAuth, грант в `~/.ksh/codex-auth.json`), квоты из `wham/usage` в `/usage` | `https://chatgpt.com/backend-api` |

@@ -43,7 +43,7 @@ func (c *Codex) Stream(ctx context.Context, req Request) (<-chan Event, error) {
 		return nil, err
 	}
 	endpoint := codexResponsesURL(req.Model.BaseURL)
-	resp, err := c.doWithRetry(ctx, endpoint, token, accountID, req, true)
+	resp, err := c.doWithRetry(ctx, endpoint, token, accountID, req, !req.Model.ReasoningDisabled())
 	if err != nil {
 		return nil, err
 	}
@@ -145,22 +145,33 @@ func codexResponsesURL(baseURL string) string {
 // buildCodexBody encodes one Responses request. The Codex backend takes no
 // temperature or output cap: both are refused, so neither is sent.
 func buildCodexBody(req Request, withReasoning bool) ([]byte, error) {
+	// A model with reasoning switched off neither asks for thinking nor replays
+	// the encrypted reasoning items of its earlier turns.
+	replayReasoning := withReasoning && !req.Model.ReasoningDisabled()
 	body := map[string]any{
 		"model":  req.Model.ID,
 		"stream": true,
 		"store":  false,
-		"input":  buildCodexInput(req.Messages, withReasoning, req.Model.Vision, req.Model.ID),
+		"input":  buildCodexInput(req.Messages, replayReasoning, req.Model.Vision, req.Model.ID),
 	}
 	if req.System != "" {
 		body["instructions"] = req.System
 	}
-	if req.Model.ReasoningEffort != "" {
-		body["reasoning"] = map[string]any{"effort": req.Model.ReasoningEffort}
+	effort := req.Model.EffectiveEffort()
+	switch {
+	case req.Model.ReasoningDisabled():
+		body["reasoning"] = map[string]any{"effort": ReasoningEffortNone}
+	case effort != "":
+		body["reasoning"] = map[string]any{"effort": effort}
+	case req.Model.ReasoningEnabled():
+		body["reasoning"] = map[string]any{}
 	}
-	// Asking for the encrypted content is what makes the reasoning item
-	// replayable on the next turn; without it the item carries only a
-	// summary and the tool loop has to go without it.
-	body["include"] = []string{"reasoning.encrypted_content"}
+	if !req.Model.ReasoningDisabled() {
+		// Asking for the encrypted content is what makes the reasoning item
+		// replayable on the next turn; without it the item carries only a
+		// summary and the tool loop has to go without it.
+		body["include"] = []string{"reasoning.encrypted_content"}
+	}
 	if req.Model.PromptCacheID != "" {
 		body["prompt_cache_key"] = req.Model.PromptCacheID
 	}

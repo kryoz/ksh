@@ -42,6 +42,10 @@ const (
 // names no level has to say "off" because the endpoint thinks by default.
 const ThinkingFormatZai = "zai"
 
+// ReasoningEffortNone is the Responses API value that switches reasoning off.
+// It is not in Efforts: /effort never asks for it, the model's reasoning switch does.
+const ReasoningEffortNone = "none"
+
 // Stream event types.
 const (
 	EventDelta    = "delta"
@@ -110,6 +114,7 @@ type ToolSpec struct {
 // Model is the endpoint and capability description of one LLM.
 type Model struct {
 	ID            string  `json:"id"`
+	Name          string  `json:"name,omitempty"`
 	Provider      string  `json:"provider"`
 	BaseURL       string  `json:"base_url"`
 	APIKey        string  `json:"-"`
@@ -126,6 +131,10 @@ type Model struct {
 	// the Efforts below, empty means the endpoint decides. It rides the model
 	// so a switch to another model returns to that model's own setting.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// Reasoning switches the endpoint's reasoning on or off. Nil leaves the
+	// choice to ReasoningEffort and the endpoint; false suppresses reasoning
+	// on the wire even when an effort is configured.
+	Reasoning *bool `json:"reasoning,omitempty"`
 	// ThinkingFormat names the wire dialect the thinking level is sent in: one of
 	// the ThinkingFormats below, empty means the endpoint decides and no dialect
 	// field is sent.
@@ -230,4 +239,32 @@ func ValidThinkingFormat(name string) bool {
 // asks it, so a model entry cannot be half-supported.
 func SupportsVision(model Model) bool {
 	return model.Vision
+}
+
+// Display is the label of a model in lists: the name when the catalog gave
+// one, the id otherwise.
+func (m Model) Display() string {
+	if m.Name != "" {
+		return m.Name
+	}
+	return m.ID
+}
+
+// EffectiveEffort is the effort to put on the wire. An explicit reasoning
+// switch off suppresses even a configured effort.
+func (m Model) EffectiveEffort() string {
+	if m.ReasoningDisabled() {
+		return ""
+	}
+	return m.ReasoningEffort
+}
+
+// ReasoningDisabled reports whether the model explicitly turns reasoning off.
+func (m Model) ReasoningDisabled() bool {
+	return m.Reasoning != nil && !*m.Reasoning
+}
+
+// ReasoningEnabled reports whether the model explicitly turns reasoning on.
+func (m Model) ReasoningEnabled() bool {
+	return m.Reasoning != nil && *m.Reasoning
 }

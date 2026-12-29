@@ -507,7 +507,7 @@ func (s *Server) modelOptions(ctx context.Context) []sessionConfig {
 	}
 	options := make([]configSelectOption, 0, len(models))
 	for _, model := range models {
-		options = append(options, configSelectOption{Value: model.ID, Name: model.ID, Description: model.Provider})
+		options = append(options, configSelectOption{Value: model.ID, Name: model.Display(), Description: model.Provider})
 	}
 
 	return []sessionConfig{{
