@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/kryoz/ksh/internal/anchor"
 	"github.com/kryoz/ksh/internal/child"
@@ -351,6 +350,9 @@ func TestBudgetStopsTheRun(t *testing.T) {
 }
 
 // TestRunCancelsWithTheParent pins ctx: a parent that goes away kills the child.
+// The run is parked on the provider gate, so the cancel lands mid-run instead of
+// racing a sleep: the fake streams back-to-back, and a 20ms sleep wins the race
+// on a slow box, leaving the run settled and Cancelled false.
 func TestRunCancelsWithTheParent(t *testing.T) {
 	t.Parallel()
 
@@ -363,26 +365,38 @@ func TestRunCancelsWithTheParent(t *testing.T) {
 		provider.ToolTurn("reading again", call, provider.Usage{}),
 	}
 	parent, fake := newParent(t, root, turns)
+	gate := make(chan struct{})
+	fake.Gate = gate
 
 	runner := child.New(parent, child.ResearchRole(), testConfig(), testOptions(root, parent), nil)
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var cancelled bool
+	var report string
+	done := make(chan struct{})
 	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
+		result, _ := runner.Run(ctx, "goal", "", "")
+		cancelled = result.Cancelled
+		report = result.Report
+		close(done)
 	}()
 
-	result, err := runner.Run(ctx, "goal", "", "")
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if result.Report == "" {
-		t.Fatal("Report is empty, want the partial text of the cancelled run")
-	}
-	if !result.Cancelled {
+	// The run is parked at the gate, so the cancel lands mid-run, not after it,
+	// whatever the machine speed is.
+	<-gate
+	cancel()
+	<-done
+	<-done
+
+	if !cancelled {
 		t.Fatal("Cancelled = false, want the cancelled run to declare its report partial")
 	}
-	if calls := len(fake.Calls()); calls > 2 {
-		t.Fatalf("provider calls = %d, want the cancelled run to stop", calls)
+	if report == "" {
+		t.Fatal("Report is empty, want the run to say it produced no report")
+	}
+	if calls := len(fake.Calls()); calls > 1 {
+		t.Fatalf("provider calls = %d, want the cancelled run to stop at its first", calls)
 	}
 }
 
