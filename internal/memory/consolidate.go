@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -38,6 +40,7 @@ const (
 )
 
 // ConsolidationReport is the outcome of one run, rendered for a client.
+// ConsolidationReport is the outcome of one run, rendered for a client.
 type ConsolidationReport struct {
 	// Scanned is how many inbox records the run read.
 	Scanned int
@@ -45,6 +48,21 @@ type ConsolidationReport struct {
 	Suggested int
 	// ByAction counts the suggestions by their action.
 	ByAction map[string]int
+	// Changes is every suggestion the run wrote, in the order it wrote them.
+	// A notes run applies each suggestion at once, so Applied says whether
+	// the change landed; an inbox run leaves the suggestions for a human.
+	Changes []ConsolidationChange
+}
+
+// ConsolidationChange is one suggestion of a run, as the log prints it.
+type ConsolidationChange struct {
+	ID         string
+	Title      string
+	Action     string
+	Target     string
+	Reason     string
+	Applied    bool
+	ApplyError string
 }
 
 // The strict JSON the prompts ask for. Both are objects and not bare arrays,
@@ -122,7 +140,7 @@ const consolidationNotesSystem = `Ты консолидатор памяти п�
 Правила:
 - Используй только данные тебе идентификаторы, не выдумывай новые.
 - Причина (reason) - одна короткая фраза по-русски.
-- Ты только советуешь: ничего не переносишь и не удаляешь, решение принимает человек.
+- Подсказки применяются автоматически: merge_into и supersede помечают запись заменённой, archive уводит в архив, keep снимает подсказку. Не сомневайся в действии: оно будет выполнено без подтверждения человека.
 
 Ответь строго JSON, без markdown-разметки:
 {"suggestions":[{"id":"...","action":"keep|merge_into|supersede|archive","target":"...","reason":"..."}]}
@@ -148,17 +166,19 @@ const captureSystem = `Ты записываешь знания о проект�
 // for one action per record. The advice lands in the record file as a
 // suggestion; the consolidator moves nothing on its own.
 func (s *Service) Consolidate(ctx context.Context, llm LLM) (ConsolidationReport, error) {
-	return s.runConsolidation(ctx, llm, TierInbox, consolidationSystem, s.validSuggestion)
+	return s.runConsolidation(ctx, llm, TierInbox, consolidationSystem, s.validSuggestion, false)
 }
 
 // ConsolidateNotes runs the consolidator over the active notes: duplicates and
 // records that stopped being true get a suggestion, the rest keep. A note that
-// already carries a suggestion waits for the human and is skipped.
+// already carries a suggestion waits for the human and is skipped. An explicit
+// run applies each suggestion at once, so a notes run changes the memory it
+// checked; the inbox run above only advises.
 func (s *Service) ConsolidateNotes(ctx context.Context, llm LLM) (ConsolidationReport, error) {
-	return s.runConsolidation(ctx, llm, TierNotes, consolidationNotesSystem, s.validNotesSuggestion)
+	return s.runConsolidation(ctx, llm, TierNotes, consolidationNotesSystem, s.validNotesSuggestion, true)
 }
 
-func (s *Service) runConsolidation(ctx context.Context, llm LLM, tier Tier, system string, valid func(suggestionItem) bool) (ConsolidationReport, error) {
+func (s *Service) runConsolidation(ctx context.Context, llm LLM, tier Tier, system string, valid func(suggestionItem) bool, apply bool) (ConsolidationReport, error) {
 	if llm == nil {
 		return ConsolidationReport{}, fmt.Errorf("memory: консолидатор не настроен: задайте memory.consolidate.model")
 	}
@@ -251,6 +271,22 @@ func (s *Service) runConsolidation(ctx context.Context, llm LLM, tier Tier, syst
 				return ConsolidationReport{}, err
 			}
 
+			change := ConsolidationChange{
+				ID:     record.ID,
+				Title:  record.Title,
+				Action: item.Action,
+				Target: item.Target,
+				Reason: item.Reason,
+			}
+			if apply {
+				if err := s.ApplySuggestion(ctx, record.ID); err != nil {
+					change.ApplyError = err.Error()
+				} else {
+					change.Applied = true
+				}
+			}
+			report.Changes = append(report.Changes, change)
+
 			report.ByAction[item.Action]++
 			report.Suggested++
 			advised = append(advised, record.ID)
@@ -266,12 +302,65 @@ func (s *Service) runConsolidation(ctx context.Context, llm LLM, tier Tier, syst
 		return ConsolidationReport{}, fmt.Errorf("memory: ответ модели консолидатора не разобран ни в одном из %d вызовов", parseFailures)
 	}
 
+	s.writeConsolidationLog(started, tier, &report)
 	s.rec.Consolidation(result, time.Since(started), tokensIn, tokensOut, report.ByAction)
 	if len(advised) > 0 {
 		s.bus.publish(Event{Kind: EventConsolidationDone, Records: advised})
 	}
 
 	return report, nil
+}
+
+// writeConsolidationLog appends one human-readable block per run to
+// consolidations.log in the memory root, so a run can be read after the fact
+// without opening the record files. A failure to write is logged and not
+// reported: the run itself already changed the memory.
+func (s *Service) writeConsolidationLog(started time.Time, tier Tier, report *ConsolidationReport) {
+	applied, failed := 0, 0
+	for _, change := range report.Changes {
+		if change.Applied {
+			applied++
+		} else if change.ApplyError != "" {
+			failed++
+		}
+	}
+	var out strings.Builder
+	scope := "inbox"
+	if tier == TierNotes {
+		scope = "notes"
+	}
+	fmt.Fprintf(&out, "\n=== %s — консолидация %s ===\n", started.Format(time.RFC3339), scope)
+	fmt.Fprintf(&out, "Просмотрено: %d, подсказок: %d, применено: %d, ошибок применения: %d\n",
+		report.Scanned, report.Suggested, applied, failed)
+	for _, change := range report.Changes {
+		fmt.Fprintf(&out, "- %s: %s", change.Action, change.ID)
+		if change.Target != "" {
+			fmt.Fprintf(&out, " -> %s", change.Target)
+		}
+		if change.Reason != "" {
+			fmt.Fprintf(&out, " — %s", change.Reason)
+		}
+		switch {
+		case change.ApplyError != "":
+			fmt.Fprintf(&out, " (ошибка применения: %s)", change.ApplyError)
+		case change.Applied:
+			out.WriteString(" (применено)")
+		}
+		out.WriteString("\n")
+	}
+	if len(report.Changes) == 0 {
+		out.WriteString("Изменений нет.\n")
+	}
+	f, err := os.OpenFile(filepath.Join(s.store.Root(), "consolidations.log"),
+		os.O_APPEND|os.O_CREATE|os.O_WRONLY, fileMode)
+	if err != nil {
+		log.Printf("memory: consolidation log: %v", err)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString(out.String()); err != nil {
+		log.Printf("memory: consolidation log: %v", err)
+	}
 }
 
 // ApplySuggestion applies the consolidator's advice on one note. The advice is

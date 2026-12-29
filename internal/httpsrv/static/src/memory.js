@@ -128,16 +128,8 @@ function drawMemoryNotes(pane, tier) {
   if (tier === "notes") {
     const consolidate = document.createElement("button");
     consolidate.textContent = "Консолидировать записи";
-    consolidate.title = "Проверить принятые записи на дубли и устаревшие: модель оставит каждой подсказку (keep, merge_into, supersede, archive), ничего не переносит сама. Подсказку применяет человек кнопкой «Применить подсказку» на карточке. То же, что ksh mem consolidate --notes";
-    consolidate.onclick = () => {
-      consolidate.disabled = true;
-      consolidate.textContent = "Консолидация…";
-      command("memory_review", { action: "consolidate_notes" }).then((r) => {
-        if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); consolidate.disabled = false; consolidate.textContent = "Консолидировать записи"; return; }
-        meta(r.data.text + ". Подсказки появятся на карточках записей.");
-        drawMemoryTab(pane);
-      });
-    };
+    consolidate.title = "Проверить принятые записи на дубли и устаревшие: модель предложит keep, merge_into, supersede или archive, и подсказки применятся автоматически, без подтверждения. То же, что ksh mem consolidate --notes";
+    consolidate.onclick = () => runMemoryConsolidation();
     controls.appendChild(consolidate);
   }
   pane.appendChild(controls);
@@ -159,6 +151,83 @@ function drawMemoryNotes(pane, tier) {
     list.appendChild(head);
     for (const item of r.data.items || []) list.appendChild(memoryNoteCard(item, tier));
   });
+}
+
+// runMemoryConsolidation asks before it spends a model call, then opens the
+// log modal and runs the notes consolidation into it. The suggestions apply
+// at once, so the log is the record of what changed, not a list to approve.
+function runMemoryConsolidation() {
+  command("memory_review", { action: "search", tier: "notes", status: "active" }).then((r) => {
+    const count = r.success && r.data ? r.data.count : 0;
+    const what = count ? count + " принятых записей" : "принятые записи";
+    if (!confirm("Запустить консолидацию " + what + "? Модель проверит дубли и устаревшие записи, и подсказки (keep, merge_into, supersede, archive) применятся автоматически, без подтверждения. Изменения видны в логе и в консолидациях.log.")) return;
+    openPanel("Консолидация памяти", (body) => {
+      const status = document.createElement("p");
+      status.textContent = "Проверка записей… модель работает, это может занять время.";
+      body.appendChild(status);
+      const log = document.createElement("div");
+      log.className = "consol-log";
+      body.appendChild(log);
+      const close = document.createElement("button");
+      close.textContent = "Закрыть и вернуться к записям";
+      close.disabled = true;
+      close.onclick = () => showMemoryReview();
+      body.appendChild(close);
+      command("memory_review", { action: "consolidate_notes" }).then((res) => {
+        close.disabled = false;
+        if (!res.success) {
+          status.textContent = "Консолидация не удалась.";
+          const line = document.createElement("div");
+          line.className = "consol-line err";
+          line.textContent = res.error.code + ": " + res.error.message;
+          log.appendChild(line);
+          return;
+        }
+        status.textContent = res.data.text;
+        drawConsolidationLog(log, res.data);
+      });
+    });
+  });
+}
+
+// drawConsolidationLog renders one run as readable lines: what happened to
+// each record, grouped by outcome, with the reason the model gave.
+function drawConsolidationLog(log, data) {
+  const items = data.items || [];
+  if (!items.length) {
+    const line = document.createElement("div");
+    line.className = "consol-line";
+    line.textContent = "Изменений нет: все записи актуальны.";
+    log.appendChild(line);
+    return;
+  }
+  const labels = {
+    keep: "оставлена",
+    merge_into: "слита в",
+    supersede: "заменена на",
+    archive: "в архив",
+  };
+  for (const item of items) {
+    const line = document.createElement("div");
+    const verb = labels[item.suggestionAction] || item.suggestionAction;
+    const target = item.suggestionTarget ? " " + item.suggestionTarget : "";
+    const reason = item.suggestionReason ? " — " + item.suggestionReason : "";
+    if (item.applyError) {
+      line.className = "consol-line err";
+      line.textContent = "✗ " + item.id + ": " + verb + target + reason + " (ошибка: " + item.applyError + ")";
+    } else if (item.applied) {
+      line.className = "consol-line ok";
+      line.textContent = "✓ " + item.id + ": " + verb + target + reason + " (применено)";
+    } else {
+      line.className = "consol-line";
+      line.textContent = "• " + item.id + ": " + verb + target + reason;
+    }
+    log.appendChild(line);
+  }
+  const note = document.createElement("p");
+  note.className = "consol-note";
+  note.textContent = "Полный лог прогонов записан в consolidations.log в корне памяти проекта.";
+  log.appendChild(note);
 }
 
 // memoryNoteCard is one stored record: what it is, how old it is and why it may

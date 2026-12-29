@@ -774,6 +774,17 @@ header .prompt-pick #style { flex: 0 0 auto; }
 .memory-search { flex: 1 1 auto; min-width: 0; }
 .memory-stale-filter { font: 400 12px/1 var(--sans); color: var(--dim); display: flex; gap: 4px; align-items: center; }
 .memory-card.stale { border-left-color: var(--warn); }
+/* The consolidation log: one line per change, applied changes in green,
+   failed ones in red, so a run reads as a list of outcomes. */
+.consol-log { margin: 8px 0; }
+.consol-line {
+  font: 400 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 3px 8px; border-left: 3px solid var(--line); margin: 3px 0;
+  background: var(--wash-report); border-radius: 4px; white-space: pre-wrap;
+}
+.consol-line.ok { border-left-color: var(--ok); }
+.consol-line.err { border-left-color: var(--err); color: var(--err); }
+.consol-note { font: 400 12px/1.5 var(--sans); color: var(--dim); margin-top: 8px; }
 .memory-stats { border-collapse: collapse; width: 100%; margin-top: 6px; }
 .memory-stats td {
   font: 400 12px/1.6 var(--sans); padding: 3px 6px; border-bottom: 1px solid var(--line-soft);

@@ -131,27 +131,36 @@ func (m *memoryService) reviewConsolidate(ctx context.Context) (protocol.MemoryR
 }
 
 // reviewConsolidateNotes runs the consolidator over the active notes and
-// answers what it advised, like reviewConsolidate over the inbox.
+// answers what it applied: the notes run applies each suggestion at once, so
+// the report carries the changes with their outcome for the log modal.
 func (m *memoryService) reviewConsolidateNotes(ctx context.Context) (protocol.MemoryReviewReport, error) {
 	report, err := m.ConsolidateNotes(ctx)
 	if err != nil {
 		return protocol.MemoryReviewReport{}, err
 	}
+	applied, failed := 0, 0
+	for _, change := range report.Changes {
+		if change.Applied {
+			applied++
+		} else if change.ApplyError != "" {
+			failed++
+		}
+	}
 	out := protocol.MemoryReviewReport{
 		Action: "consolidate_notes",
 		Count:  report.Suggested,
-		Text: fmt.Sprintf("Консолидация заметок: просмотрено %d, подсказок оставлено %d",
-			report.Scanned, report.Suggested),
+		Text: fmt.Sprintf("Консолидация заметок: просмотрено %d, подсказок %d, применено %d, ошибок %d",
+			report.Scanned, report.Suggested, applied, failed),
 	}
-	actions := make([]string, 0, len(report.ByAction))
-	for action := range report.ByAction {
-		actions = append(actions, action)
-	}
-	sort.Strings(actions)
-	for _, action := range actions {
+	for _, change := range report.Changes {
 		out.Items = append(out.Items, protocol.MemoryReviewItem{
-			ID:               action,
-			SuggestionAction: fmt.Sprintf("%d", report.ByAction[action]),
+			ID:               change.ID,
+			Title:            change.Title,
+			SuggestionAction: change.Action,
+			SuggestionTarget: change.Target,
+			SuggestionReason: change.Reason,
+			Applied:          change.Applied,
+			ApplyError:       change.ApplyError,
 		})
 	}
 	return out, nil

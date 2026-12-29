@@ -322,6 +322,10 @@ type MemoryReviewItem struct {
 	SuggestionAction string `json:"suggestionAction,omitempty"`
 	SuggestionTarget string `json:"suggestionTarget,omitempty"`
 	SuggestionReason string `json:"suggestionReason,omitempty"`
+	// Applied and ApplyError describe a notes run that applied the suggestion
+	// at once: Applied when the change landed, ApplyError when it did not.
+	Applied    bool   `json:"applied,omitempty"`
+	ApplyError string `json:"applyError,omitempty"`
 	// Detail is what a record says, which a list leaves out: the label and the
 	// value of each field, in the order a review reads them. The detail action
 	// of the review fills it, so a client expands a record without knowing the

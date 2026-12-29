@@ -34,8 +34,9 @@ var ErrNotFound = errors.New("memory: record not found")
 var ErrConflict = errors.New("memory: the record changed")
 
 // Store is the file half of the memory: the records as they live on the disk.
-// The index is derived from it and can be thrown away.
 type Store interface {
+	// Root is the memory root the store writes to.
+	Root() string
 	Get(id string) (Record, error)
 	// GetFrom reads one record of one tier: what a review of an update
 	// proposal needs, since it shares the identifier with the notes record.

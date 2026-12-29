@@ -3,6 +3,8 @@ package memory
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -353,14 +355,21 @@ func TestConsolidateNotesWritesSuggestionsAndSkipsAdvised(t *testing.T) {
 		t.Fatalf("ByAction = %+v, want one merge_into and one keep", report.ByAction)
 	}
 	stored, err := service.store.Get(dup)
-	if err != nil || stored.Suggestion == nil || stored.Suggestion.Action != SuggestMergeInto {
-		t.Fatalf("Get(%s) suggestion = %+v, err = %v, want merge_into", dup, stored.Suggestion, err)
+	// The notes run applies the suggestion at once: dup is superseded.
+	if err != nil {
+		t.Fatalf("Get(%s) error = %v", dup, err)
 	}
-
-	// A second run sees every note advised and asks the model for nothing.
-	llm2 := &fakeLLM{}
-	if report, err := service.ConsolidateNotes(context.Background(), llm2); err != nil || report.Scanned != 0 || len(llm2.prompts) != 0 {
-		t.Fatalf("second ConsolidateNotes() = %+v, %v, want an empty run", report, err)
+	if stored.Status != StatusSuperseded || stored.SupersededBy != keep {
+		t.Fatalf("Get(%s) = status %s superseded_by %s, want superseded by %s", dup, stored.Status, stored.SupersededBy, keep)
+	}
+	if len(report.Changes) != 2 || !report.Changes[0].Applied || !report.Changes[1].Applied {
+		t.Fatalf("Changes = %+v, want both applied", report.Changes)
+	}
+	// A second run sees the kept note again (it has no pending suggestion) and
+	// asks the model for nothing new.
+	llm2 := &fakeLLM{answers: []string{`{"suggestions":[]}`}}
+	if report, err := service.ConsolidateNotes(context.Background(), llm2); err != nil || report.Scanned != 1 {
+		t.Fatalf("second ConsolidateNotes() = %+v, %v, want one scanned", report, err)
 	}
 }
 
@@ -381,6 +390,9 @@ func TestConsolidateNotesDropsBadSuggestions(t *testing.T) {
 	if report.Suggested != 1 || report.ByAction[SuggestArchive] != 1 {
 		t.Fatalf("ConsolidateNotes() = %+v, want one archive", report)
 	}
+	if _, err := service.store.GetFrom(TierNotes, note); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetFrom(notes, %s) error = %v, want the record archived at once", note, err)
+	}
 }
 
 func TestApplySuggestionSupersedesDuplicateAndArchives(t *testing.T) {
@@ -398,9 +410,7 @@ func TestApplySuggestionSupersedesDuplicateAndArchives(t *testing.T) {
 		t.Fatalf("ConsolidateNotes() error = %v", err)
 	}
 
-	if err := service.ApplySuggestion(context.Background(), dup); err != nil {
-		t.Fatalf("ApplySuggestion(%s) error = %v", dup, err)
-	}
+	// The notes run applies at once: dup is superseded, stale is archived.
 	stored, err := service.store.Get(dup)
 	if err != nil {
 		t.Fatalf("Get(%s) error = %v", dup, err)
@@ -408,15 +418,33 @@ func TestApplySuggestionSupersedesDuplicateAndArchives(t *testing.T) {
 	if stored.Status != StatusSuperseded || stored.SupersededBy != target {
 		t.Fatalf("Get(%s) = status %s superseded_by %s, want superseded by %s", dup, stored.Status, stored.SupersededBy, target)
 	}
-
-	if err := service.ApplySuggestion(context.Background(), stale); err != nil {
-		t.Fatalf("ApplySuggestion(%s) error = %v", stale, err)
-	}
 	if _, err := service.store.GetFrom(TierNotes, stale); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetFrom(notes, %s) error = %v, want the record in archive", stale, err)
 	}
-
 	if err := service.ApplySuggestion(context.Background(), target); err == nil {
 		t.Fatal("ApplySuggestion() on a record without a suggestion = nil, want an error")
+	}
+}
+
+func TestConsolidateNotesWritesRunLog(t *testing.T) {
+	service, _ := reviewService(t)
+	dup := rememberNote(t, service, "dup-log")
+	keep := rememberNote(t, service, "keep-log")
+	llm := &fakeLLM{answers: []string{
+		`{"suggestions":[` +
+			`{"id":"` + dup + `","action":"merge_into","target":"` + keep + `","reason":"дубль"},` +
+			`{"id":"` + keep + `","action":"keep","reason":"актуальна"}]}`,
+	}}
+	if _, err := service.ConsolidateNotes(context.Background(), llm); err != nil {
+		t.Fatalf("ConsolidateNotes() error = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(service.store.Root(), "consolidations.log"))
+	if err != nil {
+		t.Fatalf("ReadFile(consolidations.log) error = %v", err)
+	}
+	if !strings.Contains(string(data), "консолидация notes") ||
+		!strings.Contains(string(data), "merge_into: "+dup+" -> "+keep) ||
+		!strings.Contains(string(data), "(применено)") {
+		t.Fatalf("consolidations.log = %q, want a formatted run block", data)
 	}
 }

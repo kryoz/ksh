@@ -320,14 +320,28 @@ func (c *cli) memConsolidateCommand() *cobra.Command {
 			_ = out.Flush()
 			if notes {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-					"Просмотрено %d заметок, оставлено %d подсказок. Применить: ksh mem apply-suggestion <id>.\n",
+					"Просмотрено %d заметок, подсказок %d. Подсказки применены автоматически; лог в consolidations.log.\n",
 					report.Scanned, report.Suggested)
+				for _, change := range report.Changes {
+					line := fmt.Sprintf("- %s: %s", change.Action, change.ID)
+					if change.Target != "" {
+						line += " -> " + change.Target
+					}
+					if change.Reason != "" {
+						line += " — " + change.Reason
+					}
+					if change.ApplyError != "" {
+						line += " (ошибка применения: " + change.ApplyError + ")"
+					} else if change.Applied {
+						line += " (применено)"
+					}
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), line)
+				}
 			} else {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 					"Просмотрено %d записей, оставлено %d подсказок. Решение за человеком: ksh mem inbox.\n",
 					report.Scanned, report.Suggested)
 			}
-
 			return nil
 		},
 	}
