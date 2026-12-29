@@ -944,7 +944,10 @@ func TestPageShipsBlockHead(t *testing.T) {
 		"function blockHead(",
 		"function clock(",
 		"navigator.clipboard.writeText(text)",
-		"{ ts: m.ts, text: () => m.content }",
+		"{ ts: m.ts, entryId: m.entry_id, text: () => m.content }",
+		"function forkMark(",
+		"fork_session",
+		"if (atBottom()) loadHistory();",
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {

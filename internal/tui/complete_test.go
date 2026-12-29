@@ -23,7 +23,7 @@ func TestSlashCompletions(t *testing.T) {
 		want   []string
 		notice string
 	}{
-		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/effort ", "/bash ", "/rtk ", "/doctor ", "/remember ", "/memory", "/research ", "/skills ", "/lang ", "/style ", "/project ", "/usage", "/advisor ", "/compact", "/new", "/resume ", "/delete ", "/delete-all", "/abort", "/help", "/quit"}},
+		{name: "empty slash lists every command", text: "/", want: []string{"/inspector", "/model ", "/models", "/effort ", "/bash ", "/rtk ", "/doctor ", "/remember ", "/memory", "/research ", "/skills ", "/lang ", "/style ", "/project ", "/usage", "/advisor ", "/compact", "/new", "/resume ", "/fork ", "/delete ", "/delete-all", "/abort", "/help", "/quit"}},
 		{name: "prefix narrows the list", text: "/mo", want: []string{"/model ", "/models"}},
 		{name: "exact name keeps the longer one", text: "/model", want: []string{"/model ", "/models"}},
 		{name: "typed arguments are not part of the prefix", text: "/model gpt-4o", want: []string{"/model ", "/models"}},
@@ -317,5 +317,40 @@ func TestSessionPickerOpens(t *testing.T) {
 	command := h.nextCommandDecoded(t)
 	if command.Type != protocol.CmdResumeSession {
 		t.Fatalf("command = %q, want resume_session", command.Type)
+	}
+}
+
+// TestForkPickerForks pins the fork picker: the last message is left out (there
+// is nothing after it to delete), the first enter names the message, and the
+// second sends fork_session for it.
+func TestForkPickerForks(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.openForkPicker([]protocol.Message{
+		{Role: "user", Content: "first", EntryID: "entry-1"},
+		{Role: "assistant", Content: "second", EntryID: "entry-2"},
+		{Role: "user", Content: "tip", EntryID: "entry-3"},
+	})
+	if len(m.menu.items) != 2 {
+		t.Fatalf("fork picker items = %d, want 2 (tip excluded)", len(m.menu.items))
+	}
+	if len(m.forkTargets) != 2 || m.forkTargets[0] != "entry-1" {
+		t.Fatalf("forkTargets = %v, want entry-1 first", m.forkTargets)
+	}
+	m.acceptCompletion()
+	if !strings.Contains(m.notice, "press enter again") {
+		t.Fatalf("notice = %q, want the confirmation ask", m.notice)
+	}
+	if !m.menu.open() {
+		t.Fatal("the picker closed, want it to keep the row for the second press")
+	}
+	m.acceptCompletion()
+	command := h.nextCommandDecoded(t)
+	if command.Type != protocol.CmdForkSession {
+		t.Fatalf("command = %q, want fork_session", command.Type)
+	}
+	if !strings.Contains(string(command.Params), `"entry_id":"entry-1"`) {
+		t.Fatalf("params = %s, want entry-1", command.Params)
 	}
 }

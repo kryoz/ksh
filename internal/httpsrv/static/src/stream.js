@@ -67,8 +67,12 @@ function thinkingChip() {
 // instead of once per frame of a moving transcript.
 function closeStream() {
   if (stream) {
+    const stick = atBottom();
     mdRender(stream.body, stream.made.raw);
     stream.closed = true;
+    // The rendered document is taller or shorter than the streamed plain
+    // text, so a reader at the tail would be left above it.
+    if (stick) scrollDown();
   }
   stream = null;
 }

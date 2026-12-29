@@ -32,6 +32,7 @@ type SessionRotator interface {
 	ListSessions() ([]session.Summary, error)
 	ResumeSession(path string) (string, error)
 	DeleteSession(path string) (string, error)
+	ForkSession(entryID string) (int, error)
 	DeleteSessions() (int, error)
 }
 
@@ -267,6 +268,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.listSessions()
 	case protocol.CmdResumeSession:
 		return d.resumeSession(cmd)
+	case protocol.CmdForkSession:
+		return d.forkSession(cmd)
 	case protocol.CmdDeleteSession:
 		return d.deleteSession(cmd)
 	case protocol.CmdDeleteAllSessions:
@@ -503,7 +506,7 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdSkills, protocol.CmdUsage, protocol.CmdAnswerPermission,
 			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
 			protocol.CmdAdvisor,
-			protocol.CmdResumeSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
+			protocol.CmdResumeSession, protocol.CmdForkSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
 		},
 		"slash":  protocol.SlashCommands(),
 		"tools":  toolNames,
@@ -1053,6 +1056,31 @@ func (d *Dispatcher) resumeSession(cmd protocol.Command) (any, string, string) {
 	}
 
 	return map[string]any{"session_path": path}, "", ""
+}
+
+// forkSession rewinds the open session to one message and deletes the history
+// after it. A running turn is refused: its messages would be appended to a
+// history already cut.
+func (d *Dispatcher) forkSession(cmd protocol.Command) (any, string, string) {
+	if d.deps.Sessions == nil {
+		return nil, "unsupported", "fork_session is not available in this server"
+	}
+	if d.deps.Agent.State().Running {
+		return nil, "busy", "a turn is running: abort it before forking the session"
+	}
+	var params protocol.ForkSessionParams
+	if err := json.Unmarshal(cmd.Params, &params); err != nil {
+		return nil, "bad_params", err.Error()
+	}
+	if params.EntryID == "" {
+		return nil, "bad_params", "entry_id is required"
+	}
+	removed, err := d.deps.Sessions.ForkSession(params.EntryID)
+	if err != nil {
+		return nil, "fork_session_failed", err.Error()
+	}
+	d.deps.Agent.PublishReport()
+	return map[string]any{"entry_id": params.EntryID, "removed": removed}, "", ""
 }
 
 // deleteSession removes one session file of this project. The file the agent

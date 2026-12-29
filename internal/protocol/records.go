@@ -26,6 +26,9 @@ const (
 	CmdNewSession    = "new_session"
 	CmdListSessions  = "list_sessions"
 	CmdResumeSession = "resume_session"
+	// CmdForkSession rewinds the open session to one message: the history
+	// after it is deleted, not copied into a new file.
+	CmdForkSession = "fork_session"
 	// CmdDeleteSession removes one session file of this project.
 	CmdDeleteSession = "delete_session"
 	// CmdDeleteAllSessions removes every session file of this project except
@@ -383,6 +386,12 @@ type ResumeSessionParams struct {
 	Path string `json:"path"`
 }
 
+// ForkSessionParams is the payload of CmdForkSession. EntryID is the entry_id
+// of the message to keep: everything after it on the active branch is deleted.
+type ForkSessionParams struct {
+	EntryID string `json:"entry_id"`
+}
+
 // DeleteSessionParams is the payload of CmdDeleteSession.
 type DeleteSessionParams struct {
 	Path string `json:"path"`
@@ -543,6 +552,7 @@ func SlashCommands() []SlashCommandSpec {
 		{Name: "compact", Help: "fold the old conversation into a deterministic summary; recall reads it back"},
 		{Name: "new", Help: "start a fresh session"},
 		{Name: "resume", Args: "<n>", Help: "resume a saved session"},
+		{Name: "fork", Args: "[<n>]", Help: "fork the session from a message: /fork picks one, /fork <n> forks from the cached list; history after it is deleted"},
 		{Name: "delete", Args: "<n>", Help: "delete a session: /delete picks one, /delete <n> removes it"},
 		{Name: "delete-all", Help: "delete every session of this project except the open one"},
 		{Name: "abort", Help: "stop the running turn"},

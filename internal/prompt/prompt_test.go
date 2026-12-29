@@ -85,7 +85,7 @@ func TestToolingLayerIsAppended(t *testing.T) {
 	}
 
 	env := plan.Layers[1].Text
-	want := prompt.DefaultHeadSystem + "\n\n" + env + "\n\n" + prompt.StylePrompt("") + "\n\n" + "project rules" + "\n\n" + prompt.DefaultAppendSystem + "\n\n" + prompt.Fixation + "\n\n" + prompt.Base
+	want := prompt.DefaultHeadSystem + "\n\n" + env + "\n\n" + prompt.StylePrompt("") + "\n\n" + "project rules" + "\n\n" + prompt.DefaultAppendSystem + "\n\n" + prompt.Fixation + "\n\n" + prompt.MemoryRecall + "\n\n" + prompt.Base
 	if plan.System != want {
 		t.Fatalf("System = %q, want the built-in head, then the environment facts, then the authored prompt, then the tool protocol", plan.System)
 	}
@@ -138,6 +138,47 @@ func TestFixationLayerRidesThePrefix(t *testing.T) {
 		t.Fatal("the fixation rule lost the way into the project memory")
 	}
 }
+
+// TestMemoryRecallLayerRidesThePrefix pins the memory search rule: it is
+// built-in, ahead of the tooling protocol, and tells the model to search the
+// project memory on its own instead of waiting for a reminder.
+func TestMemoryRecallLayerRidesThePrefix(t *testing.T) {
+	t.Parallel()
+
+	project := t.TempDir()
+	writePromptFile(t, project, "APPEND_SYSTEM.md", "project append")
+	compiler := prompt.New(prompt.Options{
+		ProjectDir:   project,
+		ContextFiles: []string{},
+	})
+	plan, err := compiler.Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+
+	found := -1
+	toolingAt := -1
+	for index, layer := range plan.Layers {
+		switch layer.Path {
+		case "builtin://memory_recall":
+			found = index
+		case "builtin://tooling":
+			toolingAt = index
+		}
+	}
+	if found == -1 {
+		t.Fatal("the memory recall layer is missing, so no run is told to search the memory")
+	}
+	if found > toolingAt {
+		t.Fatalf("memory recall layer at %d rides after the protocol at %d", found, toolingAt)
+	}
+	if !plan.Layers[found].Pinned {
+		t.Fatal("the memory recall layer is not pinned, so the analytics read it as prefix churn")
+	}
+	if !strings.Contains(plan.System, "memory_search") || !strings.Contains(plan.System, "memory_get") {
+		t.Fatal("the memory recall rule lost the search and the read of a hit")
+	}
+}
 func TestCompileLayerOrder(t *testing.T) {
 	t.Parallel()
 
@@ -167,6 +208,7 @@ func TestCompileLayerOrder(t *testing.T) {
 		"append_system/project",
 		"tooling/builtin",
 		"tooling/builtin",
+		"tooling/builtin",
 	}
 	got := make([]string, 0, len(plan.Layers))
 	for _, layer := range plan.Layers {
@@ -177,7 +219,7 @@ func TestCompileLayerOrder(t *testing.T) {
 	}
 
 	env := plan.Layers[2].Text
-	wantSystem := "global head\n\nproject head\n\n" + env + "\n\n" + prompt.StylePrompt("") + "\n\nglobal system\n\nproject append" + "\n\n" + prompt.Fixation + "\n\n" + prompt.Base
+	wantSystem := "global head\n\nproject head\n\n" + env + "\n\n" + prompt.StylePrompt("") + "\n\nglobal system\n\nproject append" + "\n\n" + prompt.Fixation + "\n\n" + prompt.MemoryRecall + "\n\n" + prompt.Base
 	if plan.System != wantSystem {
 		t.Fatalf("System = %q, want %q", plan.System, wantSystem)
 	}

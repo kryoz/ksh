@@ -65,6 +65,9 @@ type menu struct {
 	// deleting marks the picker /delete opened: its enter removes the selected
 	// row, so the same key does the opposite of what the resume picker does.
 	deleting bool
+	// forking marks the picker /fork opened: its rows are messages of the open
+	// session, and enter forks from the selected one.
+	forking bool
 }
 
 func (m *menu) open() bool {
@@ -76,6 +79,7 @@ func (m *menu) close() {
 	m.file = false
 	m.sessions = false
 	m.deleting = false
+	m.forking = false
 }
 
 func (m *menu) selected() completion {
@@ -213,6 +217,57 @@ func (m *Model) openSessionPicker(sessions []session.Summary) {
 	m.layout()
 }
 
+// openForkPicker turns the history into a picker of messages to fork from: one
+// row per message that carries an entry id, newest last, the last message left
+// out because there is nothing after it to delete. The entry ids are cached
+// in forkTargets, so "/fork <number>" resolves against the list just shown.
+func (m *Model) openForkPicker(messages []protocol.Message) {
+	m.closeMenu()
+	m.forkTargets = nil
+	items := make([]completion, 0, len(messages))
+	for _, msg := range messages[:max(0, len(messages)-1)] {
+		if msg.EntryID == "" {
+			continue
+		}
+		m.forkTargets = append(m.forkTargets, msg.EntryID)
+		items = append(items, completion{
+			value: fmt.Sprintf("#%d %s", len(m.forkTargets), msg.Role),
+			note:  oneLine(msg.Content, 60),
+			path:  msg.EntryID,
+		})
+	}
+	if len(items) == 0 {
+		m.notice = "nothing to fork from: the session has no message to rewind to"
+		return
+	}
+	m.notice = ""
+	m.menu.sessions = true
+	m.menu.forking = true
+	m.menu.items = items
+	m.menu.index = 0
+	m.layout()
+}
+
+// forkPickedMessage forks from the message the picker selects: the first enter
+// only names it, the second sends the fork, like the delete picker.
+func (m *Model) forkPickedMessage() tea.Cmd {
+	entryID := m.menu.selected().path
+	if entryID == "" {
+		m.notice = "the selected row is not a message"
+		return nil
+	}
+	if m.pendingFork != entryID {
+		m.pendingFork = entryID
+		m.notice = "press enter again to fork from this message: history after it will be deleted"
+		return nil
+	}
+	m.pendingFork = ""
+	m.closeMenu()
+	m.send(protocol.CmdForkSession, pendingForkSession, protocol.ForkSessionParams{EntryID: entryID})
+	m.notice = "forking the session"
+	return nil
+}
+
 // cycleCompletion moves the menu to its next candidate and rewrites the input.
 func (m *Model) cycleCompletion() {
 	m.menu.cycle()
@@ -224,6 +279,9 @@ func (m *Model) cycleCompletion() {
 // picker enter is the choice itself, so it opens the selected session, or removes
 // it when the picker /delete opened.
 func (m *Model) acceptCompletion() tea.Cmd {
+	if m.menu.forking {
+		return m.forkPickedMessage()
+	}
 	if m.menu.sessions {
 		if m.menu.deleting {
 			return m.deletePickedSession()

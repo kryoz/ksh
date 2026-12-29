@@ -269,6 +269,13 @@ footer button svg { width: 15px; height: 15px; }
 }
 .block .head .copy svg { width: 13px; height: 13px; }
 .block .head .copy:hover { border-color: var(--accent); color: var(--accent); }
+.block .head .fork {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 22px; height: 20px; padding: 0;
+  background: none; border-color: transparent; color: var(--dim);
+}
+.block .head .fork svg { width: 13px; height: 13px; }
+.block .head .fork:hover { border-color: var(--accent); color: var(--accent); }
 /* A copy that landed is the check on the mark: the shape of the glyph says it,
    so the state is not the color alone. */
 .block .head .copy.ok { border-color: transparent; color: var(--ok); }

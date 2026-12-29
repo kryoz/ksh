@@ -125,6 +125,21 @@ function drawMemoryNotes(pane, tier) {
   controls.appendChild(type);
   controls.appendChild(stale);
   controls.appendChild(go);
+  if (tier === "notes") {
+    const consolidate = document.createElement("button");
+    consolidate.textContent = "Консолидировать записи";
+    consolidate.title = "Проверить принятые записи на дубли и устаревшие: модель оставит каждой подсказку (keep, merge_into, supersede, archive), ничего не переносит сама. Подсказку применяет человек кнопкой «Применить подсказку» на карточке. То же, что ksh mem consolidate --notes";
+    consolidate.onclick = () => {
+      consolidate.disabled = true;
+      consolidate.textContent = "Консолидация…";
+      command("memory_review", { action: "consolidate_notes" }).then((r) => {
+        if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); consolidate.disabled = false; consolidate.textContent = "Консолидировать записи"; return; }
+        meta(r.data.text + ". Подсказки появятся на карточках записей.");
+        drawMemoryTab(pane);
+      });
+    };
+    controls.appendChild(consolidate);
+  }
   pane.appendChild(controls);
 
   const list = document.createElement("div");
@@ -163,6 +178,14 @@ function memoryNoteCard(item, tier) {
     (item.reason ? ", " + item.reason : "");
   card.appendChild(metaLine);
 
+  if (tier === "notes" && item.suggestionAction) {
+    const suggestion = document.createElement("div");
+    suggestion.className = "memory-suggestion";
+    const target = item.suggestionTarget ? " -> " + item.suggestionTarget : "";
+    const reason = item.suggestionReason ? ": " + item.suggestionReason : "";
+    suggestion.textContent = "Консолидатор: " + item.suggestionAction + target + reason;
+    card.appendChild(suggestion);
+  }
   const actions = document.createElement("div");
   actions.className = "memory-actions";
 
@@ -175,6 +198,11 @@ function memoryNoteCard(item, tier) {
   // refresh the hashes, rewrite the text, retire it under a replacement, retire
   // it for good. A confirm rides only with a stale record: it is the answer to
   // the mark, and a record without one has nothing to confirm.
+  if (item.suggestionAction) {
+    actions.appendChild(memoryButton("Применить подсказку",
+      "Применить подсказку консолидатора: keep снимает её, merge_into/supersede помечают запись заменённой, archive уводит в архив",
+      () => memoryAction("apply_suggestion", item)));
+  }
   if (item.reason) {
     actions.appendChild(memoryButton("Подтвердить",
       "Записать свежие хеши источников: запись всё ещё про текущий код",

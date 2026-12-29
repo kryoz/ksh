@@ -535,6 +535,18 @@ func (a *App) ResumeSession(path string) (string, error) {
 	return abs, nil
 }
 
+// ForkSession rewinds the open session to the message entryID and deletes the
+// history after it, in place: the session file is kept, so a fork is a rewind,
+// not a copy. It backs the fork_session command and returns how many entries
+// went.
+func (a *App) ForkSession(entryID string) (int, error) {
+	sess := a.Session()
+	if sess == nil {
+		return 0, fmt.Errorf("no open session to fork")
+	}
+	return sess.TruncateTo(entryID)
+}
+
 // family resolves the session directory and the name prefix of the open project.
 func (a *App) family() (dir, prefix string) {
 	proj := a.current()

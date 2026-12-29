@@ -70,7 +70,7 @@ func TodoistRole() Role {
 // researchAllows is the read-only set of the investigation role.
 func researchAllows(name string) bool {
 	switch name {
-	case "read", "grep", "find", "lsp_diagnostics", "web_fetch", "web_search":
+	case "read", "grep", "find", "lsp_diagnostics", "web_fetch", "web_search", "memory_search", "memory_get":
 		return true
 	}
 

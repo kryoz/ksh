@@ -96,13 +96,22 @@ function apply(event) {
       if (document.hidden) markUnseen();
       break;
     case "turn_end":
-    case "agent_settled":
       // Every call of the turn has started by now, so a chip left forming is a
       // call whose arguments never settled: it stops here, not at the run's end.
       sealForming();
       closeStream();
       refreshState();
       refreshChangedBadge();
+      break;
+    case "agent_settled":
+      sealForming();
+      closeStream();
+      refreshState();
+      refreshChangedBadge();
+      // Live blocks carry no entry id, so they have no fork mark: reloading
+      // the history gives the new messages their fork buttons. A reader
+      // scrolled up keeps their place and gets the marks on the next load.
+      if (atBottom()) loadHistory();
       break;
     case "model_change":
       currentModel = data.model;
@@ -135,6 +144,7 @@ function apply(event) {
       // event carries the note plain, without the envelope the model was sent.
       const entry = block("advisor", "ADVISOR " + data.severity, { text: () => data.note });
       render(entry.body, data.note);
+      if (entry.stick) scrollDown();
       break;
     case "permission_settled":
       settlePermission(data);

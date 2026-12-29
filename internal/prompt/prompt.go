@@ -464,6 +464,7 @@ func (c *Compiler) buildSystem() ([]Layer, string, error) {
 	// The fixation rule is built-in and replaces by nothing: it is a rule of the
 	// harness, not a feature note, and it rides ahead of the protocol it closes.
 	layers = append(layers, newPinnedLayer(SlotTooling, ScopeBuiltin, "builtin://fixation", Fixation))
+	layers = append(layers, newPinnedLayer(SlotTooling, ScopeBuiltin, "builtin://memory_recall", MemoryRecall))
 
 	if note := strings.TrimSpace(c.opts.ToolingNote); note != "" {
 		layers = append(layers, newPinnedLayer(SlotTooling, ScopeBuiltin, "builtin://tooling_note", note))

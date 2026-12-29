@@ -64,7 +64,7 @@
 prompt, steer, abort, get_state, get_messages, set_model, list_models,
 analyze_request, get_commands, list_files, list_projects, set_project,
 forget_project, get_settings, set_lang, set_effort, bash, rtk, doctor,
-research, compact, new_session, list_sessions, resume_session,
+research, compact, new_session, list_sessions, resume_session, fork_session,
 delete_session, delete_all_sessions, remember, memory_review, skills, usage
 ```
 

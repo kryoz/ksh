@@ -277,6 +277,13 @@ footer button svg { width: 15px; height: 15px; }
 }
 .block .head .copy svg { width: 13px; height: 13px; }
 .block .head .copy:hover { border-color: var(--accent); color: var(--accent); }
+.block .head .fork {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 22px; height: 20px; padding: 0;
+  background: none; border-color: transparent; color: var(--dim);
+}
+.block .head .fork svg { width: 13px; height: 13px; }
+.block .head .fork:hover { border-color: var(--accent); color: var(--accent); }
 /* A copy that landed is the check on the mark: the shape of the glyph says it,
    so the state is not the color alone. */
 .block .head .copy.ok { border-color: transparent; color: var(--ok); }
@@ -1235,6 +1242,7 @@ const ICONS = {
   close: "M6 6l12 12M18 6L6 18",
   clip: "M20.5 11.5l-8 8a4.6 4.6 0 0 1-6.5-6.5l8-8a3.2 3.2 0 0 1 4.5 4.5l-8 8a1.8 1.8 0 0 1-2.5-2.5l7-7",
   copy: "M11 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
+  fork: "M7 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM17 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM7 6v4a4 4 0 0 0 4 4h4",
   trash: "M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6",
   sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4",
   moon: "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z",
@@ -1434,7 +1442,10 @@ function block(role, label, info, into) {
   breakStrip();
   (into || transcript()).appendChild(node);
   if (stick) scrollDown();
-  return { node, body };
+  // The caller fills the body after block returns, so the stick decision
+  // must travel with the entry: the caller re-asserts the bottom after
+  // rendering, when the body has its real height.
+  return { node, body, stick };
 }
 
 // blockHead is the line over the text of a block: the role, the time the message
@@ -1454,6 +1465,7 @@ function blockHead(label, info) {
     time.title = at.toLocaleString();
     head.appendChild(time);
   }
+  if (info && info.entryId) head.appendChild(forkMark(info.entryId));
   if (info && info.text) head.appendChild(copyMark(info.text));
 
   return head;
@@ -1469,6 +1481,18 @@ function copyMark(text) {
   node.setAttribute("aria-label", "copy the text of this block");
   node.appendChild(icon("copy"));
   node.onclick = () => copyText(text(), node);
+  return node;
+}
+
+// forkMark rewinds the session to this message: the history after it is
+// deleted, not copied into a new session file.
+function forkMark(entryId) {
+  const node = mk("button", "fork");
+  node.type = "button";
+  node.title = "fork from this message: delete everything after it";
+  node.setAttribute("aria-label", "fork from this message");
+  node.appendChild(icon("fork"));
+  node.onclick = () => forkFrom(entryId);
   return node;
 }
 
@@ -1922,8 +1946,12 @@ function thinkingChip() {
 // instead of once per frame of a moving transcript.
 function closeStream() {
   if (stream) {
+    const stick = atBottom();
     mdRender(stream.body, stream.made.raw);
     stream.closed = true;
+    // The rendered document is taller or shorter than the streamed plain
+    // text, so a reader at the tail would be left above it.
+    if (stick) scrollDown();
   }
   stream = null;
 }
@@ -2791,6 +2819,9 @@ function replay(messages, offset) {
   // and offers the reader the page that holds it.
   showMore(historyTop);
   hydrateTodo(messages);
+  // A snapshot replaces the whole transcript: land on the tail, the
+  // position the reader had when the snapshot was asked for.
+  scrollDown();
 }
 
 // parseAdvisory splits the envelope RenderNote wraps an advisor note in.
@@ -2830,14 +2861,19 @@ function drawMessages(messages, into) {
       if (adv) {
         // An advisor note is not the reader's prompt: it gets its own block
         // and shows the note without the envelope the model was sent.
-        const entry = block("advisor", "ADVISOR " + adv.severity, { ts: m.ts, text: () => m.content }, into);
+        const entry = block("advisor", "ADVISOR " + adv.severity, { ts: m.ts, entryId: m.entry_id, text: () => m.content }, into);
         render(entry.body, adv.note);
+        if (!into && entry.stick) scrollDown();
       } else {
-        const entry = block(m.role, m.role, { ts: m.ts, text: () => m.content }, into);
+        const entry = block(m.role, m.role, { ts: m.ts, entryId: m.entry_id, text: () => m.content }, into);
         // An answer is markdown, a prompt is text: the same split the TUI keeps.
         if (m.role === "assistant") mdRender(entry.body, m.content);
         else render(entry.body, m.content);
         imageTags(entry.body, images);
+        // Rendering gives the body its real height, so the bottom block()
+        // scrolled to is stale: re-assert it, or a long history ends
+        // scrolled at its first rendered message.
+        if (!into && entry.stick) scrollDown();
       }
     }
     calls.forEach((call) => {
@@ -3312,6 +3348,21 @@ function drawMemoryNotes(pane, tier) {
   controls.appendChild(type);
   controls.appendChild(stale);
   controls.appendChild(go);
+  if (tier === "notes") {
+    const consolidate = document.createElement("button");
+    consolidate.textContent = "Консолидировать записи";
+    consolidate.title = "Проверить принятые записи на дубли и устаревшие: модель оставит каждой подсказку (keep, merge_into, supersede, archive), ничего не переносит сама. Подсказку применяет человек кнопкой «Применить подсказку» на карточке. То же, что ksh mem consolidate --notes";
+    consolidate.onclick = () => {
+      consolidate.disabled = true;
+      consolidate.textContent = "Консолидация…";
+      command("memory_review", { action: "consolidate_notes" }).then((r) => {
+        if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); consolidate.disabled = false; consolidate.textContent = "Консолидировать записи"; return; }
+        meta(r.data.text + ". Подсказки появятся на карточках записей.");
+        drawMemoryTab(pane);
+      });
+    };
+    controls.appendChild(consolidate);
+  }
   pane.appendChild(controls);
 
   const list = document.createElement("div");
@@ -3350,6 +3401,14 @@ function memoryNoteCard(item, tier) {
     (item.reason ? ", " + item.reason : "");
   card.appendChild(metaLine);
 
+  if (tier === "notes" && item.suggestionAction) {
+    const suggestion = document.createElement("div");
+    suggestion.className = "memory-suggestion";
+    const target = item.suggestionTarget ? " -> " + item.suggestionTarget : "";
+    const reason = item.suggestionReason ? ": " + item.suggestionReason : "";
+    suggestion.textContent = "Консолидатор: " + item.suggestionAction + target + reason;
+    card.appendChild(suggestion);
+  }
   const actions = document.createElement("div");
   actions.className = "memory-actions";
 
@@ -3362,6 +3421,11 @@ function memoryNoteCard(item, tier) {
   // refresh the hashes, rewrite the text, retire it under a replacement, retire
   // it for good. A confirm rides only with a stale record: it is the answer to
   // the mark, and a record without one has nothing to confirm.
+  if (item.suggestionAction) {
+    actions.appendChild(memoryButton("Применить подсказку",
+      "Применить подсказку консолидатора: keep снимает её, merge_into/supersede помечают запись заменённой, archive уводит в архив",
+      () => memoryAction("apply_suggestion", item)));
+  }
   if (item.reason) {
     actions.appendChild(memoryButton("Подтвердить",
       "Записать свежие хеши источников: запись всё ещё про текущий код",
@@ -5602,6 +5666,16 @@ function newSession() {
   });
 }
 
+// forkFrom rewinds the session to one message and deletes the history after
+// it, in the same session file: the next prompt continues from that message.
+function forkFrom(entryId) {
+  if (!window.confirm("Fork from this message?\nEverything after it will be deleted.")) return;
+  command("fork_session", { entry_id: entryId }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    startSession("forked from message: " + (r.data.removed || 0) + " entries deleted");
+  });
+}
+
 // showProjects is the project picker: the recents of this install and the
 // directories of the browsed path, each under its own heading. One click opens a
 // directory as the project; the mark beside the row walks into the directory
@@ -6492,13 +6566,22 @@ function apply(event) {
       if (document.hidden) markUnseen();
       break;
     case "turn_end":
-    case "agent_settled":
       // Every call of the turn has started by now, so a chip left forming is a
       // call whose arguments never settled: it stops here, not at the run's end.
       sealForming();
       closeStream();
       refreshState();
       refreshChangedBadge();
+      break;
+    case "agent_settled":
+      sealForming();
+      closeStream();
+      refreshState();
+      refreshChangedBadge();
+      // Live blocks carry no entry id, so they have no fork mark: reloading
+      // the history gives the new messages their fork buttons. A reader
+      // scrolled up keeps their place and gets the marks on the next load.
+      if (atBottom()) loadHistory();
       break;
     case "model_change":
       currentModel = data.model;
@@ -6531,6 +6614,7 @@ function apply(event) {
       // event carries the note plain, without the envelope the model was sent.
       const entry = block("advisor", "ADVISOR " + data.severity, { text: () => data.note });
       render(entry.body, data.note);
+      if (entry.stick) scrollDown();
       break;
     case "permission_settled":
       settlePermission(data);

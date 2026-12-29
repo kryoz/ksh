@@ -226,6 +226,10 @@ func (r *rotator) DeleteSession(path string) (string, error) {
 
 func (r *rotator) DeleteSessions() (int, error) { return 0, errors.New("not wired") }
 
+func (r *rotator) ForkSession(entryID string) (int, error) {
+	return r.agent.Session().TruncateTo(entryID)
+}
+
 // client is the fake ACP client of a test: it writes requests to the agent's
 // stdin and reads the records the agent writes to its stdout.
 type client struct {

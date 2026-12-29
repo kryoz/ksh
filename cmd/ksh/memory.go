@@ -32,6 +32,7 @@ func (c *cli) memoryCommand() *cobra.Command {
 		c.memRejectCommand(),
 		c.memRememberCommand(),
 		c.memConsolidateCommand(),
+		c.memApplySuggestionCommand(),
 		c.memImportCommand(),
 		c.memReindexCommand(),
 		c.memStaleCommand(),
@@ -279,7 +280,7 @@ func (c *cli) memRememberCommand() *cobra.Command {
 }
 
 func (c *cli) memConsolidateCommand() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "consolidate",
 		Short: "Run the consolidator over the inbox; it leaves suggestions and decides nothing",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -289,7 +290,13 @@ func (c *cli) memConsolidateCommand() *cobra.Command {
 			}
 			defer func() { _ = client.Close() }()
 
-			report, err := client.Consolidate(cmd.Context())
+			var report memory.ConsolidationReport
+			notes, _ := cmd.Flags().GetBool("notes")
+			if notes {
+				report, err = client.ConsolidateNotes(cmd.Context())
+			} else {
+				report, err = client.Consolidate(cmd.Context())
+			}
 			if err != nil {
 				return err
 			}
@@ -311,10 +318,39 @@ func (c *cli) memConsolidateCommand() *cobra.Command {
 				_, _ = fmt.Fprintf(out, "%s\t%d\n", action, report.ByAction[action])
 			}
 			_ = out.Flush()
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"Просмотрено %d записей, оставлено %d подсказок. Решение за человеком: ksh mem inbox.\n",
-				report.Scanned, report.Suggested)
+			if notes {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"Просмотрено %d заметок, оставлено %d подсказок. Применить: ksh mem apply-suggestion <id>.\n",
+					report.Scanned, report.Suggested)
+			} else {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+					"Просмотрено %d записей, оставлено %d подсказок. Решение за человеком: ksh mem inbox.\n",
+					report.Scanned, report.Suggested)
+			}
 
+			return nil
+		},
+	}
+	cmd.Flags().Bool("notes", false, "consolidate the active notes instead of the inbox")
+	return cmd
+}
+
+func (c *cli) memApplySuggestionCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "apply-suggestion <id>",
+		Short: "Apply the consolidator's suggestion on one note",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			service, err := c.openMemory(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = service.Close() }()
+
+			if err := service.ApplySuggestion(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Подсказка применена: %s\n", args[0])
 			return nil
 		},
 	}

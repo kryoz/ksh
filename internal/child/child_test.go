@@ -136,7 +136,7 @@ func TestResearchRunOwnsItsContext(t *testing.T) {
 		t.Fatalf("goal, scope or report form missing: %q", run.Messages[0].Content)
 	}
 
-	want := map[string]bool{"read": true, "grep": true, "find": true}
+	want := map[string]bool{"read": true, "grep": true, "find": true, "memory_search": true, "memory_get": true}
 	if len(run.Tools) != len(want) {
 		t.Fatalf("child schema = %d tools, want the %d tools of the role", len(run.Tools), len(want))
 	}
@@ -546,6 +546,24 @@ func testOptions(root string, parent *core.Agent) child.Options {
 
 // newParent builds a parent agent with the tools a child run inherits, and
 // the fake provider the child run replays its turns from.
+// memorySourceStub is an empty project memory for the child tests: the search
+// finds nothing, so a run that only needs the tool in its schema works.
+type memorySourceStub struct{}
+
+func (memorySourceStub) Search(context.Context, string, int) ([]tools.MemoryHit, error) {
+	return nil, nil
+}
+
+func (memorySourceStub) Get(context.Context, string) (tools.MemoryRecord, error) {
+	return tools.MemoryRecord{}, nil
+}
+
+func (memorySourceStub) Propose(context.Context, tools.MemoryProposal) ([]tools.MemoryViolation, error) {
+	return nil, nil
+}
+
+func (memorySourceStub) Used(string) {}
+
 func newParent(t *testing.T, root string, turns []([]provider.Event)) (*core.Agent, *provider.Fake) {
 	t.Helper()
 
@@ -572,6 +590,8 @@ func newParent(t *testing.T, root string, turns []([]provider.Event)) (*core.Age
 		tools.NewTodo(tools.NewTodoStore()),
 		tools.NewBash(root, "", 0),
 		tools.NewResearch(stubSource{}),
+		tools.NewMemorySearch(memorySourceStub{}),
+		tools.NewMemoryGet(memorySourceStub{}),
 	)
 	fake := provider.NewFake(turns...)
 

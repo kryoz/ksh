@@ -920,6 +920,28 @@ func TestModelResumeRejectsUnknownNumber(t *testing.T) {
 	}
 }
 
+// TestModelForkNumberedAsksTwice pins /fork <n>: the number resolves against
+// the cached picker list, the first run only asks, the second sends.
+func TestModelForkNumberedAsksTwice(t *testing.T) {
+	t.Parallel()
+
+	m, h := newTestModel(t)
+	m.forkTargets = []string{"entry-1", "entry-2"}
+
+	m.runSlash("/fork 2")
+	if !strings.Contains(m.notice, "run /fork 2 again") {
+		t.Fatalf("notice = %q, want the confirmation ask", m.notice)
+	}
+	m.runSlash("/fork 2")
+	command := h.nextCommandDecoded(t)
+	if command.Type != protocol.CmdForkSession {
+		t.Fatalf("command = %q, want fork_session", command.Type)
+	}
+	if !strings.Contains(string(command.Params), `"entry_id":"entry-2"`) {
+		t.Fatalf("params = %s, want entry-2", command.Params)
+	}
+}
+
 func TestModelFailedResponseNotifies(t *testing.T) {
 	t.Parallel()
 

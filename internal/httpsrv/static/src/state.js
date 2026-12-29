@@ -95,7 +95,10 @@ function block(role, label, info, into) {
   breakStrip();
   (into || transcript()).appendChild(node);
   if (stick) scrollDown();
-  return { node, body };
+  // The caller fills the body after block returns, so the stick decision
+  // must travel with the entry: the caller re-asserts the bottom after
+  // rendering, when the body has its real height.
+  return { node, body, stick };
 }
 
 // blockHead is the line over the text of a block: the role, the time the message
@@ -115,6 +118,7 @@ function blockHead(label, info) {
     time.title = at.toLocaleString();
     head.appendChild(time);
   }
+  if (info && info.entryId) head.appendChild(forkMark(info.entryId));
   if (info && info.text) head.appendChild(copyMark(info.text));
 
   return head;
@@ -130,6 +134,18 @@ function copyMark(text) {
   node.setAttribute("aria-label", "copy the text of this block");
   node.appendChild(icon("copy"));
   node.onclick = () => copyText(text(), node);
+  return node;
+}
+
+// forkMark rewinds the session to this message: the history after it is
+// deleted, not copied into a new session file.
+function forkMark(entryId) {
+  const node = mk("button", "fork");
+  node.type = "button";
+  node.title = "fork from this message: delete everything after it";
+  node.setAttribute("aria-label", "fork from this message");
+  node.appendChild(icon("fork"));
+  node.onclick = () => forkFrom(entryId);
   return node;
 }
 

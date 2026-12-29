@@ -15,6 +15,9 @@ function replay(messages, offset) {
   // and offers the reader the page that holds it.
   showMore(historyTop);
   hydrateTodo(messages);
+  // A snapshot replaces the whole transcript: land on the tail, the
+  // position the reader had when the snapshot was asked for.
+  scrollDown();
 }
 
 // parseAdvisory splits the envelope RenderNote wraps an advisor note in.
@@ -54,14 +57,19 @@ function drawMessages(messages, into) {
       if (adv) {
         // An advisor note is not the reader's prompt: it gets its own block
         // and shows the note without the envelope the model was sent.
-        const entry = block("advisor", "ADVISOR " + adv.severity, { ts: m.ts, text: () => m.content }, into);
+        const entry = block("advisor", "ADVISOR " + adv.severity, { ts: m.ts, entryId: m.entry_id, text: () => m.content }, into);
         render(entry.body, adv.note);
+        if (!into && entry.stick) scrollDown();
       } else {
-        const entry = block(m.role, m.role, { ts: m.ts, text: () => m.content }, into);
+        const entry = block(m.role, m.role, { ts: m.ts, entryId: m.entry_id, text: () => m.content }, into);
         // An answer is markdown, a prompt is text: the same split the TUI keeps.
         if (m.role === "assistant") mdRender(entry.body, m.content);
         else render(entry.body, m.content);
         imageTags(entry.body, images);
+        // Rendering gives the body its real height, so the bottom block()
+        // scrolled to is stale: re-assert it, or a long history ends
+        // scrolled at its first rendered message.
+        if (!into && entry.stick) scrollDown();
       }
     }
     calls.forEach((call) => {

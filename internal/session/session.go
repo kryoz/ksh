@@ -528,6 +528,14 @@ func (s *Session) Current() *Entry {
 	return s.current
 }
 
+// EntryByID returns the entry with the given id, or nil when the session holds
+// no such entry. The id is the stable handle a memory record names.
+func (s *Session) EntryByID(id string) *Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.byID[id]
+}
+
 // Append writes one entry as a child of the current entry and makes it current.
 func (s *Session) Append(typ string, payload any) (*Entry, error) {
 	raw, err := encodePayload(payload)
@@ -629,6 +637,7 @@ func (s *Session) Messages() []provider.Message {
 			continue
 		}
 		msg.TS = &entry.TS
+		msg.EntryID = entry.ID
 		messages = append(messages, msg)
 	}
 	return completeToolCalls(messages)
@@ -663,6 +672,73 @@ func (s *Session) Navigate(id string) (*Entry, error) {
 	}
 	s.current = entry
 	return entry, nil
+}
+
+// TruncateTo rewinds the session to the message entry id and deletes every
+// entry after it on the active branch, in the database and in memory. The
+// chosen message stays the tip, so the next append continues from it and the
+// dropped history is gone, not branched off: this is a fork without a copy.
+// Entries on other branches are left alone. It returns how many entries went.
+func (s *Session) TruncateTo(id string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	branch := s.branch()
+	idx, found := indexOfEntry(branch, id)
+	if !found {
+		return 0, fmt.Errorf("session entry %q not found on the active branch", id)
+	}
+	if branch[idx].Type != EntryMessage {
+		return 0, fmt.Errorf("session entry %q is not a message", id)
+	}
+	if idx == len(branch)-1 {
+		return 0, fmt.Errorf("session entry %q is already the last entry", id)
+	}
+	dropped := branch[idx+1:]
+
+	if err := s.ensure(); err != nil {
+		return 0, err
+	}
+	// ensure may have reloaded the database: re-check the tip, since a reload
+	// keeps the same branch, so idx still names the same entry.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("starting the truncate transaction: %w", err)
+	}
+	stmt, err := tx.Prepare(`DELETE FROM entries WHERE id = ?`)
+	if err != nil {
+		_ = tx.Rollback()
+		return 0, fmt.Errorf("preparing the truncate delete: %w", err)
+	}
+	for _, entry := range dropped {
+		if _, err := stmt.Exec(entry.ID); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			return 0, fmt.Errorf("deleting entry %s: %w", entry.ID, err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		_ = tx.Rollback()
+		return 0, fmt.Errorf("closing the truncate delete: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("committing the truncate: %w", err)
+	}
+
+	droppedIDs := make(map[string]bool, len(dropped))
+	for _, entry := range dropped {
+		droppedIDs[entry.ID] = true
+		delete(s.byID, entry.ID)
+	}
+	kept := s.entries[:0]
+	for _, entry := range s.entries {
+		if !droppedIDs[entry.ID] {
+			kept = append(kept, entry)
+		}
+	}
+	s.entries = kept
+	s.current = branch[idx]
+	return len(dropped), nil
 }
 
 // loadDB indexes every entry of the database, oldest first. A crash between

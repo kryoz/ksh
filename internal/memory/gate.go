@@ -40,6 +40,10 @@ type Proposal struct {
 	Outcome string
 	Body    string
 	Origin  Origin
+	// SessionRef names one entry of a previous session, as
+	// "<session file>.db#<entry id>". Empty when the record does not stand on
+	// a past conversation.
+	SessionRef string
 	// Target is where the writer wants the record to land. A change of the core
 	// is a proposal too: it waits for a human like any other.
 	Target Tier
@@ -56,18 +60,19 @@ func (p Proposal) ID() string {
 // stamps it.
 func (p Proposal) Record() Record {
 	return Record{
-		ID:      p.ID(),
-		Title:   p.Title,
-		Claim:   p.Claim,
-		Why:     p.Why,
-		Impact:  p.Impact,
-		Type:    p.Type,
-		Status:  StatusActive,
-		Origin:  p.Origin,
-		Sources: p.Sources,
-		Problem: p.Problem,
-		Outcome: p.Outcome,
-		Body:    p.Body,
+		ID:         p.ID(),
+		Title:      p.Title,
+		Claim:      p.Claim,
+		Why:        p.Why,
+		Impact:     p.Impact,
+		Type:       p.Type,
+		Status:     StatusActive,
+		Origin:     p.Origin,
+		Sources:    p.Sources,
+		Problem:    p.Problem,
+		Outcome:    p.Outcome,
+		Body:       p.Body,
+		SessionRef: p.SessionRef,
 	}
 }
 
@@ -148,6 +153,7 @@ func (g *RuleGate) Check(p Proposal) []Violation {
 	out = append(out, g.checkAttempt(p)...)
 	out = append(out, g.checkSecrets(p)...)
 	out = append(out, g.checkLanguage(p)...)
+	out = append(out, g.checkSessionRef(p)...)
 
 	return out
 }
@@ -383,6 +389,30 @@ func (g *RuleGate) checkLanguage(p Proposal) []Violation {
 	}
 
 	return out
+}
+
+// entryIDPattern is the shape of a session entry id: the clock and the random
+// suffix newID writes. A session_ref naming anything else is not an entry.
+var entryIDPattern = regexp.MustCompile(`^[0-9]+-[0-9a-f]+$`)
+
+// checkSessionRef refuses a session_ref that is not "<session file>.db#<entry id>".
+// Existence is checked by the caller that knows the session directory; the Gate
+// only guards the shape, so a hand-written record is refused the same way.
+func (g *RuleGate) checkSessionRef(p Proposal) []Violation {
+	ref := strings.TrimSpace(p.SessionRef)
+	if ref == "" {
+		return nil
+	}
+	file, id, found := strings.Cut(ref, "#")
+	if !found || id == "" || strings.Contains(file, "/") || strings.Contains(file, "\\") ||
+		!strings.HasSuffix(file, ".db") || !entryIDPattern.MatchString(id) {
+		return []Violation{{
+			Field:   "session_ref",
+			Rule:    RuleSessionRef,
+			Message: msgSessionRef(ref),
+		}}
+	}
+	return nil
 }
 
 // resolveSource joins a repository-relative path onto the project root and

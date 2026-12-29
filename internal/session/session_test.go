@@ -114,6 +114,82 @@ func TestSessionBranching(t *testing.T) {
 	}
 }
 
+func TestSessionTruncateTo(t *testing.T) {
+	t.Parallel()
+
+	sess := openTemp(t)
+	defer func() { _ = sess.Close() }()
+
+	first, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "keep"})
+	if err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleAssistant, Content: "drop-1"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "drop-2"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+
+	removed, err := sess.TruncateTo(first.ID)
+	if err != nil {
+		t.Fatalf("TruncateTo() error = %v", err)
+	}
+	if removed != 2 {
+		t.Fatalf("TruncateTo() removed = %d, want 2", removed)
+	}
+	messages := sess.Messages()
+	if len(messages) != 1 || messages[0].Content != "keep" {
+		t.Fatalf("Messages() after truncate = %+v, want only keep", messages)
+	}
+	if messages[0].EntryID != first.ID {
+		t.Fatalf("Messages()[0].EntryID = %q, want %q", messages[0].EntryID, first.ID)
+	}
+	if sess.Current().ID != first.ID {
+		t.Fatalf("Current() after truncate = %q, want %q", sess.Current().ID, first.ID)
+	}
+
+	// The cut survives a reopen: the dropped entries are gone from the file,
+	// and a new append continues from the kept message.
+	reopened, err := session.Open(sess.Path())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	if got := reopened.Messages(); len(got) != 1 {
+		t.Fatalf("Messages() after reopen = %+v, want only keep", got)
+	}
+	if _, err := reopened.AppendMessage(provider.Message{Role: provider.RoleAssistant, Content: "new branch"}); err != nil {
+		t.Fatalf("AppendMessage() after reopen error = %v", err)
+	}
+	if got := reopened.Messages(); len(got) != 2 || got[1].Content != "new branch" {
+		t.Fatalf("Messages() after new append = %+v, want keep + new branch", got)
+	}
+	_ = reopened.Close()
+}
+
+func TestSessionTruncateToErrors(t *testing.T) {
+	t.Parallel()
+
+	sess := openTemp(t)
+	defer func() { _ = sess.Close() }()
+
+	first, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "only"})
+	if err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	if _, err := sess.TruncateTo("missing-id"); err == nil {
+		t.Fatal("TruncateTo() expected error for unknown id")
+	}
+	if _, err := sess.TruncateTo(first.ID); err == nil {
+		t.Fatal("TruncateTo() expected error for the tip")
+	}
+	if change, err := sess.Append(session.EntryModelChange, session.ModelChange{Model: "m"}); err != nil {
+		t.Fatalf("Append() error = %v", err)
+	} else if _, err := sess.TruncateTo(change.ID); err == nil {
+		t.Fatal("TruncateTo() expected error for a non-message entry")
+	}
+}
+
 func TestSessionCompaction(t *testing.T) {
 	t.Parallel()
 

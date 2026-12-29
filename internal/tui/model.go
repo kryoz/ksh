@@ -71,6 +71,8 @@ const (
 	pendingNewSession     = "new_session"
 	pendingListSessions   = "list_sessions"
 	pendingResumeSession  = "resume_session"
+	pendingForkSession    = "fork_session"
+	pendingForkList       = "get_messages_fork"
 	pendingDeleteSession  = "delete_session"
 	pendingDeleteSessions = "delete_all_sessions"
 	pendingMessages       = "get_messages"
@@ -332,6 +334,12 @@ type resumeSessionResponse struct {
 	SessionPath string `json:"session_path"`
 }
 
+// forkSessionResponse is the data of a fork_session response.
+type forkSessionResponse struct {
+	EntryID string `json:"entry_id"`
+	Removed int    `json:"removed"`
+}
+
 // deleteSessionResponse is the data of a delete_session response.
 type deleteSessionResponse struct {
 	Deleted string `json:"deleted"`
@@ -380,9 +388,12 @@ type linePrinter struct {
 	// writes it when the response arrives, the input loop reads it on the next
 	// "/resume <number>".
 	sessions []session.Summary
-	settled  chan struct{}
-	idle     chan struct{}
-	seq      int
+	// forkTargets is the entry-id list the last /fork showed, guarded by pmu:
+	// the pump fills it, the input loop resolves "/fork <number>" against it.
+	forkTargets []string
+	settled     chan struct{}
+	idle        chan struct{}
+	seq         int
 
 	pmu sync.Mutex
 
@@ -440,6 +451,12 @@ type Model struct {
 	// deleteMode marks the picker the /delete command asked for: its enter removes
 	// the selected row instead of opening it.
 	deleteMode bool
+	// forkTargets is the entry-id list the last /fork picker showed, kept so
+	// "/fork <number>" can resolve a number into the entry it forks from.
+	forkTargets []string
+	// pendingFork is the entry a fork is waiting to be confirmed: the history
+	// after it goes, so the first ask only names the message.
+	pendingFork string
 	// termHeight is the terminal height the viewport was last fitted to: the
 	// menu takes its lines from the transcript, so the fit is recomputed when
 	// the menu opens or closes.
@@ -1175,6 +1192,8 @@ func (m *Model) runSlash(text string) tea.Cmd {
 		m.send(protocol.CmdNewSession, pendingNewSession, nil)
 	case "resume":
 		m.resume(args)
+	case "fork":
+		m.forkSlash(args)
 	case "delete":
 		m.deleteSlash(args)
 	case "delete-all":
@@ -1210,6 +1229,42 @@ func (m *Model) resume(args string) {
 
 	m.send(protocol.CmdResumeSession, pendingResumeSession,
 		protocol.ResumeSessionParams{Path: m.sessions[pos-1].Path})
+}
+
+// forkSlash is /fork: no argument fetches the history and opens a picker of
+// messages to fork from, a number forks from the entry of the last picker.
+// The history after the chosen message is deleted, so the fork asks twice,
+// like /delete.
+func (m *Model) forkSlash(args string) {
+	if args == "" {
+		if m.status.running {
+			m.notice = "a turn is running: abort it before forking the session"
+			return
+		}
+		m.forkTargets = nil
+		m.pendingFork = ""
+		m.sendMessages(0, 0, pendingForkList)
+		return
+	}
+	pos, err := strconv.Atoi(args)
+	if err != nil || pos < 1 || pos > len(m.forkTargets) {
+		m.notice = "usage: /fork picks a message, /fork <number> forks from the last picker"
+		return
+	}
+	m.forkTarget(m.forkTargets[pos-1], fmt.Sprintf("/fork %d", pos))
+}
+
+// forkTarget asks for the fork to entryID once, and sends it on the second
+// ask: the history after the message is gone for good.
+func (m *Model) forkTarget(entryID, again string) {
+	if m.pendingFork != entryID {
+		m.pendingFork = entryID
+		m.notice = "run " + again + " again to fork from this message: history after it will be deleted"
+		return
+	}
+	m.pendingFork = ""
+	m.send(protocol.CmdForkSession, pendingForkSession, protocol.ForkSessionParams{EntryID: entryID})
+	m.notice = "forking the session"
 }
 
 // deleteSlash is /delete: no argument lists the sessions and opens the picker in
@@ -1570,6 +1625,20 @@ func (m *Model) handleResponse(response protocol.Response) tea.Cmd {
 			m.clearTranscript()
 			m.appendMeta("resumed " + data.SessionPath)
 			m.notice = "session resumed"
+			m.requestMessages()
+		}
+	case pendingForkList:
+		var page protocol.MessagesPage
+		if decodeData(response.Data, &page) {
+			m.openForkPicker(page.Messages)
+		}
+	case pendingForkSession:
+		var data forkSessionResponse
+		m.setTodo("")
+		if decodeData(response.Data, &data) {
+			m.clearTranscript()
+			m.appendMeta(fmt.Sprintf("forked from message: %d entries deleted", data.Removed))
+			m.notice = "session forked"
 			m.requestMessages()
 		}
 	case pendingDeleteSession:
@@ -2511,6 +2580,8 @@ func (l *linePrinter) submit(client *Client, text string) bool {
 		l.send(client, protocol.Command{ID: id, Type: protocol.CmdNewSession})
 	case "resume":
 		l.resume(client, id, args)
+	case "fork":
+		l.fork(client, id, args)
 	case "bash":
 		l.printf("\n[bash] $ %s\n", oneLine(args, -1))
 		l.setPending(id, pendingBash)
@@ -2629,6 +2700,31 @@ func (l *linePrinter) resume(client *Client, id, args string) {
 	l.setPending(id, pendingResumeSession)
 	l.send(client, protocol.Command{ID: id, Type: protocol.CmdResumeSession,
 		Params: paramsOf(protocol.ResumeSessionParams{Path: list[pos-1].Path})})
+}
+
+// fork is /fork in line mode: no argument lists the messages to fork from, a
+// number forks from the entry of the list the last /fork printed.
+func (l *linePrinter) fork(client *Client, id, args string) {
+	if args == "" {
+		l.pmu.Lock()
+		l.forkTargets = nil
+		l.pmu.Unlock()
+		l.setPending(id, pendingForkList)
+		l.send(client, protocol.Command{ID: id, Type: protocol.CmdGetMessages,
+			Params: paramsOf(protocol.MessagesParams{})})
+		return
+	}
+	pos, err := strconv.Atoi(args)
+	l.pmu.Lock()
+	targets := l.forkTargets
+	l.pmu.Unlock()
+	if err != nil || pos < 1 || pos > len(targets) {
+		l.printf("usage: /fork lists messages, /fork <number> forks from one\n")
+		return
+	}
+	l.setPending(id, pendingForkSession)
+	l.send(client, protocol.Command{ID: id, Type: protocol.CmdForkSession,
+		Params: paramsOf(protocol.ForkSessionParams{EntryID: targets[pos-1]})})
 }
 
 // send fires one command and reports a transport failure on the output.
@@ -2828,6 +2924,29 @@ func (l *linePrinter) printResponse(response protocol.Response) {
 		var data resumeSessionResponse
 		if decodeData(response.Data, &data) {
 			l.printf("[resume] %s\n", data.SessionPath)
+		}
+	case pendingForkList:
+		var page protocol.MessagesPage
+		if decodeData(response.Data, &page) {
+			var targets []string
+			for _, msg := range page.Messages[:max(0, len(page.Messages)-1)] {
+				if msg.EntryID == "" {
+					continue
+				}
+				targets = append(targets, msg.EntryID)
+				l.printf("#%d %s: %s\n", len(targets), msg.Role, oneLine(msg.Content, 60))
+			}
+			l.pmu.Lock()
+			l.forkTargets = targets
+			l.pmu.Unlock()
+			if len(targets) == 0 {
+				l.printf("nothing to fork from\n")
+			}
+		}
+	case pendingForkSession:
+		var data forkSessionResponse
+		if decodeData(response.Data, &data) {
+			l.printf("[fork] %d entries deleted\n", data.Removed)
 		}
 	case pendingDeleteSession:
 		var data deleteSessionResponse

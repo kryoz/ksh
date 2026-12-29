@@ -585,6 +585,50 @@ func TestServeNewSession(t *testing.T) {
 	}
 }
 
+// TestServeForkSession rewinds the open session to its first message: the
+// history after it is deleted, and the session file stays the same.
+func TestServeForkSession(t *testing.T) {
+	t.Parallel()
+
+	clientIn, records, sessions := startServer(t, nil)
+	sess := sessions.agent.Session()
+	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "keep"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleAssistant, Content: "drop"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	first := sess.Messages()[0].EntryID
+	if first == "" {
+		t.Fatal("first message has no entry_id")
+	}
+
+	send(t, clientIn, fmt.Sprintf(`{"id":"1","type":"fork_session","params":{"entry_id":%q}}`, first))
+	send(t, clientIn, `{"id":"2","type":"get_messages"}`)
+
+	got := map[string]*protocol.Response{}
+	for ev := range records {
+		if ev.Response == nil {
+			continue
+		}
+		got[ev.Response.ID] = ev.Response
+		if len(got) == 2 {
+			break
+		}
+	}
+	resp := got["1"]
+	if resp == nil || !resp.Success {
+		t.Fatalf("fork_session response = %+v", resp)
+	}
+	var page protocol.MessagesPage
+	if err := json.Unmarshal(got["2"].Data, &page); err != nil {
+		t.Fatalf("get_messages data = %s: %v", got["2"].Data, err)
+	}
+	if page.Total != 1 || len(page.Messages) != 1 || page.Messages[0].Content != "keep" {
+		t.Fatalf("history after fork = %+v, want only the kept message", page)
+	}
+}
+
 // TestServeListAndResumeSessions drives the picker round trip: rotate to a new
 // file, list the family with the active one marked, move the agent back to the
 // first file, and reject a resume with no path. Both files carry one entry: a
@@ -779,6 +823,12 @@ func (r *rotator) DeleteSession(path string) (string, error) {
 // the test directory except the open one.
 func (r *rotator) DeleteSessions() (int, error) {
 	return session.DeleteAll(r.dir, "session", r.activePath())
+}
+
+// ForkSession implements transport.SessionRotator: it rewinds the open session
+// to the entry, deleting the history after it.
+func (r *rotator) ForkSession(entryID string) (int, error) {
+	return r.agent.Session().TruncateTo(entryID)
 }
 
 // activePath is the file the agent writes to, which List marks as active.

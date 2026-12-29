@@ -109,6 +109,11 @@ type Record struct {
 	Problem string `yaml:"problem,omitempty"`
 	Outcome string `yaml:"outcome,omitempty"`
 
+	// SessionRef names one entry of a previous session, as
+	// "<session file>.db#<entry id>". It is resolved through the session
+	// database, so the entry stays reachable after the conversation is gone.
+	SessionRef string `yaml:"session_ref,omitempty"`
+
 	Created time.Time `yaml:"created"`
 	Updated time.Time `yaml:"updated"`
 
@@ -150,12 +155,13 @@ const (
 	SuggestMergeInto = "merge_into"
 	SuggestSupersede = "supersede"
 	SuggestPromote   = "promote"
+	SuggestKeep      = "keep"
+	SuggestArchive   = "archive"
 )
 
-// knownSuggestionAction reports an action the consolidator may suggest.
 func knownSuggestionAction(action string) bool {
 	switch action {
-	case SuggestDiscard, SuggestMergeInto, SuggestSupersede, SuggestPromote:
+	case SuggestDiscard, SuggestMergeInto, SuggestSupersede, SuggestPromote, SuggestKeep, SuggestArchive:
 		return true
 	}
 
@@ -282,12 +288,13 @@ func Render(r Record) ([]byte, error) {
 		Status:       string(r.Status),
 		Origin:       string(r.Origin),
 		Title:        r.Title,
+		Outcome:      r.Outcome,
+		SessionRef:   r.SessionRef,
+		SupersededBy: r.SupersededBy,
 		Claim:        r.Claim,
 		Why:          r.Why,
 		Impact:       r.Impact,
 		Problem:      r.Problem,
-		Outcome:      r.Outcome,
-		SupersededBy: r.SupersededBy,
 		UpdateOf:     r.UpdateOf,
 		Suggestion:   r.Suggestion,
 		Sources:      fileSources(r.Sources),
@@ -327,6 +334,7 @@ type fileRecord struct {
 	Impact       string       `yaml:"impact,omitempty"`
 	Problem      string       `yaml:"problem,omitempty"`
 	Outcome      string       `yaml:"outcome,omitempty"`
+	SessionRef   string       `yaml:"session_ref,omitempty"`
 	SupersededBy string       `yaml:"superseded_by,omitempty"`
 	UpdateOf     string       `yaml:"update_of,omitempty"`
 	Suggestion   *Suggestion  `yaml:"suggestion,omitempty"`
@@ -357,6 +365,7 @@ func (f fileRecord) toRecord(body string) (Record, error) {
 		Origin:       Origin(f.Origin),
 		Problem:      f.Problem,
 		Outcome:      f.Outcome,
+		SessionRef:   f.SessionRef,
 		SupersededBy: f.SupersededBy,
 		UpdateOf:     f.UpdateOf,
 		Suggestion:   f.Suggestion,

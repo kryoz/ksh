@@ -1437,17 +1437,18 @@ func (s *Service) fillVectors(ctx context.Context, records []Record) error {
 
 func proposalOf(r Record) Proposal {
 	return Proposal{
-		Type:    r.Type,
-		Key:     strings.TrimPrefix(r.ID, string(r.Type)+"-"),
-		Title:   r.Title,
-		Claim:   r.Claim,
-		Why:     r.Why,
-		Impact:  r.Impact,
-		Sources: r.Sources,
-		Problem: r.Problem,
-		Outcome: r.Outcome,
-		Body:    r.Body,
-		Origin:  r.Origin,
+		Type:       r.Type,
+		Key:        strings.TrimPrefix(r.ID, string(r.Type)+"-"),
+		Title:      r.Title,
+		Claim:      r.Claim,
+		Why:        r.Why,
+		Impact:     r.Impact,
+		Sources:    r.Sources,
+		Problem:    r.Problem,
+		Outcome:    r.Outcome,
+		Body:       r.Body,
+		SessionRef: r.SessionRef,
+		Origin:     r.Origin,
 	}
 }
 

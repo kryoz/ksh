@@ -409,6 +409,9 @@ func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
 	// The compaction feature reads the session through the agent, so /new,
 	// /resume and a project switch leave it pointed at the file the agent writes
 	// to. Its tool joins the registry the agent already holds.
+	// Cross-session handles resolve the same file a memory session_ref names:
+	// the project's session family, not the cwd.
+	p.blackholeConfig.SessionsDir = sessionsDir(p.globalDir)
 	p.compactor = blackhole.New(p.blackholeConfig, agent.Session)
 	if p.blackholeConfig.Enabled {
 		p.addTool(tools.NewRecall(recallSource{feature: p.compactor}))

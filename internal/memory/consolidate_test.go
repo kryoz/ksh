@@ -321,3 +321,102 @@ func TestConsolidatorMetricsCountTheRun(t *testing.T) {
 			stats.ConsolidationTokensIn, stats.ConsolidationTokensOut)
 	}
 }
+
+func rememberNote(t *testing.T, service *Service, key string) string {
+	t.Helper()
+	proposal := goodProposal()
+	proposal.Key = key
+	if _, violations, err := service.Remember(context.Background(), proposal); err != nil || len(violations) > 0 {
+		t.Fatalf("Remember() error = %v, violations = %+v", err, violations)
+	}
+	return proposal.ID()
+}
+
+func TestConsolidateNotesWritesSuggestionsAndSkipsAdvised(t *testing.T) {
+	service, _ := reviewService(t)
+	dup := rememberNote(t, service, "dup-note")
+	keep := rememberNote(t, service, "keep-note")
+
+	llm := &fakeLLM{answers: []string{
+		`{"suggestions":[` +
+			`{"id":"` + dup + `","action":"merge_into","target":"` + keep + `","reason":"дубль"},` +
+			`{"id":"` + keep + `","action":"keep","reason":"актуальна"}]}`,
+	}}
+	report, err := service.ConsolidateNotes(context.Background(), llm)
+	if err != nil {
+		t.Fatalf("ConsolidateNotes() error = %v", err)
+	}
+	if report.Scanned != 2 || report.Suggested != 2 {
+		t.Fatalf("ConsolidateNotes() = %+v, want 2 scanned and 2 suggested", report)
+	}
+	if report.ByAction[SuggestMergeInto] != 1 || report.ByAction[SuggestKeep] != 1 {
+		t.Fatalf("ByAction = %+v, want one merge_into and one keep", report.ByAction)
+	}
+	stored, err := service.store.Get(dup)
+	if err != nil || stored.Suggestion == nil || stored.Suggestion.Action != SuggestMergeInto {
+		t.Fatalf("Get(%s) suggestion = %+v, err = %v, want merge_into", dup, stored.Suggestion, err)
+	}
+
+	// A second run sees every note advised and asks the model for nothing.
+	llm2 := &fakeLLM{}
+	if report, err := service.ConsolidateNotes(context.Background(), llm2); err != nil || report.Scanned != 0 || len(llm2.prompts) != 0 {
+		t.Fatalf("second ConsolidateNotes() = %+v, %v, want an empty run", report, err)
+	}
+}
+
+func TestConsolidateNotesDropsBadSuggestions(t *testing.T) {
+	service, _ := reviewService(t)
+	note := rememberNote(t, service, "only-note")
+
+	llm := &fakeLLM{answers: []string{
+		`{"suggestions":[` +
+			`{"id":"` + note + `","action":"promote"},` +
+			`{"id":"` + note + `","action":"merge_into","target":"` + note + `"},` +
+			`{"id":"` + note + `","action":"archive","reason":"устарела"}]}`,
+	}}
+	report, err := service.ConsolidateNotes(context.Background(), llm)
+	if err != nil {
+		t.Fatalf("ConsolidateNotes() error = %v", err)
+	}
+	if report.Suggested != 1 || report.ByAction[SuggestArchive] != 1 {
+		t.Fatalf("ConsolidateNotes() = %+v, want one archive", report)
+	}
+}
+
+func TestApplySuggestionSupersedesDuplicateAndArchives(t *testing.T) {
+	service, _ := reviewService(t)
+	dup := rememberNote(t, service, "dup-apply")
+	target := rememberNote(t, service, "target-apply")
+	stale := rememberNote(t, service, "stale-apply")
+
+	llm := &fakeLLM{answers: []string{
+		`{"suggestions":[` +
+			`{"id":"` + dup + `","action":"merge_into","target":"` + target + `"},` +
+			`{"id":"` + stale + `","action":"archive"}]}`,
+	}}
+	if _, err := service.ConsolidateNotes(context.Background(), llm); err != nil {
+		t.Fatalf("ConsolidateNotes() error = %v", err)
+	}
+
+	if err := service.ApplySuggestion(context.Background(), dup); err != nil {
+		t.Fatalf("ApplySuggestion(%s) error = %v", dup, err)
+	}
+	stored, err := service.store.Get(dup)
+	if err != nil {
+		t.Fatalf("Get(%s) error = %v", dup, err)
+	}
+	if stored.Status != StatusSuperseded || stored.SupersededBy != target {
+		t.Fatalf("Get(%s) = status %s superseded_by %s, want superseded by %s", dup, stored.Status, stored.SupersededBy, target)
+	}
+
+	if err := service.ApplySuggestion(context.Background(), stale); err != nil {
+		t.Fatalf("ApplySuggestion(%s) error = %v", stale, err)
+	}
+	if _, err := service.store.GetFrom(TierNotes, stale); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetFrom(notes, %s) error = %v, want the record in archive", stale, err)
+	}
+
+	if err := service.ApplySuggestion(context.Background(), target); err == nil {
+		t.Fatal("ApplySuggestion() on a record without a suggestion = nil, want an error")
+	}
+}

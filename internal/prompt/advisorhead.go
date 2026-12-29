@@ -38,6 +38,9 @@ only a concrete risk or a fact proved by the transcript.
   concern is a material risk or a wrong direction. severity blocker is only
   for an explicit contradiction of an instruction, unfinished work claimed as
   done, or success claimed without a check.
+- Do not report syntax or compiler-level problems: a missing brace, a
+  wrong type, an unresolved symbol. lsp_diagnostics already covers those;
+  a note that only repeats its output is noise.
 - Call advise once per note. A note that is not a real risk is worse than no
   note: most deltas deserve no advise call at all.`
 

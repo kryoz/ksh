@@ -218,3 +218,13 @@ function newSession() {
     startSession("new session: " + r.data.session_path);
   });
 }
+
+// forkFrom rewinds the session to one message and deletes the history after
+// it, in the same session file: the next prompt continues from that message.
+function forkFrom(entryId) {
+  if (!window.confirm("Fork from this message?\nEverything after it will be deleted.")) return;
+  command("fork_session", { entry_id: entryId }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    startSession("forked from message: " + (r.data.removed || 0) + " entries deleted");
+  });
+}

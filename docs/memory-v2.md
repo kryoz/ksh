@@ -66,6 +66,8 @@ updated: 2026-12-15
 
 Поля `superseded_by`, `update_of` и `suggestion` появляются только там, где они осмысленны: `superseded_by` у вытесненной записи, `update_of` у предложения, правящего существующую запись, `suggestion` у записи inbox, о которой высказался консолидатор (`action`, `target`, `reason`). Текст под frontmatter - `body`: его пишет человек, Gate его не проверяет и индекс его не ищет как поле.
 
+Опциональное поле `session_ref` — ссылка на элемент прошлой сессии в виде `<файл>.db#<id записи>`: запись, выросшая из разговора, ведёт в саму запись сессии, а не только в файлы. Модель пишет `session_ref` как `<файл>.db#<recall index>` из `recall mode:sessions`, при записи индекс резолвится в стабильный id записи; чтение — через `recall` с `session:<файл>#<id>`.
+
 ### Типы
 
 | Тип | Что хранит | Обязательные поля |
@@ -313,7 +315,7 @@ Stale-запись не скрывается, а попадает в выдач�
 
 ## 10. Консолидация
 
-Запуск: командой `ksh mem consolidate`, действием `consolidate` ревью, и при завершении сессии, если в inbox набралось не меньше `memory.consolidate.triggerInboxSize` (15) записей без подсказки. Модель — малая, настраивается отдельно от основной (`memory.consolidate.model`; для консолидации не нужен режим рассуждений), пустое значение выключает и консолидацию, и автозахват. Один вызов модели ограничен `memory.consolidate.timeoutMs` (30 с).
+Запуск: командой `ksh mem consolidate`, действием `consolidate` ревью, и при завершении сессии, если в inbox набралось не меньше `memory.consolidate.triggerInboxSize` (7) записей без подсказки. Модель настраивается отдельно от основной (`memory.consolidate.model`; для консолидации не нужен режим рассуждений), пустое значение — модель проекта по умолчанию для всех прогонов, ручных и автоматических. Один вызов модели ограничен `memory.consolidate.timeoutMs` (30 с).
 
 Вход: записи inbox батчами по 20, и для каждой топ-3 соседа из notes по BM25.
 
@@ -321,7 +323,9 @@ Stale-запись не скрывается, а попадает в выдач�
 
 Результат записывается как `suggestion` в frontmatter записи inbox. **Консолидатор ничего не переносит сам.** Перенос делает человек (раздел 11). Core консолидатор не трогает вообще.
 
-Автозахват при компакшене - тот же путь Gate: после свёртки истории модель текущей сессии (при её отсутствии - `memory.consolidate.model`) получает свёрнутый транскрипт и резюме и предлагает до `memory.write.maxCaptureOnCompaction` (10) записей в inbox, канал `compaction`.
+Проход по принятым заметкам (`ksh mem consolidate --notes`, действие `consolidate_notes`) работает с активными записями notes и пропускает уже подсказанные: действия `keep`, `merge_into:<id>`, `supersede:<id>`, `archive`. Промпт получает и пометку `stale` записи. Применение подсказки — `ksh mem apply-suggestion <id>` (действие `apply_suggestion`): `keep` снимает подсказку, `merge_into`/`supersede` помечают запись superseded, `archive` уводит в архив.
+
+Автозахват при компакшене - тот же путь Gate: после свёртки истории модель текущей сессии (при её отсутствии - `memory.consolidate.model`, либо модель по умолчанию) получает свёрнутый транскрипт и резюме и предлагает до `memory.write.maxCaptureOnCompaction` (10) записей в inbox, канал `compaction`.
 
 Промпт консолидатора написан по-русски и включает правило языка из Gate: предложения `merge` и `supersede` не должны переводить текст записи на другой язык. Длительность и токены прогона пишутся в метрики `consolidation_*`.
 
@@ -334,7 +338,8 @@ Stale-запись не скрывается, а попадает в выдач�
 | `ksh mem promote <id> [--confirm-web]` | inbox -> notes через Gate |
 | `ksh mem reject <id> [reason]` | удалить из inbox, причина уходит в лог |
 | `ksh mem remember <type> <key> <title> [--claim ...] [--impact ...]` | запись сразу в notes через тот же Gate |
-| `ksh mem consolidate` | прогон консолидатора по inbox |
+| `ksh mem consolidate` | прогон консолидатора по inbox; `--notes` — по принятым заметкам |
+| `ksh mem apply-suggestion <id>` | применить подсказку консолидатора к заметке |
 | `ksh mem import [dir]` | черновики записей из wiki проекта, по умолчанию `.llm-wiki` |
 | `ksh mem stale` | устаревшие записи |
 | `ksh mem confirm [<id>] [--auto]` | обновить хеши источников; `--auto` снимает пометки, которые решает правило |
@@ -343,7 +348,7 @@ Stale-запись не скрывается, а попадает в выдач�
 | `ksh mem delete <id> --yes` | стереть запись из notes и из индекса безвозвратно |
 | `ksh mem reindex` | пересобрать индекс из файлов |
 
-Те же действия идут из харнеса: слэш-команды `/memory <действие>` (без действия - inbox) и `/remember ...`, а за ними команда протокола `memory_review`. Действия ревью: `inbox`, `detail`, `promote`, `reject`, `delete`, `confirm`, `update`, `supersede`, `archive`, `injection`, `feedback`, `consolidate`, `stale`, `search`, `stats`.
+Те же действия идут из харнеса: слэш-команды `/memory <действие>` (без действия - inbox) и `/remember ...`, а за ними команда протокола `memory_review`. Действия ревью: `inbox`, `detail`, `promote`, `reject`, `delete`, `confirm`, `update`, `supersede`, `archive`, `injection`, `feedback`, `consolidate`, `consolidate_notes`, `apply_suggestion`, `stale`, `search`, `stats`.
 
 Promote проходит только через Gate и пишет файл в репозиторий, дальше обычный MR.
 

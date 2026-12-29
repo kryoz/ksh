@@ -163,3 +163,24 @@ func TestMemoryToolsAreReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestMemoryProposePassesWhyThrough pins the why of a decision: it is parsed
+// from the arguments and reaches the source, so the Gate does not refuse a
+// proposal whose reason was given.
+func TestMemoryProposePassesWhyThrough(t *testing.T) {
+	stub := &memoryStub{}
+	result, err := NewMemoryPropose(stub).Execute(context.Background(),
+		json.RawMessage(`{"type":"decision","key":"fallback-model","title":"Модель по умолчанию","claim":"Без ключа работает основная модель.","why":"Пустой ключ не должен выключать автоматику.","impact":"Агент не задаёт consolidate.model зря."}`), nil)
+	if err != nil {
+		t.Fatalf("Execute error = %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("Execute returned an error: %s", result.Content)
+	}
+	if len(stub.proposed) != 1 {
+		t.Fatalf("proposed = %d, want one", len(stub.proposed))
+	}
+	if stub.proposed[0].Why != "Пустой ключ не должен выключать автоматику." {
+		t.Fatalf("Why = %q, want the reason from the arguments", stub.proposed[0].Why)
+	}
+}

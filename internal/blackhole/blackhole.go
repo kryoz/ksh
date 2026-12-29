@@ -34,6 +34,10 @@ type Config struct {
 	// IndexEnabled switches the SQLite FTS5 recall index on. Off, recall
 	// keeps the in-memory BM25 path and builds no index file.
 	IndexEnabled bool
+	// SessionsDir is where the project's session databases live. A cross-session
+	// handle "session:<file>.db#<id>" resolves against it; empty falls back to
+	// the directory of the current session.
+	SessionsDir string
 }
 
 // Feature is the compaction and recall engine of one project. The session is

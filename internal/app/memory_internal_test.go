@@ -279,6 +279,26 @@ func TestMemoryConsolidateRunsOnTheFallbackModel(t *testing.T) {
 	}
 }
 
+// TestMemoryFallbackModelIsSetAtBuild pins the automatic runs: with no
+// consolidate.model the default model is resolved at build, so OnSessionEnd
+// and OnCompaction run without a configured small model.
+func TestMemoryFallbackModelIsSetAtBuild(t *testing.T) {
+	built, err := newMemoryService(t.TempDir(), memory.DefaultConfig(), writeCatalog(t,
+		`{"default":"main","models":[{"id":"small","provider":"fake"},{"id":"main","provider":"fake"}]}`))
+	if err != nil {
+		t.Fatalf("newMemoryService() error = %v", err)
+	}
+	defer func() { _ = built.close() }()
+
+	if built.llm == nil || built.llmErr != nil {
+		t.Fatalf("llm = %v, llmErr = %v, want the default model resolved at build", built.llm, built.llmErr)
+	}
+	small, ok := built.llm.(smallLLM)
+	if !ok || small.model.ID != "main" {
+		t.Fatalf("built.llm = %T %q, want the default model main", built.llm, small.model.ID)
+	}
+}
+
 // TestMemoryOnSessionEndRunsOffTheCommandAndOutlivesClose pins the lifecycle
 // of the automatic consolidation: the session switch does not wait for the
 // model, and a close that comes while the run is in flight is deferred to

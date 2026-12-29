@@ -93,6 +93,10 @@ type Message struct {
 	// TS is the time the session recorded the message. It is nil for a message
 	// that has no entry of its own, a stand-in result of a run cut short.
 	TS *time.Time `json:"ts,omitempty"`
+	// EntryID is the id of the session entry the message came from. It is set
+	// by Session.Messages for display only and is never stored: a fork names
+	// the message to rewind to by it.
+	EntryID string `json:"entry_id,omitempty"`
 }
 
 // ToolSpec describes one callable tool. Parameters holds a canonical JSON

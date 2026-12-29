@@ -102,6 +102,9 @@ func (f *Feature) Recall(q Query) (string, error) {
 		q.Mode = ModeAll
 	}
 	budget := f.cfg.RecallMaxChars
+	if ref, ok := parseSessionHandle(q.Text); ok {
+		return f.recallByRef(sess, ref, budget)
+	}
 
 	// A text search over the whole family goes through every session of the
 	// current session's family; drill-downs and entry handles stay on the
@@ -255,6 +258,67 @@ func parseIndex(text string) (int, bool) {
 	}
 
 	return index, true
+}
+
+// sessionHandle is a cross-session handle: a session file and an entry id,
+// optionally with a drill-down like #N:text. It is what a memory session_ref
+// names, so a record can point at an entry of a previous session.
+type sessionHandle struct {
+	file  string
+	id    string
+	drill *drill
+}
+
+func parseSessionHandle(text string) (sessionHandle, bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "session:") {
+		return sessionHandle{}, false
+	}
+	rest := strings.TrimPrefix(trimmed, "session:")
+	file, tail, found := strings.Cut(rest, "#")
+	if !found || file == "" || !strings.HasSuffix(file, ".db") || strings.Contains(file, "/") || strings.Contains(file, "\\") {
+		return sessionHandle{}, false
+	}
+	id, drillText, _ := strings.Cut(tail, ":")
+	if id == "" {
+		return sessionHandle{}, false
+	}
+	handle := sessionHandle{file: file, id: id}
+	if drillText != "" {
+		d, ok := parseDrill("#1:" + drillText)
+		if !ok {
+			return sessionHandle{}, false
+		}
+		handle.drill = &d
+	}
+	return handle, true
+}
+
+func (f *Feature) recallByRef(current *session.Session, ref sessionHandle, budget int) (string, error) {
+	base := f.cfg.SessionsDir
+	if base == "" {
+		base = filepath.Dir(current.Path())
+	}
+	other, err := session.Open(filepath.Join(base, ref.file))
+	if err != nil {
+		return "", fmt.Errorf("recalling session %s: %w", ref.file, err)
+	}
+	defer func() { _ = other.Close() }()
+	history, err := Load(other)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range history.Entries {
+		if entry.ID == ref.id {
+			if ref.drill != nil {
+				d := *ref.drill
+				d.index = entry.Index
+				return f.drill(history.Entries, d, budget)
+			}
+			return f.expand(history.Entries, entry.Index, budget)
+		}
+	}
+	return "", fmt.Errorf("session %s has no entry %s", ref.file, ref.id)
 }
 
 // byIndex finds the entry a handle names.

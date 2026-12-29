@@ -130,6 +130,9 @@ func (m Model) hintLine() string {
 		return "=> queued after this turn · enter sends it · esc leaves the mode"
 	}
 
+	if m.menu.forking {
+		return "up and down pick a message · enter forks from it · esc closes"
+	}
 	if m.menu.sessions {
 		if m.menu.deleting {
 			return "up and down pick a session · enter deletes it · esc closes"
@@ -205,6 +208,8 @@ func menuHeader(list menu) string {
 	switch {
 	case list.file:
 		return "files"
+	case list.forking:
+		return "fork from message"
 	case list.sessions && list.deleting:
 		return "sessions (delete)"
 	case list.sessions:
@@ -219,6 +224,8 @@ func menuHeader(list menu) string {
 // three say different things.
 func menuHint(list menu) string {
 	switch {
+	case list.forking:
+		return "up and down pick, enter forks, esc closes"
 	case list.sessions && list.deleting:
 		return "up and down pick, enter deletes, esc closes"
 	case list.sessions:

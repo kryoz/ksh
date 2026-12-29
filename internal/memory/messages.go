@@ -22,6 +22,7 @@ const (
 	RuleOutcomeRequired   = "outcome_required"
 	RuleSecret            = "secret"
 	RuleLanguage          = "language"
+	RuleSessionRef        = "session_ref"
 )
 
 // The texts of the Gate. They live in one file so a review screen and a tool
@@ -116,4 +117,9 @@ func msgLanguage(field string, share float64) string {
 // msgSourceOutsideRoot refuses a source that is not a file of the project.
 func msgSourceOutsideRoot(path string) string {
 	return fmt.Sprintf("Источник %s вне корня проекта: путь задаётся относительно корня репозитория и не поднимается выше него.", path)
+}
+
+// msgSessionRef refuses a session_ref that is not "<session file>.db#<entry id>".
+func msgSessionRef(ref string) string {
+	return fmt.Sprintf("Ссылка на сессию %q не в виде \"<файл>.db#<id записи>\". Укажите файл сессии и id записи из recall.", ref)
 }
