@@ -1,0 +1,29 @@
+{
+  "default": "local",
+  "models": [
+    {
+      "id": "local",
+      "provider": "llama.cpp",
+      "baseURL": "http://127.0.0.1:8080/v1",
+      "contextWindow": 32768,
+      "maxOutput": 4096
+    },
+    {
+      "id": "api",
+      "provider": "openai-compatible",
+      "baseURL": "https://api.openai.com/v1",
+      "apiKeyEnv": "KSH_API_KEY",
+      "contextWindow": 128000,
+      "maxOutput": 16384,
+      "vision": false
+    },
+    {
+      "id": "gpt-5.1-codex",
+      "provider": "openai-codex",
+      "baseURL": "https://chatgpt.com/backend-api",
+      "contextWindow": 400000,
+      "maxOutput": 128000,
+      "vision": true
+    }
+  ]
+}

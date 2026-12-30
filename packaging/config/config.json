@@ -1,0 +1,135 @@
+{
+  "memory": {
+    "enabled": true,
+    "embeddings": {
+      "enabled": true,
+      "endpoint": "http://127.0.0.1:8001",
+      "model": "bge-m3",
+      "timeoutMs": 10000,
+      "batch": 32
+    },
+    "consolidate": {
+      "triggerInboxSize": 7
+    }
+  },
+  "lsp": {
+    "enabled": true,
+    "maxPerFile": 40,
+    "servers": {
+      "go": {
+        "name": "gopls",
+        "language": "go",
+        "command": "gopls",
+        "args": [],
+        "extensions": [
+          ".go"
+        ],
+        "rootMarkers": [
+          "go.mod",
+          "go.work"
+        ]
+      },
+      "typescript": {
+        "name": "typescript-language-server",
+        "language": "typescript",
+        "command": "typescript-language-server",
+        "args": [
+          "--stdio"
+        ],
+        "extensions": [
+          ".ts",
+          ".tsx",
+          ".mts",
+          ".cts"
+        ],
+        "rootMarkers": [
+          "package.json",
+          "tsconfig.json",
+          "jsconfig.json"
+        ]
+      },
+      "javascript": {
+        "name": "typescript-language-server",
+        "language": "javascript",
+        "command": "typescript-language-server",
+        "args": [
+          "--stdio"
+        ],
+        "extensions": [
+          ".js",
+          ".jsx",
+          ".mjs",
+          ".cjs"
+        ],
+        "rootMarkers": [
+          "package.json",
+          "jsconfig.json",
+          "tsconfig.json"
+        ]
+      },
+      "python": {
+        "name": "pyright",
+        "language": "python",
+        "command": "pyright-langserver",
+        "args": [
+          "--stdio"
+        ],
+        "extensions": [
+          ".py",
+          ".pyi"
+        ],
+        "rootMarkers": [
+          "pyproject.toml",
+          "setup.py",
+          "requirements.txt"
+        ]
+      },
+      "rust": {
+        "name": "rust-analyzer",
+        "language": "rust",
+        "command": "rust-analyzer",
+        "args": [],
+        "extensions": [
+          ".rs"
+        ],
+        "rootMarkers": [
+          "Cargo.toml"
+        ]
+      }
+    },
+    "settle": {
+      "windowMs": 300,
+      "deadlineMs": 5000,
+      "absoluteMs": 12000
+    },
+    "check": {
+      "windowMs": 150,
+      "deadlineMs": 2000,
+      "absoluteMs": 4000
+    },
+    "timeouts": {
+      "initializeMs": 20000,
+      "shutdownMs": 3000,
+      "idleMs": 300000
+    }
+  },
+  "web": {
+    "enabled": true,
+    "provider": "searxng",
+    "maxResults": 5,
+    "timeoutMs": 20000,
+    "maxFetchLines": 2000,
+    "maxFetchBytes": 51200
+  },
+  "research": {
+    "enabled": true,
+    "mode": "fresh",
+    "budgetRequests": 64,
+    "reportMaxChars": 65000
+  },
+  "advisor": {
+    "model": "local",
+    "reasoningEffort": "high",
+    "reviewInterval": 5
+  }
+}
