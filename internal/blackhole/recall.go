@@ -154,16 +154,15 @@ func (f *Feature) Recall(q Query) (string, error) {
 	return f.search(entries, q, budget), nil
 }
 
-// searchSessions searches every session of the current session's family and
-// merges the hits, newest session first on ties. A session that cannot be
-// opened or read is skipped, so one broken file does not hide the rest.
+// searchSessions searches every main session of the current project database
+// and merges the hits, newest session first on ties. A session that cannot be
+// opened or read is skipped, so one broken session does not hide the rest.
 func (f *Feature) searchSessions(q Query, budget int) (string, error) {
 	sess := f.session()
 	if sess == nil {
 		return "", fmt.Errorf("recalling the session: no session is open")
 	}
-	dir, prefix := session.FamilyOf(sess.Path())
-	summaries, err := session.List(dir, prefix, sess.Path())
+	summaries, err := session.List(sess.DBPath(), sess.Handle())
 	if err != nil {
 		return "", err
 	}
@@ -175,8 +174,9 @@ func (f *Feature) searchSessions(q Query, budget int) (string, error) {
 		}
 		hits := f.searchOne(other, q)
 		_ = other.Close()
+		label := filepath.Base(sum.Path)
 		for i := range hits {
-			hits[i].Session = filepath.Base(sum.Path)
+			hits[i].Session = label
 		}
 		all = append(all, hits...)
 	}
@@ -260,13 +260,15 @@ func parseIndex(text string) (int, bool) {
 	return index, true
 }
 
-// sessionHandle is a cross-session handle: a session file and an entry id,
-// optionally with a drill-down like #N:text. It is what a memory session_ref
-// names, so a record can point at an entry of a previous session.
+// sessionHandle is a cross-session handle: "<database>.db#<session id>#<entry
+// id>" or the legacy "<session file>.db#<entry id>", optionally with a
+// drill-down like #N:text. It is what a memory session_ref names, so a record
+// can point at an entry of a previous session.
 type sessionHandle struct {
-	file  string
-	id    string
-	drill *drill
+	file    string
+	session string
+	id      string
+	drill   *drill
 }
 
 func parseSessionHandle(text string) (sessionHandle, bool) {
@@ -275,15 +277,27 @@ func parseSessionHandle(text string) (sessionHandle, bool) {
 		return sessionHandle{}, false
 	}
 	rest := strings.TrimPrefix(trimmed, "session:")
-	file, tail, found := strings.Cut(rest, "#")
-	if !found || file == "" || !strings.HasSuffix(file, ".db") || strings.Contains(file, "/") || strings.Contains(file, "\\") {
+	handlePart, drillText, _ := strings.Cut(rest, ":")
+	parts := strings.Split(handlePart, "#")
+	if len(parts) != 2 && len(parts) != 3 {
 		return sessionHandle{}, false
 	}
-	id, drillText, _ := strings.Cut(tail, ":")
-	if id == "" {
+	file := parts[0]
+	if file == "" || !strings.HasSuffix(file, ".db") || strings.ContainsAny(file, `/\`) {
 		return sessionHandle{}, false
 	}
-	handle := sessionHandle{file: file, id: id}
+	handle := sessionHandle{file: file}
+	if len(parts) == 2 {
+		handle.id = parts[1]
+	} else {
+		handle.session, handle.id = parts[1], parts[2]
+		if handle.session == "" || strings.ContainsAny(handle.session, `/\#`) {
+			return sessionHandle{}, false
+		}
+	}
+	if handle.id == "" {
+		return sessionHandle{}, false
+	}
 	if drillText != "" {
 		d, ok := parseDrill("#1:" + drillText)
 		if !ok {
@@ -294,14 +308,30 @@ func parseSessionHandle(text string) (sessionHandle, bool) {
 	return handle, true
 }
 
+func (h sessionHandle) display() string {
+	if h.session != "" {
+		return h.file + "#" + h.session + "#" + h.id
+	}
+
+	return h.file + "#" + h.id
+}
+
 func (f *Feature) recallByRef(current *session.Session, ref sessionHandle, budget int) (string, error) {
 	base := f.cfg.SessionsDir
 	if base == "" {
-		base = filepath.Dir(current.Path())
+		base = filepath.Dir(current.DBPath())
 	}
-	other, err := session.Open(filepath.Join(base, ref.file))
+	var (
+		other *session.Session
+		err   error
+	)
+	if ref.session != "" {
+		other, err = session.Open(session.Handle(filepath.Join(base, ref.file), ref.session))
+	} else {
+		other, err = session.Open(filepath.Join(base, ref.file))
+	}
 	if err != nil {
-		return "", fmt.Errorf("recalling session %s: %w", ref.file, err)
+		return "", fmt.Errorf("recalling session %s: %w", ref.display(), err)
 	}
 	defer func() { _ = other.Close() }()
 	history, err := Load(other)
@@ -318,7 +348,7 @@ func (f *Feature) recallByRef(current *session.Session, ref sessionHandle, budge
 			return f.expand(history.Entries, entry.Index, budget)
 		}
 	}
-	return "", fmt.Errorf("session %s has no entry %s", ref.file, ref.id)
+	return "", fmt.Errorf("session %s has no entry %s", ref.display(), ref.id)
 }
 
 // byIndex finds the entry a handle names.

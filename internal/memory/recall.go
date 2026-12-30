@@ -105,9 +105,9 @@ func renderRecalled(hits []Hit, budget, maxHits int) Injection {
 	return injection
 }
 
-// renderCoreSnapshot is the system prompt block of a session in the delta
-// mode: the core alone, wrapped the same way the tail block is. A project
-// without a core carries no snapshot.
+// renderCoreSnapshot is the core-only system prompt block of a session: the
+// delta mode and the static_full fallback both carry it. A project without a
+// core carries no snapshot.
 func renderCoreSnapshot(core string) string {
 	trimmed := fitCore(core, math.MaxInt)
 	if trimmed == "" {
@@ -126,9 +126,9 @@ func renderCoreSnapshot(core string) string {
 }
 
 // renderFullSnapshot is the system prompt block of a session in the
-// static_full mode: the core and every active note in full. A memory that
-// does not fit its size limit returns "", and the session runs on the delta
-// mode instead, where the search answers per turn.
+// static_full mode: the core and the fresh active notes in full. A memory that
+// does not fit its size limit returns "", and the session falls back to the
+// core-only snapshot with memory_search as the read path.
 func renderFullSnapshot(core string, records []Record, budget int) string {
 	var body strings.Builder
 	body.WriteString(openTag + "\n" + caution + "\n")

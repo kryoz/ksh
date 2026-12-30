@@ -295,7 +295,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 			mcpServers.Note(), skillSet.Note()),
 		PrimaryLang: primaryLang,
 		Style:       promptStyle,
-		Stamp:       sessionStamp(sess.Path()),
+		Stamp:       sess.Stamp(),
 	})
 
 	backend, err := provider.For(model)
@@ -421,10 +421,9 @@ func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
 	// after the wiring. The research tool joins the registry the agent already
 	// holds; the todoist reaches the model through the todo tool's run op.
 	childOpts := child.Options{
-		Root:        p.root,
-		GlobalDir:   p.globalDir,
-		ProjectDir:  p.projectDir,
-		SessionsDir: sessionsDir(p.globalDir),
+		Root:       p.root,
+		GlobalDir:  p.globalDir,
+		ProjectDir: p.projectDir,
 		// A child run's tool results enter its own history, which is the whole of
 		// its context: without the parent's compaction one wide grep costs the run
 		// a hundred kilotokens, and every later request of the run pays for it.

@@ -18,14 +18,11 @@ import (
 func TestSessionAppendAndReopen(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "session.jsonl")
-
-	sess, err := session.Open(path)
+	sess, err := session.New(filepath.Join(t.TempDir(), "project.db"), session.KindMain)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
-	defer func() { _ = sess.Close() }()
-
+	handle := sess.Handle()
 	for _, text := range []string{"first", "second"} {
 		if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: text}); err != nil {
 			t.Fatalf("AppendMessage() error = %v", err)
@@ -38,7 +35,7 @@ func TestSessionAppendAndReopen(t *testing.T) {
 		t.Fatalf("Close() error = %v", err)
 	}
 
-	reopened, err := session.Open(path)
+	reopened, err := session.Open(handle)
 	if err != nil {
 		t.Fatalf("Open() reopened error = %v", err)
 	}
@@ -82,6 +79,7 @@ func TestSessionMessageTime(t *testing.T) {
 		t.Fatalf("Messages()[0].TS = %v, want a time from %v to now", at, before)
 	}
 }
+
 func TestSessionBranching(t *testing.T) {
 	t.Parallel()
 
@@ -151,7 +149,7 @@ func TestSessionTruncateTo(t *testing.T) {
 
 	// The cut survives a reopen: the dropped entries are gone from the file,
 	// and a new append continues from the kept message.
-	reopened, err := session.Open(sess.Path())
+	reopened, err := session.Open(sess.Handle())
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
@@ -242,73 +240,6 @@ func TestSessionModelChange(t *testing.T) {
 	}
 }
 
-func TestSessionOpenRejectsCorruptFile(t *testing.T) {
-	t.Parallel()
-
-	path := filepath.Join(t.TempDir(), "session.jsonl")
-	if err := os.WriteFile(path, []byte("{\"id\":\"a\"}\nnot json\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-
-	_, err := session.Open(path)
-	if err == nil {
-		t.Fatal("Open() expected error for corrupt file")
-	}
-	if !strings.Contains(err.Error(), "line 2") {
-		t.Fatalf("error = %v, want it to name line 2", err)
-	}
-}
-
-func TestSessionOpenRepairsTornTail(t *testing.T) {
-	t.Parallel()
-
-	path := filepath.Join(t.TempDir(), "session.jsonl")
-	good := `{"id":"a","ts":"2026-01-01T00:00:00Z","type":"message","payload":{"role":"user","content":"kept"}}` + "\n"
-	cases := []struct {
-		name string
-		tail string
-		want []string
-	}{
-		{name: "torn fragment is cut", tail: `{"id":"b","type":"message","payload":{"role":"user","content":"tor`, want: []string{"kept"}},
-		{name: "complete line without terminator is kept", tail: `{"id":"b","parent":"a","ts":"2026-01-01T00:00:00Z","type":"message","payload":{"role":"user","content":"last"}}`, want: []string{"kept", "last"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := os.WriteFile(path, []byte(good+tc.tail), 0o600); err != nil {
-				t.Fatalf("WriteFile() error = %v", err)
-			}
-
-			sess, err := session.Open(path)
-			if err != nil {
-				t.Fatalf("Open() error = %v", err)
-			}
-			defer func() { _ = sess.Close() }()
-
-			messages := sess.Messages()
-			if len(messages) != len(tc.want) {
-				t.Fatalf("Messages() = %+v, want %v", messages, tc.want)
-			}
-			for i, text := range tc.want {
-				if messages[i].Content != text {
-					t.Fatalf("Messages()[%d] = %q, want %q", i, messages[i].Content, text)
-				}
-			}
-
-			if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "after"}); err != nil {
-				t.Fatalf("AppendMessage() error = %v", err)
-			}
-			reopened, err := session.Open(sess.Path())
-			if err != nil {
-				t.Fatalf("Open() reopened error = %v", err)
-			}
-			defer func() { _ = reopened.Close() }()
-			if got := len(reopened.Messages()); got != len(tc.want)+1 {
-				t.Fatalf("reopened messages = %d, want %d (kept entries plus the append)", got, len(tc.want)+1)
-			}
-		})
-	}
-}
-
 func TestSessionMessagesCompleteToolCalls(t *testing.T) {
 	t.Parallel()
 
@@ -390,17 +321,16 @@ func TestSessionConcurrentAppendsStayOnOneBranch(t *testing.T) {
 func TestSessionTwoHandlesAppendWithoutOverwriting(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "session.jsonl")
-	first, err := session.Open(path)
+	sess, err := session.New(filepath.Join(t.TempDir(), "project.db"), session.KindMain)
 	if err != nil {
-		t.Fatalf("Open() first error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
-	defer func() { _ = first.Close() }()
-	if _, err := first.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "one"}); err != nil {
+	handle := sess.Handle()
+	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "one"}); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
 	}
 
-	second, err := session.Open(path)
+	second, err := session.Open(handle)
 	if err != nil {
 		t.Fatalf("Open() second error = %v", err)
 	}
@@ -408,12 +338,13 @@ func TestSessionTwoHandlesAppendWithoutOverwriting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppendMessage() second error = %v", err)
 	}
-	if _, err := first.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "three"}); err != nil {
+	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "three"}); err != nil {
 		t.Fatalf("AppendMessage() third error = %v", err)
 	}
 	_ = second.Close()
+	_ = sess.Close()
 
-	reopened, err := session.Open(path)
+	reopened, err := session.Open(handle)
 	if err != nil {
 		t.Fatalf("Open() reopened error = %v", err)
 	}
@@ -431,84 +362,137 @@ func TestSessionTwoHandlesAppendWithoutOverwriting(t *testing.T) {
 	}
 }
 
-func TestLatestPicksNewestOfFamily(t *testing.T) {
+func TestConcurrentSessionsShareOneDatabase(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	touch(t, dir, "proj-aaa-20260101-000000.000.jsonl", time.Unix(1000, 0))
-	touch(t, dir, "proj-aaa-20260102-000000.000.jsonl", time.Unix(2000, 0))
-	touch(t, dir, "other-bbb-20260103-000000.000.jsonl", time.Unix(3000, 0))
-	touch(t, dir, "proj-aaa-notes.txt", time.Unix(4000, 0))
-
-	got, found, err := session.Latest(dir, "proj-aaa")
+	dbPath := filepath.Join(t.TempDir(), "project.db")
+	first, err := session.New(dbPath, session.KindMain)
 	if err != nil {
-		t.Fatalf("Latest() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
-	if !found {
-		t.Fatal("Latest() found = false, want the family to be found")
+	second, err := session.New(dbPath, "research")
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
 	}
-	if filepath.Base(got) != "proj-aaa-20260102-000000.000.jsonl" {
-		t.Fatalf("Latest() = %s, want the newest file of the family", got)
+	const each = 15
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, sess := range []*session.Session{first, second} {
+		wg.Add(1)
+		go func(sess *session.Session) {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "m"}); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(sess)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent append error = %v", err)
 	}
 
-	missing, found, err := session.Latest(dir, "nothing-here")
-	if err != nil {
-		t.Fatalf("Latest() error = %v", err)
-	}
-	if found || missing != "" {
-		t.Fatalf("Latest() = %q, %v, want an empty result for an empty family", missing, found)
-	}
-
-	absent, found, err := session.Latest(filepath.Join(dir, "no-such-dir"), "proj")
-	if err != nil {
-		t.Fatalf("Latest() error = %v", err)
-	}
-	if found || absent != "" {
-		t.Fatalf("Latest() = %q, %v, want no result for a missing directory", absent, found)
+	for _, sess := range []*session.Session{first, second} {
+		handle := sess.Handle()
+		_ = sess.Close()
+		reopened, err := session.Open(handle)
+		if err != nil {
+			t.Fatalf("Open(%s) error = %v", handle, err)
+		}
+		if got := len(reopened.Branch()); got != each {
+			t.Fatalf("session %s branch = %d entries, want %d", handle, got, each)
+		}
+		_ = reopened.Close()
 	}
 }
 
-func touch(t *testing.T, dir, name string, modTime time.Time) {
-	t.Helper()
+func TestLatestAndListSessions(t *testing.T) {
+	t.Parallel()
 
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	dbPath := filepath.Join(t.TempDir(), "project.db")
+	if _, found, err := session.Latest(dbPath); err != nil || found {
+		t.Fatalf("Latest() on a missing database = found %v, error %v; want no session", found, err)
 	}
-	if err := os.Chtimes(path, modTime, modTime); err != nil {
-		t.Fatalf("Chtimes() error = %v", err)
-	}
-}
-
-func openTemp(t *testing.T) *session.Session {
-	t.Helper()
-
-	sess, err := session.Open(filepath.Join(t.TempDir(), "session.jsonl"))
+	older, err := session.New(dbPath, session.KindMain)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
-	return sess
+	if _, err := older.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "older"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	newer, err := session.New(dbPath, session.KindMain)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if _, err := newer.Append(session.EntryModelChange, session.ModelChange{Model: "demo"}); err != nil {
+		t.Fatalf("Append() error = %v", err)
+	}
+	if _, err := newer.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "newer"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	child, err := session.New(dbPath, "research")
+	if err != nil {
+		t.Fatalf("New(child) error = %v", err)
+	}
+	if _, err := child.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "child"}); err != nil {
+		t.Fatalf("AppendMessage(child) error = %v", err)
+	}
+
+	latest, found, err := session.Latest(dbPath)
+	if err != nil || !found {
+		t.Fatalf("Latest() = %q, %v, %v; want the newest main session", latest, found, err)
+	}
+	if latest != newer.Handle() {
+		t.Fatalf("Latest() = %q, want %q", latest, newer.Handle())
+	}
+
+	summaries, err := session.List(dbPath, older.Handle())
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(summaries) != 2 {
+		t.Fatalf("List() = %+v, want two main sessions", summaries)
+	}
+	if summaries[0].Path != newer.Handle() {
+		t.Fatalf("List() = %+v, want newest first", summaries)
+	}
+	if summaries[0].Path != newer.Handle() || summaries[0].Messages != 1 || summaries[0].FirstText != "newer" || summaries[0].Model != "demo" {
+		t.Fatalf("newest summary = %+v", summaries[0])
+	}
+	if summaries[1].Path != older.Handle() || !summaries[1].Active {
+		t.Fatalf("older summary = %+v, want it marked active", summaries[1])
+	}
+	for _, summary := range summaries {
+		if summary.Path == child.Handle() {
+			t.Fatalf("List() included the child session %+v", summary)
+		}
+	}
+	_ = older.Close()
+	_ = newer.Close()
+	_ = child.Close()
 }
 
 func TestSessionFileAppearsWithFirstEntry(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "nested", "session.jsonl")
-
-	sess, err := session.Open(path)
+	dbPath := filepath.Join(t.TempDir(), "nested", "project.db")
+	sess, err := session.New(dbPath, session.KindMain)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	defer func() { _ = sess.Close() }()
 
-	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("Stat(%s) = %v, want no file for a session that wrote nothing", path, statErr)
+	if _, statErr := os.Stat(dbPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Stat(%s) = %v, want no file for a session that wrote nothing", dbPath, statErr)
 	}
 
 	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "first"}); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
 	}
-	dbPath := strings.TrimSuffix(path, ".jsonl") + ".db"
 	info, statErr := os.Stat(dbPath)
 	if statErr != nil {
 		t.Fatalf("Stat(%s) after the first entry = %v", dbPath, statErr)
@@ -517,7 +501,7 @@ func TestSessionFileAppearsWithFirstEntry(t *testing.T) {
 		t.Fatal("the session database is empty after the first entry")
 	}
 
-	reopened, err := session.Open(path)
+	reopened, err := session.Open(sess.Handle())
 	if err != nil {
 		t.Fatalf("Open() reopened error = %v", err)
 	}
@@ -531,230 +515,448 @@ func TestSessionFileAppearsWithFirstEntry(t *testing.T) {
 func TestSessionDelete(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	prefix := "proj-abcd"
-	active := writeFamilyFile(t, dir, prefix+"-1.jsonl")
-	picked := writeFamilyFile(t, dir, prefix+"-2.jsonl")
-	foreign := writeFamilyFile(t, dir, "other-1.jsonl")
+	dbPath := filepath.Join(t.TempDir(), "project.db")
+	active, err := session.New(dbPath, session.KindMain)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if _, err := active.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "active"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	picked, err := session.New(dbPath, session.KindMain)
+	if err != nil {
+		t.Fatalf("New(picked) error = %v", err)
+	}
+	if _, err := picked.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "picked"}); err != nil {
+		t.Fatalf("AppendMessage(picked) error = %v", err)
+	}
+	foreign, err := session.New(filepath.Join(t.TempDir(), "other.db"), session.KindMain)
+	if err != nil {
+		t.Fatalf("New(foreign) error = %v", err)
+	}
+	if _, err := foreign.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "foreign"}); err != nil {
+		t.Fatalf("AppendMessage(foreign) error = %v", err)
+	}
 
 	tests := []struct {
 		name    string
-		path    string
+		ref     string
 		wantErr string
 	}{
-		{name: "a file of the family goes", path: picked},
-		{name: "the open session is refused", path: active, wantErr: "open session"},
-		{name: "a file of another family is refused", path: foreign, wantErr: "does not belong"},
+		{name: "a session of the database goes", ref: picked.Handle()},
+		{name: "the open session is refused", ref: active.Handle(), wantErr: "open session"},
+		{name: "a session of another database is refused", ref: foreign.Handle(), wantErr: "does not belong"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			deleted, err := session.Delete(dir, prefix, tc.path, active)
+			deleted, err := session.Delete(dbPath, tc.ref, active.Handle())
 			switch {
 			case tc.wantErr == "" && err != nil:
-				t.Fatalf("Delete(%s) error = %v", tc.path, err)
-			case tc.wantErr == "" && deleted != tc.path:
-				t.Fatalf("Delete(%s) = %s, want the deleted path", tc.path, deleted)
+				t.Fatalf("Delete(%s) error = %v", tc.ref, err)
+			case tc.wantErr == "" && deleted != tc.ref:
+				t.Fatalf("Delete(%s) = %s, want the deleted handle", tc.ref, deleted)
 			case tc.wantErr != "" && err == nil:
-				t.Fatalf("Delete(%s) = %s, want an error saying %s", tc.path, deleted, tc.wantErr)
+				t.Fatalf("Delete(%s) = %s, want an error saying %s", tc.ref, deleted, tc.wantErr)
 			case tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr):
-				t.Fatalf("Delete(%s) error = %v, want it to say %s", tc.path, err, tc.wantErr)
+				t.Fatalf("Delete(%s) error = %v, want it to say %s", tc.ref, err, tc.wantErr)
 			}
 		})
 	}
 
-	if _, statErr := os.Stat(picked); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("Stat(%s) = %v, want the deleted file gone", picked, statErr)
+	if _, err := session.Open(picked.Handle()); err == nil {
+		t.Fatal("Open() of a deleted session succeeded")
 	}
-	if _, statErr := os.Stat(active); statErr != nil {
-		t.Fatalf("Stat(%s) = %v, want the open session kept", active, statErr)
+	restored, err := session.New(dbPath, session.KindMain)
+	if err != nil {
+		t.Fatalf("New(restored) error = %v", err)
+	}
+	if _, err := restored.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "restored"}); err != nil {
+		t.Fatalf("AppendMessage(restored) error = %v", err)
+	}
+	child, err := session.New(dbPath, "research")
+	if err != nil {
+		t.Fatalf("New(child) error = %v", err)
+	}
+	if _, err := child.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "child"}); err != nil {
+		t.Fatalf("AppendMessage(child) error = %v", err)
 	}
 
-	restored := writeFamilyFile(t, dir, prefix+"-3.jsonl")
-	removed, err := session.DeleteAll(dir, prefix, active)
+	removed, err := session.DeleteAll(dbPath, active.Handle())
 	if err != nil {
 		t.Fatalf("DeleteAll() error = %v", err)
 	}
 	if removed != 1 {
-		t.Fatalf("DeleteAll() removed = %d, want one file", removed)
+		t.Fatalf("DeleteAll() removed = %d, want the one closed main session", removed)
 	}
-	if _, statErr := os.Stat(restored); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("Stat(%s) = %v, want it deleted", restored, statErr)
+	if _, err := session.Open(restored.Handle()); err == nil {
+		t.Fatal("Open() of a session deleted by DeleteAll succeeded")
 	}
-	if _, statErr := os.Stat(active); statErr != nil {
-		t.Fatalf("Stat(%s) = %v, want the open session kept by DeleteAll", active, statErr)
+	if _, err := session.Open(active.Handle()); err != nil {
+		t.Fatalf("Open() of the active session error = %v", err)
 	}
-	if _, statErr := os.Stat(foreign); statErr != nil {
-		t.Fatalf("Stat(%s) = %v, want a file of another family kept", foreign, statErr)
+	if _, err := session.Open(child.Handle()); err != nil {
+		t.Fatalf("Open() of the child session error = %v", err)
 	}
+	_ = active.Close()
+	_ = foreign.Close()
+	_ = restored.Close()
+	_ = child.Close()
 }
 
-// writeFamilyFile gives one name of the session directory its first entry, which
-// is the moment a session file comes to life.
-func writeFamilyFile(t *testing.T, dir, name string) string {
-	t.Helper()
+func TestResolveSessionReferences(t *testing.T) {
+	t.Parallel()
 
-	path := filepath.Join(dir, name)
-	sess, err := session.Open(path)
+	dbPath := filepath.Join(t.TempDir(), "project.db")
+	sess, err := session.New(dbPath, session.KindMain)
 	if err != nil {
-		t.Fatalf("Open(%s) error = %v", path, err)
+		t.Fatalf("New() error = %v", err)
+	}
+	if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "one"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
 	}
 	defer func() { _ = sess.Close() }()
 
-	msg := provider.Message{Role: provider.RoleUser, Content: "one"}
-	if _, err := sess.AppendMessage(msg); err != nil {
-		t.Fatalf("AppendMessage() error = %v", err)
-	}
-	return sess.Path()
-}
-
-func TestFamilyOf(t *testing.T) {
-	t.Parallel()
-
-	dir, prefix := session.FamilyOf(filepath.Join("/tmp", "proj-aaa-20260101-000000.000.db"))
-	if dir != "/tmp" || prefix != "proj-aaa" {
-		t.Fatalf("FamilyOf(stamped .db) = %q, %q, want /tmp, proj-aaa", dir, prefix)
-	}
-	_, prefix = session.FamilyOf(filepath.Join("/tmp", "proj-aaa-20260101-000000.000.jsonl"))
-	if prefix != "proj-aaa" {
-		t.Fatalf("FamilyOf(stamped .jsonl) prefix = %q, want proj-aaa", prefix)
-	}
-	_, prefix = session.FamilyOf(filepath.Join("/tmp", "session.jsonl"))
-	if prefix != "session" {
-		t.Fatalf("FamilyOf(unstamped) prefix = %q, want session", prefix)
-	}
-}
-
-func TestFamilySkipsRecallIndex(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	const sessionName = "proj-aaa-20260101-000000.000.db"
-	const indexName = "proj-aaa-20260102-000000.000.idx.db"
-	touch(t, dir, sessionName, time.Unix(1000, 0))
-	touch(t, dir, indexName, time.Unix(2000, 0))
-
-	latest, found, err := session.Latest(dir, "proj-aaa")
-	if err != nil {
-		t.Fatalf("Latest() error = %v", err)
-	}
-	if !found || filepath.Base(latest) != sessionName {
-		t.Fatalf("Latest() = %q, %v, want %s", latest, found, sessionName)
-	}
-	summaries, err := session.List(dir, "proj-aaa", "")
-	if err != nil {
-		t.Fatalf("List() error = %v", err)
-	}
-	if len(summaries) != 1 || filepath.Base(summaries[0].Path) != sessionName {
-		t.Fatalf("List() = %+v, want only %s", summaries, sessionName)
-	}
-	if _, err := session.FamilyPath(dir, "proj-aaa", filepath.Join(dir, indexName)); err == nil {
-		t.Fatal("FamilyPath() accepted the recall index as a session")
-	}
-	removed, err := session.DeleteAll(dir, "proj-aaa", "")
-	if err != nil {
-		t.Fatalf("DeleteAll() error = %v", err)
-	}
-	if removed != 1 {
-		t.Fatalf("DeleteAll() removed %d files, want only the session", removed)
-	}
-}
-
-func TestLegacyMigrationMergesExistingDatabase(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "session.db")
-	jsonlPath := filepath.Join(dir, "session.jsonl")
-
-	seed, err := session.Open(dbPath)
-	if err != nil {
-		t.Fatalf("Open(%s) error = %v", dbPath, err)
-	}
-	for _, text := range []string{"one", "two"} {
-		if _, err := seed.AppendMessage(provider.Message{Role: provider.RoleUser, Content: text}); err != nil {
-			t.Fatalf("AppendMessage() error = %v", err)
+	for _, ref := range []string{sess.Handle(), sess.ID()} {
+		got, err := session.Resolve(dbPath, ref)
+		if err != nil {
+			t.Fatalf("Resolve(%q) error = %v", ref, err)
+		}
+		if got != sess.Handle() {
+			t.Fatalf("Resolve(%q) = %q, want %q", ref, got, sess.Handle())
 		}
 	}
-	if err := seed.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-	writeJSONLFromDB(t, dbPath, jsonlPath)
-
-	// A newer handle appends to the database only: the legacy copy is stale.
-	newer, err := session.Open(dbPath)
+	foreign, err := session.New(filepath.Join(t.TempDir(), "other.db"), session.KindMain)
 	if err != nil {
-		t.Fatalf("Open(%s) error = %v", dbPath, err)
+		t.Fatalf("New(foreign) error = %v", err)
 	}
-	if _, err := newer.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "three"}); err != nil {
-		t.Fatalf("AppendMessage() error = %v", err)
+	if _, err := foreign.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "x"}); err != nil {
+		t.Fatalf("AppendMessage(foreign) error = %v", err)
 	}
-	_ = newer.Close()
+	if _, err := session.Resolve(dbPath, foreign.Handle()); err == nil {
+		t.Fatal("Resolve accepted a handle of another project")
+	}
+	if _, err := session.Resolve(dbPath, filepath.Join(t.TempDir(), "missing.db")); err == nil {
+		t.Fatal("Resolve accepted a missing file")
+	}
+	_ = foreign.Close()
+}
 
-	legacy, err := session.Open(jsonlPath)
-	if err != nil {
-		t.Fatalf("Open(%s) error = %v", jsonlPath, err)
-	}
-	if _, err := legacy.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "four"}); err != nil {
-		t.Fatalf("AppendMessage() error = %v", err)
-	}
-	if legacy.Path() != dbPath {
-		t.Fatalf("Path() = %q, want the migrated database %q", legacy.Path(), dbPath)
-	}
-	_ = legacy.Close()
-	if _, err := os.Stat(jsonlPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Stat(%s) = %v, want the legacy file removed after migration", jsonlPath, err)
-	}
+func TestHandleRoundTrip(t *testing.T) {
+	t.Parallel()
 
-	reopened, err := session.Open(dbPath)
-	if err != nil {
-		t.Fatalf("Open(%s) error = %v", dbPath, err)
+	dbPath := "/tmp/home#1/sessions/proj-abcd1234.db"
+	handle := session.Handle(dbPath, "1700000000000000000-abc123")
+	gotPath, gotID, ok := session.ParseHandle(handle)
+	if !ok || gotPath != dbPath || gotID != "1700000000000000000-abc123" {
+		t.Fatalf("ParseHandle(%q) = %q, %q, %v", handle, gotPath, gotID, ok)
 	}
-	defer func() { _ = reopened.Close() }()
-	got := messageContents(reopened.Messages())
-	want := []string{"one", "two", "three", "four"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("Messages() = %v, want %v", got, want)
+	if _, _, ok := session.ParseHandle("/tmp/no-id.db"); ok {
+		t.Fatal("ParseHandle accepted a path without an id")
 	}
 }
 
-// writeJSONLFromDB copies the rows of a session database into a legacy JSONL
-// file, the state a crash between migration and cleanup leaves on disk.
-func writeJSONLFromDB(t *testing.T, dbPath, jsonlPath string) {
+func TestProjectDatabasePathIsPerRoot(t *testing.T) {
+	t.Parallel()
+
+	globalDir := t.TempDir()
+	first := session.ProjectDBPath(globalDir, "/work/alpha")
+	second := session.ProjectDBPath(globalDir, "/work/beta")
+	if first == second {
+		t.Fatal("two projects share one session database")
+	}
+	if filepath.Base(first) != session.FamilyPrefix("/work/alpha")+".db" {
+		t.Fatalf("ProjectDBPath() = %q, want the family prefix database", first)
+	}
+	if !strings.HasPrefix(first, filepath.Join(globalDir, "sessions")+string(os.PathSeparator)) {
+		t.Fatalf("ProjectDBPath() = %q, want it under the sessions directory", first)
+	}
+}
+
+func openTemp(t *testing.T) *session.Session {
 	t.Helper()
 
-	db, err := sql.Open("sqlite", dbPath)
+	sess, err := session.New(filepath.Join(t.TempDir(), "project.db"), session.KindMain)
 	if err != nil {
-		t.Fatalf("opening %s: %v", dbPath, err)
+		t.Fatalf("New() error = %v", err)
 	}
-	defer func() { _ = db.Close() }()
-	rows, err := db.Query(`SELECT id, parent, ts, type, payload FROM entries ORDER BY seq`)
+	return sess
+}
+
+func TestMigrateLegacyFiles(t *testing.T) {
+	t.Parallel()
+
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	globalDir := t.TempDir()
+	sessionsDir := filepath.Join(globalDir, "sessions")
+	if err := os.MkdirAll(filepath.Join(sessionsDir, "research"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(sessionsDir, "advisor"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	prefixA := session.FamilyPrefix(rootA)
+	prefixB := session.FamilyPrefix(rootB)
+	hashA := prefixA[strings.LastIndex(prefixA, "-")+1:]
+	mainJSONL := filepath.Join(sessionsDir, prefixA+"-20260102-000000.000.jsonl")
+	mainDB := filepath.Join(sessionsDir, prefixA+"-20260102-000000.000.db")
+	childPath := filepath.Join(sessionsDir, "research", "research-"+hashA+"-20260103-000000.000.jsonl")
+	advisorPath := filepath.Join(sessionsDir, "advisor", prefixA+"-20260102-000000.000-advisor.jsonl")
+	mainB := filepath.Join(sessionsDir, prefixB+"-20260105-000000.000.jsonl")
+	orphan := filepath.Join(sessionsDir, "research", "research-deadbeef-20260104-000000.000.jsonl")
+
+	writeLegacyJSONL(t, mainJSONL, legacyEntry("m1", "", "2026-01-01T00:00:00Z", "main one"))
+	writeLegacyDB(t, mainDB, []session.Entry{
+		legacyEntry("m1", "", "2026-01-01T00:00:00Z", "main one"),
+		legacyEntry("m2", "m1", "2026-01-02T00:00:00Z", "main two"),
+		legacyEntry("m3", "m2", "2026-01-03T00:00:00Z", "main three"),
+	})
+	writeLegacyJSONL(t, childPath, legacyEntry("c1", "", "2026-01-03T00:00:00Z", "child"))
+	writeLegacyJSONL(t, advisorPath, legacyEntry("a1", "", "2026-01-02T00:00:00Z", "advice"))
+	writeLegacyJSONL(t, mainB, legacyEntry("b1", "", "2026-01-05T00:00:00Z", "B one"))
+	writeLegacyJSONL(t, orphan, legacyEntry("o1", "", "2026-01-04T00:00:00Z", "orphan"))
+	if err := os.WriteFile(strings.TrimSuffix(mainDB, ".db")+".idx.db", []byte("stale index"), 0o600); err != nil {
+		t.Fatalf("WriteFile(index) error = %v", err)
+	}
+
+	dry, err := session.Migrate(globalDir, true)
 	if err != nil {
-		t.Fatalf("reading entries: %v", err)
+		t.Fatalf("Migrate(dry) error = %v", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var lines []string
-	for rows.Next() {
-		var entry session.Entry
-		var ts string
-		if err := rows.Scan(&entry.ID, &entry.Parent, &ts, &entry.Type, &entry.Payload); err != nil {
-			t.Fatalf("scanning entry: %v", err)
+	if !dry.DryRun || dry.Projects != 2 || dry.Sessions != 4 || dry.Entries != 6 || dry.Files != 6 || dry.Skipped != 1 {
+		t.Fatalf("dry report = %+v, want 2 projects, 4 sessions, 6 entries, 6 files and 1 skipped", dry)
+	}
+	for _, root := range []string{rootA, rootB} {
+		if _, err := os.Stat(session.ProjectDBPath(globalDir, root)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("dry run created the project database for %s: %v", root, err)
 		}
-		parsed, err := time.Parse(time.RFC3339Nano, ts)
-		if err != nil {
-			t.Fatalf("parsing time %q: %v", ts, err)
+	}
+	if _, err := os.Stat(mainDB); err != nil {
+		t.Fatalf("dry run removed %s: %v", mainDB, err)
+	}
+
+	report, err := session.Migrate(globalDir, false)
+	if err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if report.Projects != 2 || report.Sessions != 4 || report.Entries != 6 || report.Files != 6 || report.Skipped != 1 {
+		t.Fatalf("report = %+v, want 2 projects, 4 sessions, 6 entries, 6 files and 1 skipped", report)
+	}
+	for _, gone := range []string{mainJSONL, mainDB, strings.TrimSuffix(mainDB, ".db") + ".idx.db", childPath, advisorPath, mainB} {
+		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("legacy file %s was not removed: %v", gone, err)
 		}
-		entry.TS = parsed
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("orphan child session %s was touched: %v", orphan, err)
+	}
+
+	dbPathA := session.ProjectDBPath(globalDir, rootA)
+	migrated, err := session.Open(mainDB)
+	if err != nil {
+		t.Fatalf("Open(legacy path) error = %v", err)
+	}
+	got := messageContents(migrated.Messages())
+	want := []string{"main one", "main two", "main three"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("migrated messages = %v, want %v", got, want)
+	}
+	stamp := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	if !migrated.Stamp().Equal(stamp) {
+		t.Fatalf("migrated stamp = %v, want %v", migrated.Stamp(), stamp)
+	}
+	if migrated.LegacyName() != filepath.Base(mainDB) {
+		t.Fatalf("legacy name = %q, want %q", migrated.LegacyName(), filepath.Base(mainDB))
+	}
+	_ = migrated.Close()
+
+	child, err := session.Open(session.Handle(dbPathA, "research-"+hashA+"-20260103-000000.000"))
+	if err != nil {
+		t.Fatalf("Open(child) error = %v", err)
+	}
+	if child.Kind() != "research" || len(child.Messages()) != 1 {
+		t.Fatalf("child session = kind %q, %d messages", child.Kind(), len(child.Messages()))
+	}
+	_ = child.Close()
+	advisor, err := session.Open(session.Handle(dbPathA, prefixA+"-20260102-000000.000-advisor"))
+	if err != nil {
+		t.Fatalf("Open(advisor) error = %v", err)
+	}
+	if advisor.Kind() != session.KindAdvisor || len(advisor.Messages()) != 1 {
+		t.Fatalf("advisor session = kind %q, %d messages", advisor.Kind(), len(advisor.Messages()))
+	}
+	_ = advisor.Close()
+
+	projectB, err := session.Open(mainB)
+	if err != nil {
+		t.Fatalf("Open(B legacy path) error = %v", err)
+	}
+	if got := messageContents(projectB.Messages()); len(got) != 1 || got[0] != "B one" {
+		t.Fatalf("project B messages = %v, want B one", got)
+	}
+	_ = projectB.Close()
+
+	again, err := session.Migrate(globalDir, false)
+	if err != nil {
+		t.Fatalf("second Migrate() error = %v", err)
+	}
+	if again.Projects != 0 || again.Sessions != 0 || again.Entries != 0 || again.Files != 0 || again.Skipped != 1 {
+		t.Fatalf("second report = %+v, want nothing left to migrate and the orphan still skipped", again)
+	}
+}
+
+func TestMigrateContinuesPastCorruptLegacyJSONL(t *testing.T) {
+	t.Parallel()
+
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	globalDir := t.TempDir()
+	sessionsDir := filepath.Join(globalDir, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	prefixA := session.FamilyPrefix(rootA)
+	corrupt := filepath.Join(sessionsDir, prefixA+"-20260101-000000.000.jsonl")
+	good := `{"id":"a","ts":"2026-01-01T00:00:00Z","type":"message","payload":{"role":"user","content":"kept"}}` + "\n"
+	if err := os.WriteFile(corrupt, []byte(good+"not json\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	prefixB := session.FamilyPrefix(rootB)
+	cleanPath := filepath.Join(sessionsDir, prefixB+"-20260102-000000.000.jsonl")
+	writeLegacyJSONL(t, cleanPath, legacyEntry("b1", "", "2026-01-02T00:00:00Z", "clean"))
+
+	report, err := session.Migrate(globalDir, false)
+	if err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	if report.Failed != 1 || len(report.Problems) != 1 || !strings.Contains(report.Problems[0], "line 2") {
+		t.Fatalf("report = %+v, want one failed corrupt file naming line 2", report)
+	}
+	if report.Projects != 1 || report.Sessions != 1 || report.Entries != 1 || report.Files != 1 {
+		t.Fatalf("report = %+v, want the clean project migrated", report)
+	}
+	if _, statErr := os.Stat(corrupt); statErr != nil {
+		t.Fatalf("corrupt legacy file was removed: %v", statErr)
+	}
+	if _, statErr := os.Stat(session.ProjectDBPath(globalDir, rootA)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("corrupt project database was created: %v", statErr)
+	}
+	if _, statErr := os.Stat(cleanPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("clean legacy file was not removed: %v", statErr)
+	}
+	migrated, err := session.Open(session.Handle(session.ProjectDBPath(globalDir, rootB), prefixB+"-20260102-000000.000"))
+	if err != nil {
+		t.Fatalf("Open(clean) error = %v", err)
+	}
+	if got := messageContents(migrated.Messages()); len(got) != 1 || got[0] != "clean" {
+		t.Fatalf("clean project messages = %v, want clean", got)
+	}
+	_ = migrated.Close()
+
+	again, err := session.Migrate(globalDir, false)
+	if err != nil {
+		t.Fatalf("second Migrate() error = %v", err)
+	}
+	if again.Failed != 1 || again.Projects != 0 || again.Sessions != 0 || again.Files != 0 {
+		t.Fatalf("second report = %+v, want the corrupt file still reported", again)
+	}
+}
+
+func TestMigrateDropsTornTail(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	globalDir := t.TempDir()
+	sessionsDir := filepath.Join(globalDir, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	prefix := session.FamilyPrefix(root)
+	stem := prefix + "-20260101-000000.000"
+	good := `{"id":"a","ts":"2026-01-01T00:00:00Z","type":"message","payload":{"role":"user","content":"kept"}}` + "\n"
+	tail := `{"id":"b","type":"message","payload":{"role":"user","content":"tor`
+	if err := os.WriteFile(filepath.Join(sessionsDir, stem+".jsonl"), []byte(good+tail), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	if _, err := session.Migrate(globalDir, false); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	dbPath := session.ProjectDBPath(globalDir, root)
+	migrated, err := session.Open(session.Handle(dbPath, stem))
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer func() { _ = migrated.Close() }()
+	got := messageContents(migrated.Messages())
+	if len(got) != 1 || got[0] != "kept" {
+		t.Fatalf("migrated messages = %v, want only the complete line", got)
+	}
+}
+
+func legacyEntry(id, parent, ts, content string) session.Entry {
+	return session.Entry{
+		ID:      id,
+		Parent:  parent,
+		TS:      mustTime(ts),
+		Type:    session.EntryMessage,
+		Payload: mustJSON(provider.Message{Role: provider.RoleUser, Content: content}),
+	}
+}
+
+func mustTime(value string) time.Time {
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		panic(err)
+	}
+	return parsed
+}
+
+func mustJSON(value any) json.RawMessage {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func writeLegacyJSONL(t *testing.T, path string, entries ...session.Entry) {
+	t.Helper()
+	lines := make([]string, 0, len(entries))
+	for _, entry := range entries {
 		raw, err := json.Marshal(entry)
 		if err != nil {
 			t.Fatalf("encoding entry: %v", err)
 		}
 		lines = append(lines, string(raw))
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("reading entries: %v", err)
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
 	}
-	if err := os.WriteFile(jsonlPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatalf("writing %s: %v", jsonlPath, err)
+}
+
+func writeLegacyDB(t *testing.T, path string, entries []session.Entry) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("opening %s: %v", path, err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`CREATE TABLE entries (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT,
+		id TEXT NOT NULL UNIQUE,
+		parent TEXT NOT NULL DEFAULT '',
+		ts TEXT NOT NULL,
+		type TEXT NOT NULL,
+		payload BLOB NOT NULL
+	)`); err != nil {
+		t.Fatalf("creating legacy table: %v", err)
+	}
+	for _, entry := range entries {
+		if _, err := db.Exec(`INSERT INTO entries(id, parent, ts, type, payload) VALUES (?, ?, ?, ?, ?)`,
+			entry.ID, entry.Parent, entry.TS.Format(time.RFC3339Nano), entry.Type, entry.Payload); err != nil {
+			t.Fatalf("inserting legacy entry: %v", err)
+		}
 	}
 }
 

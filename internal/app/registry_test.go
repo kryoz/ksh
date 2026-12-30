@@ -66,8 +66,8 @@ func TestRegistryOpensOneAppPerRoot(t *testing.T) {
 	}
 	// The session of a project belongs to that project's family, named for its
 	// root: two projects of one process never write one file.
-	if !strings.Contains(first.Session().Path(), filepath.Base(alpha)) {
-		t.Fatalf("first session = %q, want a file of the project it opened on", first.Session().Path())
+	if !strings.Contains(first.Session().Handle(), filepath.Base(alpha)) {
+		t.Fatalf("first session = %q, want a file of the project it opened on", first.Session().Handle())
 	}
 	if !strings.Contains(opened.SessionPath, filepath.Base(beta)) {
 		t.Fatalf("opened session = %q, want a file of the project it opened", opened.SessionPath)

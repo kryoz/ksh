@@ -110,8 +110,9 @@ type Record struct {
 	Outcome string `yaml:"outcome,omitempty"`
 
 	// SessionRef names one entry of a previous session, as
-	// "<session file>.db#<entry id>". It is resolved through the session
-	// database, so the entry stays reachable after the conversation is gone.
+	// "<database>.db#<session id>#<entry id>" (the legacy two-part form is
+	// also accepted). It is resolved through the session database, so the
+	// entry stays reachable after the conversation is gone.
 	SessionRef string `yaml:"session_ref,omitempty"`
 
 	Created time.Time `yaml:"created"`

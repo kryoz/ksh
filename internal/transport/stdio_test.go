@@ -572,16 +572,17 @@ func TestServeNewSession(t *testing.T) {
 		}
 	}
 
+	newHandle := sessions.agent.Session().Handle()
 	resp := got["1"]
-	if resp == nil || !resp.Success || !strings.Contains(string(resp.Data), "session-1.db") {
-		t.Fatalf("new_session response = %+v", resp)
+	if resp == nil || !resp.Success || !strings.Contains(string(resp.Data), newHandle) {
+		t.Fatalf("new_session response = %+v, want %s", resp, newHandle)
 	}
 	if sessions.count != 1 {
 		t.Fatalf("rotator calls = %d, want one", sessions.count)
 	}
 	state := got["2"]
-	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session-1.db") {
-		t.Fatalf("get_state after new_session = %+v, want the new file reported", state)
+	if state == nil || !state.Success || !strings.Contains(string(state.Data), newHandle) {
+		t.Fatalf("get_state after new_session = %+v, want the new session reported", state)
 	}
 }
 
@@ -630,34 +631,28 @@ func TestServeForkSession(t *testing.T) {
 }
 
 // TestServeListAndResumeSessions drives the picker round trip: rotate to a new
-// file, list the family with the active one marked, move the agent back to the
-// first file, and reject a resume with no path. Both files carry one entry: a
-// session that was never written to is a name and not a file on disk.
+// session, list them with the active one marked, move the agent back to the
+// first one, and reject a resume with no path.
 func TestServeListAndResumeSessions(t *testing.T) {
 	t.Parallel()
 
 	clientIn, records, sessions := startServer(t, nil)
-	first := filepath.Join(sessions.dir, "session.db")
-	writeSessionFile(t, first, "kept")
-	writeSessionFile(t, filepath.Join(sessions.dir, "session-1.db"), "fresh")
-	send(t, clientIn, `{"id":"1","type":"new_session"}`)
-	send(t, clientIn, `{"id":"2","type":"list_sessions"}`)
-	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"resume_session","params":{"path":%q}}`, first))
-	send(t, clientIn, `{"id":"4","type":"resume_session","params":{}}`)
-	send(t, clientIn, `{"id":"5","type":"get_state"}`)
-
-	got := map[string]*protocol.Response{}
-	for ev := range records {
-		if ev.Response == nil {
-			continue
-		}
-		got[ev.Response.ID] = ev.Response
-		if len(got) == 5 {
-			break
-		}
+	first := sessions.agent.Session().Handle()
+	if _, err := sessions.agent.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "kept"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
 	}
 
-	list := got["2"]
+	send(t, clientIn, `{"id":"1","type":"new_session"}`)
+	if resp := awaitResponse(t, records, "1"); resp == nil || !resp.Success {
+		t.Fatalf("new_session response = %+v", resp)
+	}
+	fresh := sessions.agent.Session().Handle()
+	if _, err := sessions.agent.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "fresh"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+
+	send(t, clientIn, `{"id":"2","type":"list_sessions"}`)
+	list := awaitResponse(t, records, "2")
 	if list == nil || !list.Success {
 		t.Fatalf("list_sessions response = %+v", list)
 	}
@@ -668,88 +663,70 @@ func TestServeListAndResumeSessions(t *testing.T) {
 		t.Fatalf("list_sessions data = %s: %v", list.Data, err)
 	}
 	if len(data.Sessions) != 2 {
-		t.Fatalf("sessions = %+v, want the first file and the rotated one", data.Sessions)
+		t.Fatalf("sessions = %+v, want the first session and the rotated one", data.Sessions)
 	}
-	if newest := data.Sessions[0]; !newest.Active || filepath.Base(newest.Path) != "session-1.db" {
-		t.Fatalf("newest session = %+v, want session-1.db marked active", newest)
+	if newest := data.Sessions[0]; !newest.Active || newest.Path != fresh {
+		t.Fatalf("newest session = %+v, want %s marked active", newest, fresh)
 	}
 
-	resumed := got["3"]
-	if resumed == nil || !resumed.Success || !strings.Contains(string(resumed.Data), "session.db") {
+	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"resume_session","params":{"path":%q}}`, first))
+	resumed := awaitResponse(t, records, "3")
+	if resumed == nil || !resumed.Success || !strings.Contains(string(resumed.Data), first) {
 		t.Fatalf("resume_session response = %+v", resumed)
 	}
-	if path := sessions.agent.Session().Path(); path != first {
-		t.Fatalf("agent session = %s, want %s", path, first)
+	if got := sessions.agent.Session().Handle(); got != first {
+		t.Fatalf("agent session = %s, want %s", got, first)
 	}
 
-	bad := got["4"]
-	if bad == nil || bad.Success || bad.Error == nil || bad.Error.Code != "bad_params" {
+	send(t, clientIn, `{"id":"4","type":"resume_session","params":{}}`)
+	if bad := awaitResponse(t, records, "4"); bad == nil || bad.Success || bad.Error == nil || bad.Error.Code != "bad_params" {
 		t.Fatalf("resume_session with no path = %+v, want bad_params", bad)
 	}
 
-	state := got["5"]
-	if state == nil || !state.Success || !strings.Contains(string(state.Data), "session.db") {
-		t.Fatalf("get_state after resume = %+v, want the resumed file reported", state)
+	send(t, clientIn, `{"id":"5","type":"get_state"}`)
+	state := awaitResponse(t, records, "5")
+	if state == nil || !state.Success || !strings.Contains(string(state.Data), first) {
+		t.Fatalf("get_state after resume = %+v, want the resumed session reported", state)
 	}
 }
 
-// TestServeDeleteSessions drives the removal round trip: one row of the picker
-// goes, the open session is refused, and delete_all leaves the open file alone.
+// TestServeDeleteSessions drives the removal round trip: one session of the
+// picker goes, the open session is refused, and delete_all leaves it alone.
 func TestServeDeleteSessions(t *testing.T) {
 	t.Parallel()
 
 	clientIn, records, sessions := startServer(t, nil)
-	active := filepath.Join(sessions.dir, "session.db")
-	writeSessionFile(t, active, "kept")
-	picked := filepath.Join(sessions.dir, "session-9.db")
-	writeSessionFile(t, picked, "gone")
+	active := sessions.agent.Session().Handle()
+	if _, err := sessions.agent.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "kept"}); err != nil {
+		t.Fatalf("AppendMessage() error = %v", err)
+	}
+	picked := writeSessionFile(t, sessions.dbPath(), "gone")
 
 	send(t, clientIn, fmt.Sprintf(`{"id":"1","type":"delete_session","params":{"path":%q}}`, picked))
-	send(t, clientIn, `{"id":"2","type":"delete_session","params":{}}`)
-	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"delete_session","params":{"path":%q}}`, active))
-	send(t, clientIn, `{"id":"4","type":"delete_all_sessions"}`)
-	send(t, clientIn, `{"id":"5","type":"list_sessions"}`)
-
-	got := map[string]*protocol.Response{}
-	for ev := range records {
-		if ev.Response == nil {
-			continue
-		}
-		got[ev.Response.ID] = ev.Response
-		if len(got) == 5 {
-			break
-		}
-	}
-
-	deleted := got["1"]
-	if deleted == nil || !deleted.Success || !strings.Contains(string(deleted.Data), "session-9.db") {
+	deleted := awaitResponse(t, records, "1")
+	if deleted == nil || !deleted.Success || !strings.Contains(string(deleted.Data), picked) {
 		t.Fatalf("delete_session response = %+v", deleted)
 	}
-	if _, err := os.Stat(picked); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Stat(%s) = %v, want the file deleted", picked, err)
-	}
 
-	noPath := got["2"]
-	if noPath == nil || noPath.Success || noPath.Error == nil || noPath.Error.Code != "bad_params" {
+	send(t, clientIn, `{"id":"2","type":"delete_session","params":{}}`)
+	if noPath := awaitResponse(t, records, "2"); noPath == nil || noPath.Success || noPath.Error == nil || noPath.Error.Code != "bad_params" {
 		t.Fatalf("delete_session with no path = %+v, want bad_params", noPath)
 	}
 
-	open := got["3"]
-	if open == nil || open.Success || open.Error == nil || open.Error.Code != "delete_session_failed" {
+	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"delete_session","params":{"path":%q}}`, active))
+	if open := awaitResponse(t, records, "3"); open == nil || open.Success || open.Error == nil || open.Error.Code != "delete_session_failed" {
 		t.Fatalf("delete_session of the open session = %+v, want it refused", open)
 	}
-	if _, err := os.Stat(active); err != nil {
-		t.Fatalf("Stat(%s) = %v, want the open session kept", active, err)
-	}
 
-	all := got["4"]
-	if all == nil || !all.Success || !strings.Contains(string(all.Data), `"removed":0`) {
+	send(t, clientIn, `{"id":"4","type":"delete_all_sessions"}`)
+	if all := awaitResponse(t, records, "4"); all == nil || !all.Success || !strings.Contains(string(all.Data), `"removed":0`) {
 		t.Fatalf("delete_all_sessions response = %+v, want nothing removed", all)
 	}
 
-	list := got["5"]
-	if list == nil || !list.Success || !strings.Contains(string(list.Data), "session.db") {
-		t.Fatalf("list_sessions after the removals = %+v, want the open session listed", list)
+	send(t, clientIn, `{"id":"5","type":"list_sessions"}`)
+	list := awaitResponse(t, records, "5")
+	if list == nil || !list.Success || !strings.Contains(string(list.Data), active) || strings.Contains(string(list.Data), picked) {
+		t.Fatalf("list_sessions after the removals = %+v, want the open session alone", list)
 	}
 }
 
@@ -767,10 +744,14 @@ type rotator struct {
 	count int
 }
 
+func (r *rotator) dbPath() string {
+	return filepath.Join(r.dir, "project.db")
+}
+
 // NewSession implements transport.SessionRotator.
 func (r *rotator) NewSession() (string, error) {
 	r.count++
-	sess, err := session.Open(filepath.Join(r.dir, fmt.Sprintf("session-%d.db", r.count)))
+	sess, err := session.New(r.dbPath(), session.KindMain)
 	if err != nil {
 		return "", err
 	}
@@ -784,19 +765,23 @@ func (r *rotator) NewSession() (string, error) {
 		_ = previous.Close()
 	}
 
-	return sess.Path(), nil
+	return sess.Handle(), nil
 }
 
-// ListSessions implements transport.SessionRotator: it reports the files of the
-// test directory, so a test can pick one of them for resume_session.
+// ListSessions implements transport.SessionRotator: it reports the sessions of
+// the test project database, so a test can pick one for resume_session.
 func (r *rotator) ListSessions() ([]session.Summary, error) {
-	return session.List(r.dir, "session", r.activePath())
+	return session.List(r.dbPath(), r.activeHandle())
 }
 
 // ResumeSession implements transport.SessionRotator: it moves the agent to an
-// existing session file.
+// existing session.
 func (r *rotator) ResumeSession(path string) (string, error) {
-	sess, err := session.Open(path)
+	canonical, err := session.Resolve(r.dbPath(), path)
+	if err != nil {
+		return "", err
+	}
+	sess, err := session.Open(canonical)
 	if err != nil {
 		return "", err
 	}
@@ -810,19 +795,19 @@ func (r *rotator) ResumeSession(path string) (string, error) {
 		_ = previous.Close()
 	}
 
-	return sess.Path(), nil
+	return canonical, nil
 }
 
-// DeleteSession implements transport.SessionRotator: it removes one file of the
-// test directory, the open one refused.
+// DeleteSession implements transport.SessionRotator: it removes one session of
+// the test project database, the open one refused.
 func (r *rotator) DeleteSession(path string) (string, error) {
-	return session.Delete(r.dir, "session", path, r.activePath())
+	return session.Delete(r.dbPath(), path, r.activeHandle())
 }
 
-// DeleteSessions implements transport.SessionRotator: it removes every file of
-// the test directory except the open one.
+// DeleteSessions implements transport.SessionRotator: it removes every main
+// session of the test database except the open one.
 func (r *rotator) DeleteSessions() (int, error) {
-	return session.DeleteAll(r.dir, "session", r.activePath())
+	return session.DeleteAll(r.dbPath(), r.activeHandle())
 }
 
 // ForkSession implements transport.SessionRotator: it rewinds the open session
@@ -831,23 +816,23 @@ func (r *rotator) ForkSession(entryID string) (int, error) {
 	return r.agent.Session().TruncateTo(entryID)
 }
 
-// activePath is the file the agent writes to, which List marks as active.
-func (r *rotator) activePath() string {
+// activeHandle is the session the agent writes to, which List marks as active.
+func (r *rotator) activeHandle() string {
 	if sess := r.agent.Session(); sess != nil {
-		return sess.Path()
+		return sess.Handle()
 	}
 
 	return ""
 }
 
-// writeSessionFile gives one session path its first entry, which is the moment
-// the file of a session comes to life: an empty session is a name, not a file.
-func writeSessionFile(t *testing.T, path, text string) {
+// writeSessionFile creates one session with its first entry and returns its
+// handle.
+func writeSessionFile(t *testing.T, dbPath, text string) string {
 	t.Helper()
 
-	sess, err := session.Open(path)
+	sess, err := session.New(dbPath, session.KindMain)
 	if err != nil {
-		t.Fatalf("Open(%s) error = %v", path, err)
+		t.Fatalf("New(%s) error = %v", dbPath, err)
 	}
 	defer func() { _ = sess.Close() }()
 
@@ -855,6 +840,7 @@ func writeSessionFile(t *testing.T, path, text string) {
 	if _, err := sess.AppendMessage(msg); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
 	}
+	return sess.Handle()
 }
 
 func startServer(t *testing.T, turns []([]provider.Event)) (io.Writer, chan decoded, *rotator) {
@@ -885,9 +871,9 @@ func startServerWith(t *testing.T, turns []([]provider.Event), wire func(*transp
 		t.Fatal("catalog.Default() not found")
 	}
 
-	sess, err := session.Open(filepath.Join(dir, "session.db"))
+	sess, err := session.New(filepath.Join(dir, "project.db"), session.KindMain)
 	if err != nil {
-		t.Fatalf("session.Open() error = %v", err)
+		t.Fatalf("session.New() error = %v", err)
 	}
 	t.Cleanup(func() { _ = sess.Close() })
 
@@ -904,12 +890,14 @@ func startServerWith(t *testing.T, turns []([]provider.Event), wire func(*transp
 	clientOut, serverToClient := io.Pipe()
 
 	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()
 		_ = clientToServer.Close()
 		_ = serverIn.Close()
 		_ = serverToClient.Close()
 		_ = clientOut.Close()
+		<-served
 	})
 
 	sessions := &rotator{agent: agent, dir: dir}
@@ -919,7 +907,10 @@ func startServerWith(t *testing.T, turns []([]provider.Event), wire func(*transp
 	}
 	hub := transport.NewHub(ctx, agent.Events())
 	server := transport.NewServer(deps, hub, serverIn, serverToClient)
-	go func() { _ = server.Serve(ctx) }()
+	go func() {
+		defer close(served)
+		_ = server.Serve(ctx)
+	}()
 
 	records := make(chan decoded, 64)
 	go func() {

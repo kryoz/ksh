@@ -1,8 +1,6 @@
 package blackhole_test
 
 import (
-	"database/sql"
-	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -41,9 +39,8 @@ func TestIndexRecallBuildsAndCatchesUp(t *testing.T) {
 	if !strings.Contains(text, "fix the flaky zebra test") {
 		t.Errorf("first recall is missing the indexed entry\n%s", text)
 	}
-	indexPath := strings.TrimSuffix(sess.Path(), ".db") + ".idx.db"
-	if _, err := os.Stat(indexPath); err != nil {
-		t.Fatalf("the first search did not build the index: %v", err)
+	if got := indexedCount(t, sess); got != 2 {
+		t.Fatalf("indexed_count after the first search = %d, want 2", got)
 	}
 
 	appendAll(t, sess,
@@ -52,6 +49,9 @@ func TestIndexRecallBuildsAndCatchesUp(t *testing.T) {
 	text = mustRecall(t, feature, "quixotic")
 	if !strings.Contains(text, "quixotic retry bug") {
 		t.Errorf("catch-up did not index the appended entry\n%s", text)
+	}
+	if got := indexedCount(t, sess); got != 3 {
+		t.Fatalf("indexed_count after the catch-up = %d, want 3", got)
 	}
 }
 
@@ -64,13 +64,15 @@ func TestIndexRecallRebuildsCorruptIndex(t *testing.T) {
 	feature := recallFeature(sess, blackhole.DefaultConfig())
 	mustRecall(t, feature, "walrus")
 
-	indexPath := strings.TrimSuffix(sess.Path(), ".db") + ".idx.db"
-	if err := os.WriteFile(indexPath, []byte("not a database"), 0o644); err != nil {
-		t.Fatalf("corrupting the index: %v", err)
-	}
+	// A schema version from another build drops the derived tables and
+	// rebuilds them from the session on the next search.
+	execDB(t, sess, `UPDATE recall_meta SET value = 'stale' WHERE key = 'schema'`)
 	text := mustRecall(t, feature, "walrus")
 	if !strings.Contains(text, "walrus token refresh") {
-		t.Errorf("a corrupt index did not rebuild\n%s", text)
+		t.Errorf("a stale index did not rebuild\n%s", text)
+	}
+	if got := indexedCount(t, sess); got != 1 {
+		t.Fatalf("indexed_count after the rebuild = %d, want 1", got)
 	}
 }
 
@@ -144,9 +146,12 @@ func TestIndexRecallDisabledUsesMemoryPath(t *testing.T) {
 	if !strings.Contains(text, "penguin migration plan") {
 		t.Errorf("disabled index missed the entry\n%s", text)
 	}
-	indexPath := strings.TrimSuffix(sess.Path(), ".db") + ".idx.db"
-	if _, err := os.Stat(indexPath); !os.IsNotExist(err) {
-		t.Errorf("disabled index built an index file: %v", err)
+	var tables int
+	if err := sess.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'recall_%'`).Scan(&tables); err != nil {
+		t.Fatalf("reading sqlite_master: %v", err)
+	}
+	if tables != 0 {
+		t.Errorf("disabled index built %d recall tables", tables)
 	}
 }
 
@@ -177,19 +182,18 @@ func TestIndexRecallSecondSearchUsesIndex(t *testing.T) {
 	feature := recallFeature(sess, blackhole.DefaultConfig())
 	mustRecall(t, feature, "otter")
 
-	indexPath := strings.TrimSuffix(sess.Path(), ".db") + ".idx.db"
-	if got := indexMeta(t, indexPath, "indexed_count"); got != "2" {
-		t.Fatalf("indexed_count after the first search = %q, want 2", got)
+	if got := indexedCount(t, sess); got != 2 {
+		t.Fatalf("indexed_count after the first search = %d, want 2", got)
 	}
 	// Rewriting the cached doc proves the second search reads the index: the
 	// session source still says "otter" and knows nothing of "platypus".
-	execIndex(t, indexPath, `UPDATE docs SET doc = doc || ' platypus' WHERE id = 1`)
+	execDB(t, sess, `UPDATE recall_docs SET doc = doc || ' platypus' WHERE session_id = ? AND ordinal = 1`, sess.ID())
 	text := mustRecall(t, feature, "platypus")
 	if !strings.Contains(text, "#1") {
 		t.Errorf("the second search did not read the built index\n%s", text)
 	}
-	if got := indexMeta(t, indexPath, "indexed_count"); got != "2" {
-		t.Fatalf("indexed_count after the second search = %q, want 2", got)
+	if got := indexedCount(t, sess); got != 2 {
+		t.Fatalf("indexed_count after the second search = %d, want 2", got)
 	}
 }
 
@@ -232,30 +236,18 @@ func TestIndexRecallMatchesMemoryPath(t *testing.T) {
 	}
 }
 
-func indexMeta(t *testing.T, path, key string) string {
+func indexedCount(t *testing.T, sess *session.Session) int {
 	t.Helper()
-
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatalf("opening index %s: %v", path, err)
+	var count int
+	if err := sess.DB().QueryRow(`SELECT indexed_count FROM recall_state WHERE session_id = ?`, sess.ID()).Scan(&count); err != nil {
+		t.Fatalf("reading recall state: %v", err)
 	}
-	defer func() { _ = db.Close() }()
-	var value string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&value); err != nil {
-		t.Fatalf("reading index meta %s: %v", key, err)
-	}
-	return value
+	return count
 }
 
-func execIndex(t *testing.T, path, statement string) {
+func execDB(t *testing.T, sess *session.Session, statement string, args ...any) {
 	t.Helper()
-
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatalf("opening index %s: %v", path, err)
-	}
-	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(statement); err != nil {
+	if _, err := sess.DB().Exec(statement, args...); err != nil {
 		t.Fatalf("executing %q: %v", statement, err)
 	}
 }
@@ -270,12 +262,12 @@ func hitIndices(text string) []string {
 	return indices
 }
 
-func openSessionAt(t *testing.T, path string, messages ...provider.Message) *session.Session {
+func openSessionAt(t *testing.T, dbPath string, messages ...provider.Message) *session.Session {
 	t.Helper()
 
-	sess, err := session.Open(path)
+	sess, err := session.New(dbPath, session.KindMain)
 	if err != nil {
-		t.Fatalf("Open(%s) error = %v", path, err)
+		t.Fatalf("New(%s) error = %v", dbPath, err)
 	}
 	t.Cleanup(func() { _ = sess.Close() })
 	appendAll(t, sess, messages...)
@@ -286,10 +278,11 @@ func TestRecallModeSessionsSearchesFamily(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	openSessionAt(t, filepath.Join(dir, "proj-aaa-20260101-000000.000.db"),
+	dbPath := filepath.Join(dir, "project.db")
+	past := openSessionAt(t, dbPath,
 		provider.Message{Role: provider.RoleUser, Content: "the zebra crossing plan"},
 	)
-	current := openSessionAt(t, filepath.Join(dir, "proj-aaa-20260102-000000.000.db"),
+	current := openSessionAt(t, dbPath,
 		provider.Message{Role: provider.RoleUser, Content: "unrelated chatter"},
 	)
 	feature := recallFeature(current, blackhole.DefaultConfig())
@@ -298,7 +291,7 @@ func TestRecallModeSessionsSearchesFamily(t *testing.T) {
 	if !strings.Contains(text, "zebra crossing plan") {
 		t.Errorf("mode:sessions missed the past session\n%s", text)
 	}
-	if !strings.Contains(text, "(session: proj-aaa-20260101-000000.000.db)") {
+	if !strings.Contains(text, "(session: "+filepath.Base(past.Handle())+")") {
 		t.Errorf("mode:sessions hit is not labeled with its session\n%s", text)
 	}
 	if strings.Contains(text, "unrelated chatter") {
@@ -313,10 +306,11 @@ func TestRecallModeSessionsDisabledIndex(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	openSessionAt(t, filepath.Join(dir, "proj-aaa-20260101-000000.000.db"),
+	dbPath := filepath.Join(dir, "project.db")
+	openSessionAt(t, dbPath,
 		provider.Message{Role: provider.RoleUser, Content: "zebra alpha"},
 	)
-	current := openSessionAt(t, filepath.Join(dir, "proj-aaa-20260102-000000.000.db"),
+	current := openSessionAt(t, dbPath,
 		provider.Message{Role: provider.RoleUser, Content: "zebra beta"},
 	)
 	cfg := blackhole.DefaultConfig()

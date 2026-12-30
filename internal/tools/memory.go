@@ -66,8 +66,9 @@ type MemoryProposal struct {
 	Outcome string
 	Body    string
 	// SessionRef names one entry of a previous session, as
-	// "<session file>.db#<entry id>" or "<session file>.db#<recall index>".
-	// A recall index is resolved to the entry id when the proposal is written.
+	// "<database>.db#<session id>#<entry id>" or the legacy
+	// "<session file>.db#<entry id>". A recall index is resolved to the entry
+	// id when the proposal is written.
 	SessionRef string
 }
 
@@ -329,7 +330,7 @@ func (t *MemoryPropose) Schema() json.RawMessage {
 		},
 		"session_ref": map[string]any{
 			"type":        "string",
-			"description": "Optional link to one entry of a previous session, as \"<session file>.db#<entry id>\" or \"<session file>.db#<recall index>\" from recall mode:sessions. A recall index is stored as the entry id.",
+			"description": "Optional link to one entry of a previous session, as \"<database>.db#<session id>#<entry id>\" or the legacy \"<session file>.db#<entry id>\". A recall index from recall is stored as the entry id.",
 		},
 	})
 }

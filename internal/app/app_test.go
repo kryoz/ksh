@@ -3,7 +3,6 @@ package app_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,8 +11,10 @@ import (
 	"time"
 
 	"github.com/kryoz/ksh/internal/app"
+	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/session"
 	"github.com/kryoz/ksh/internal/tools"
 )
 
@@ -212,16 +213,16 @@ func TestAppSessionSelection(t *testing.T) {
 			if _, err := first.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "kept"}); err != nil {
 				t.Fatalf("AppendMessage() error = %v", err)
 			}
-			firstPath := first.Session().Path()
+			firstPath := first.Session().Handle()
 			_ = first.Close()
 
 			second := tc.run(t, root)
 			defer func() { _ = second.Close() }()
 
-			reopened := second.Session().Path() == firstPath
+			reopened := second.Session().Handle() == firstPath
 			if reopened != tc.keep {
 				t.Fatalf("session path = %s, reopened = %v, want reopened = %v",
-					second.Session().Path(), reopened, tc.keep)
+					second.Session().Handle(), reopened, tc.keep)
 			}
 			messages := second.Session().Messages()
 			if !tc.keep && len(messages) != 0 {
@@ -249,7 +250,7 @@ func TestAppNewSessionRotatesInPlace(t *testing.T) {
 	if _, err := application.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "first"}); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
 	}
-	previous := application.Session().Path()
+	previous := application.Session().Handle()
 
 	path, err := application.NewSession()
 	if err != nil {
@@ -258,14 +259,11 @@ func TestAppNewSessionRotatesInPlace(t *testing.T) {
 	if path == previous {
 		t.Fatalf("NewSession() path = %s, want a new file", path)
 	}
-	if application.Session().Path() != path {
-		t.Fatalf("Session().Path() = %s, want the new file", application.Session().Path())
+	if application.Session().Handle() != path {
+		t.Fatalf("Session().Handle() = %s, want the new file", application.Session().Handle())
 	}
 	if len(application.Agent.Messages()) != 0 {
 		t.Fatalf("messages = %+v, want an empty conversation", application.Agent.Messages())
-	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Stat(%s) = %v, want no file for a session that wrote nothing", path, err)
 	}
 }
 
@@ -376,13 +374,13 @@ func TestAppDeleteSessions(t *testing.T) {
 	defer func() { _ = application.Close() }()
 
 	appendLine(t, application, "one")
-	first := application.Session().Path()
+	first := application.Session().Handle()
 
 	if _, err := application.NewSession(); err != nil {
 		t.Fatalf("NewSession() error = %v", err)
 	}
 	appendLine(t, application, "two")
-	active := application.Session().Path()
+	active := application.Session().Handle()
 
 	if _, err := application.DeleteSession(active); err == nil {
 		t.Fatal("DeleteSession() of the open session = nil, want it refused")
@@ -393,9 +391,6 @@ func TestAppDeleteSessions(t *testing.T) {
 	}
 	if deleted != first {
 		t.Fatalf("DeleteSession(%s) = %s, want the deleted path", first, deleted)
-	}
-	if _, statErr := os.Stat(first); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("Stat(%s) = %v, want the file gone", first, statErr)
 	}
 
 	list, err := application.ListSessions()
@@ -413,19 +408,13 @@ func TestAppDeleteSessions(t *testing.T) {
 	}
 	appendLine(t, application, "three")
 
-	open := application.Session().Path()
+	open := application.Session().Handle()
 	removed, err := application.DeleteSessions()
 	if err != nil {
 		t.Fatalf("DeleteSessions() error = %v", err)
 	}
 	if removed != 1 {
 		t.Fatalf("DeleteSessions() removed = %d, want the one closed session", removed)
-	}
-	if _, statErr := os.Stat(open); statErr != nil {
-		t.Fatalf("Stat(%s) = %v, want the open session kept", open, statErr)
-	}
-	if _, statErr := os.Stat(active); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("Stat(%s) = %v, want the closed session gone", active, statErr)
 	}
 	list, err = application.ListSessions()
 	if err != nil {
@@ -782,7 +771,6 @@ func TestAppTodoListSurvivesSessionSwitch(t *testing.T) {
 	isolateGlobalConfig(t)
 	writeProject(t, root, "demo")
 
-	sessionPath := filepath.Join(root, "session.jsonl")
 	want := []tools.TodoPhase{
 		{Name: "A", Tasks: []tools.TodoTask{
 			{Content: "one", Status: tools.TodoInProgress},
@@ -790,7 +778,7 @@ func TestAppTodoListSurvivesSessionSwitch(t *testing.T) {
 		}},
 	}
 
-	first, err := app.New(app.Options{Root: root, SessionPath: sessionPath})
+	first, err := app.New(app.Options{Root: root})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -806,6 +794,7 @@ func TestAppTodoListSurvivesSessionSwitch(t *testing.T) {
 	if got := first.Todos.Snapshot(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Todos.Snapshot() = %+v, want %+v", got, want)
 	}
+	sessionPath := first.Session().Handle()
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -846,8 +835,22 @@ func TestAppResumedSessionKeepsItsClock(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "demo")
 
-	// A session file named with a clock long past, the way a resumed one is.
-	path := filepath.Join(t.TempDir(), "demo-20010203-040506.789.jsonl")
+	// A legacy session migrated from a file named with a clock long past.
+	globalDir, _ := config.DefaultPaths(root)
+	sessionsDir := filepath.Join(globalDir, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	prefix := session.FamilyPrefix(root)
+	stem := prefix + "-20010203-040506.789"
+	legacy := `{"id":"old-1","ts":"2001-02-03T04:05:06Z","type":"message","payload":{"role":"user","content":"kept"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(sessionsDir, stem+".jsonl"), []byte(legacy), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := session.Migrate(globalDir, false); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	path := session.Handle(session.ProjectDBPath(globalDir, root), stem)
 
 	application, err := app.New(app.Options{Root: root, SessionPath: path})
 	if err != nil {
@@ -883,7 +886,7 @@ func TestAppSessionKeepsItsModel(t *testing.T) {
 	}
 	first.Agent.SetModel(other)
 	appendLine(t, first, "kept")
-	path := first.Session().Path()
+	path := first.Session().Handle()
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}

@@ -155,10 +155,21 @@ type rotator struct {
 	seq   int
 }
 
+func (r *rotator) dbPath() string {
+	return filepath.Join(r.dir, "project.db")
+}
+
+func (r *rotator) activeHandle() string {
+	if sess := r.agent.Session(); sess != nil {
+		return sess.Handle()
+	}
+
+	return ""
+}
+
 func (r *rotator) NewSession() (string, error) {
 	r.seq++
-	path := filepath.Join(r.dir, fmt.Sprintf("session-%d.db", r.seq))
-	sess, err := session.Open(path)
+	sess, err := session.New(r.dbPath(), session.KindMain)
 	if err != nil {
 		return "", err
 	}
@@ -170,35 +181,19 @@ func (r *rotator) NewSession() (string, error) {
 	}
 	_ = previous.Close()
 
-	return path, nil
+	return sess.Handle(), nil
 }
 
 func (r *rotator) ListSessions() ([]session.Summary, error) {
-	entries, err := os.ReadDir(r.dir)
-	if err != nil {
-		return nil, err
-	}
-	var summaries []session.Summary
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".db") {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return nil, err
-		}
-		summaries = append(summaries, session.Summary{
-			Path:       filepath.Join(r.dir, entry.Name()),
-			Name:       entry.Name(),
-			ModifiedAt: info.ModTime(),
-		})
-	}
-
-	return summaries, nil
+	return session.List(r.dbPath(), r.activeHandle())
 }
 
 func (r *rotator) ResumeSession(path string) (string, error) {
-	sess, err := session.Open(path)
+	canonical, err := session.Resolve(r.dbPath(), path)
+	if err != nil {
+		return "", err
+	}
+	sess, err := session.Open(canonical)
 	if err != nil {
 		return "", err
 	}
@@ -210,18 +205,11 @@ func (r *rotator) ResumeSession(path string) (string, error) {
 	}
 	_ = previous.Close()
 
-	return path, nil
+	return canonical, nil
 }
 
 func (r *rotator) DeleteSession(path string) (string, error) {
-	if r.agent.Session() != nil && r.agent.Session().Path() == path {
-		return "", errors.New("the open session is refused")
-	}
-	if err := os.Remove(path); err != nil {
-		return "", err
-	}
-
-	return path, nil
+	return session.Delete(r.dbPath(), path, r.activeHandle())
 }
 
 func (r *rotator) DeleteSessions() (int, error) { return 0, errors.New("not wired") }
@@ -258,16 +246,16 @@ type rig struct {
 func startRig(t *testing.T, turns [][]provider.Event) *rig {
 	t.Helper()
 
-	return startRigIn(t, t.TempDir(), "session.db", turns)
+	return startRigIn(t, t.TempDir(), turns)
 }
 
-// startRigIn builds a rig on the given directory and session file.
-func startRigIn(t *testing.T, dir, sessionFile string, turns [][]provider.Event) *rig {
+// startRigIn builds a rig on the given project directory.
+func startRigIn(t *testing.T, dir string, turns [][]provider.Event) *rig {
 	t.Helper()
 
-	sess, err := session.Open(filepath.Join(dir, sessionFile))
+	sess, err := session.New(filepath.Join(dir, "project.db"), session.KindMain)
 	if err != nil {
-		t.Fatalf("session.Open() error = %v", err)
+		t.Fatalf("session.New() error = %v", err)
 	}
 	t.Cleanup(func() { _ = sess.Close() })
 
@@ -1294,7 +1282,7 @@ func TestServerLoadAfterReconnect(t *testing.T) {
 		t.Fatalf("prompt error = %+v", got.Error)
 	}
 
-	second := startRigIn(t, dir, "fresh.db", nil)
+	second := startRigIn(t, dir, nil)
 	second.mustInitialize()
 	second.client.send(map[string]any{"jsonrpc": "2.0", "id": "load", "method": methodSessionLoad,
 		"params": map[string]any{"sessionId": sessionID, "cwd": dir}})

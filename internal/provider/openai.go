@@ -226,8 +226,8 @@ func (st *sseStream) handle(line string, send func(Event) bool) handleResult {
 				return lineDone
 			}
 		}
-		if choice.Delta.ReasoningContent != "" {
-			if !send(Event{Type: EventDelta, Thinking: choice.Delta.ReasoningContent}) {
+		if reasoning := choice.Delta.reasoning(); reasoning != "" {
+			if !send(Event{Type: EventDelta, Thinking: reasoning}) {
 				return lineDone
 			}
 		}
@@ -577,6 +577,22 @@ type wireToolFunction struct {
 	Parameters  json.RawMessage `json:"parameters"`
 }
 
+// sseDelta is one streamed fragment of a choice. Endpoints name the reasoning
+// text two ways, so the reader takes the one that arrived.
+type sseDelta struct {
+	Content          string        `json:"content"`
+	ReasoningContent string        `json:"reasoning_content"`
+	Reasoning        string        `json:"reasoning"`
+	ToolCalls        []sseToolCall `json:"tool_calls"`
+}
+
+func (d sseDelta) reasoning() string {
+	if d.ReasoningContent != "" {
+		return d.ReasoningContent
+	}
+	return d.Reasoning
+}
+
 type sseChunk struct {
 	// Error is the failure an endpoint sends inside a stream it opened with
 	// 200: the framing is sound, the payload says the call did not run.
@@ -592,12 +608,8 @@ type sseChunk struct {
 		} `json:"prompt_tokens_details"`
 	} `json:"usage"`
 	Choices []struct {
-		Delta struct {
-			Content          string        `json:"content"`
-			ReasoningContent string        `json:"reasoning_content"`
-			ToolCalls        []sseToolCall `json:"tool_calls"`
-		} `json:"delta"`
-		FinishReason string `json:"finish_reason"`
+		Delta        sseDelta `json:"delta"`
+		FinishReason string   `json:"finish_reason"`
 	} `json:"choices"`
 }
 
@@ -623,7 +635,7 @@ func (st *sseStream) hasToken(chunk sseChunk) bool {
 		return false
 	}
 	delta := chunk.Choices[0].Delta
-	return delta.Content != "" || delta.ReasoningContent != "" || len(delta.ToolCalls) > 0
+	return delta.Content != "" || delta.reasoning() != "" || len(delta.ToolCalls) > 0
 }
 
 // speed turns the measured windows into rates. The prompt the cache served

@@ -31,12 +31,12 @@ type Config struct {
 	Enabled bool
 	// RecallMaxChars bounds one recall response.
 	RecallMaxChars int
-	// IndexEnabled switches the SQLite FTS5 recall index on. Off, recall
-	// keeps the in-memory BM25 path and builds no index file.
+	// IndexEnabled switches the derived SQLite FTS5 recall tables on. Off,
+	// recall keeps the in-memory BM25 path and writes no index rows.
 	IndexEnabled bool
-	// SessionsDir is where the project's session databases live. A cross-session
-	// handle "session:<file>.db#<id>" resolves against it; empty falls back to
-	// the directory of the current session.
+	// SessionsDir is where the project session databases live. A cross-session
+	// handle "session:<database>.db#<session id>#<entry id>" resolves against
+	// it; empty falls back to the directory of the current session.
 	SessionsDir string
 }
 

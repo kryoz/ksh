@@ -133,7 +133,7 @@ func testProject(t *testing.T, ctx context.Context, modelID string, extra ...too
 	if !ok {
 		t.Fatal("catalog.Default() not found")
 	}
-	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
+	sess, err := session.New(filepath.Join(dir, "project.db"), session.KindMain)
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
 	}
@@ -547,6 +547,13 @@ func TestPageShipsTheProjectPicker(t *testing.T) {
 		`<button id="projects">Project</button>`,
 		"function showProjects(",
 		"function projectRow(",
+		`"Проекты в " + data.at`,
+		`"project-search"`,
+		"search.oninput = filter;",
+		"function fuzzyScore(",
+		"function fuzzyProjectScore(",
+		"font-size: 15px; font-weight: 700;",
+		"#modal .body [hidden] { display: none; }",
 		"function upRow(",
 		"function setProject(",
 		"function branchMark(",

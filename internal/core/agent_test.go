@@ -486,7 +486,7 @@ func TestAgentTrySetSessionRefusesARunningTurn(t *testing.T) {
 	}
 	<-gate.entered
 
-	busy, err := session.Open(filepath.Join(dir, "busy.jsonl"))
+	busy, err := session.New(filepath.Join(dir, "busy.db"), session.KindMain)
 	if err != nil {
 		t.Fatalf("session.Open(busy) error = %v", err)
 	}
@@ -502,7 +502,7 @@ func TestAgentTrySetSessionRefusesARunningTurn(t *testing.T) {
 	close(gate.release)
 	collect(t, agent, protocol.EventAgentSettled)
 
-	idle, err := session.Open(filepath.Join(dir, "idle.jsonl"))
+	idle, err := session.New(filepath.Join(dir, "idle.db"), session.KindMain)
 	if err != nil {
 		t.Fatalf("session.Open(idle) error = %v", err)
 	}
@@ -987,7 +987,7 @@ func newAgentWith(t *testing.T, dir string, turns []([]provider.Event), analyze 
 // that scripts the done event or cancels from inside a tool passes its own.
 func wireAgent(t *testing.T, dir string, backend provider.Provider, analyze core.Analyzer, optimize core.Optimizer, extra ...tools.Tool) (*core.Agent, *session.Session) {
 	t.Helper()
-	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
+	sess, err := session.New(filepath.Join(dir, "project.db"), session.KindMain)
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
 	}

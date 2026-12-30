@@ -387,9 +387,19 @@ dialog#modal.wide { max-width: min(1400px, 96vw); max-height: 90vh; }
 dialog#modal[open] { display: flex; flex-direction: column; }
 dialog#modal::backdrop { background: var(--backdrop); }
 #modal .head { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
-#modal .head span { flex: 1; color: var(--accent); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#modal .head span { flex: 1; color: var(--accent); font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #modal .body { flex: 1; min-height: 0; overflow: auto; padding: 4px 12px 12px; }
 #modal h4 { margin: 10px 0 4px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+/* The picker filters its rows with hidden, which loses to the flex display of a row. */
+#modal .body [hidden] { display: none; }
+/* A quick search over the projects the picker shows. */
+.project-search {
+  display: block; width: 100%; box-sizing: border-box; margin: 4px 0 8px;
+  font: 400 12px/1.5 var(--sans); padding: 5px 8px; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+}
+.project-search::placeholder { color: var(--text-muted); }
+.project-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 /* The modal is a review surface: the payload of a call is read line by line, so
    it sits at the density of a code review and not of the transcript. Every block
    of it is a panel: a head that names the block and its size, the text below. */
@@ -5762,7 +5772,8 @@ function forkFrom(entryId) {
 // instead, and the mark on a recent row takes that row out of the list. A window
 // that was opened as a new agent opens on this picker, and its note says so: the
 // server opens a picked directory beside the projects that run, so the pick of a
-// directory is the pick of an agent of this window's own.
+// directory is the pick of an agent of this window's own. The search field
+// narrows the rows already on screen, fuzzy and ranked as the reader types.
 // sectionTitle is a heading over one group of the picker: the recents and the
 // directories of the browsed path each stand under their own.
 function sectionTitle(text) {
@@ -5779,25 +5790,113 @@ function showProjects(path) {
     const dirs = data.dirs || [];
     const body = $("modalBody");
     body.textContent = "";
-    body.appendChild(noteRow(newWindowParam
-      ? "pick a project for this window: the server opens it beside the running ones"
-      : "open project: " + data.root));
+    body.appendChild(noteRow("open project: " + data.root));
+
+    const search = mk("input", "project-search");
+    search.type = "search";
+    search.placeholder = "поиск проектов";
+    search.setAttribute("aria-label", "поиск проектов");
+    search.autocomplete = "off";
+    search.spellcheck = false;
+    search.disabled = !recent.length && !dirs.length;
+    body.appendChild(search);
+
+    const groups = [];
+    const addGroup = (title) => {
+      const box = mk("div", "project-group");
+      const head = sectionTitle(title);
+      box.appendChild(head);
+      body.appendChild(box);
+      const group = { box: box, head: head, rows: [] };
+      groups.push(group);
+      return group;
+    };
+    let order = 0;
+    const addRow = (group, row, name, rowPath) => {
+      row.projectOrder = order++;
+      if (name !== undefined) {
+        row.projectName = name;
+        row.projectPath = rowPath;
+      }
+      group.rows.push(row);
+      group.box.appendChild(row);
+    };
+
     if (recent.length) {
-      body.appendChild(sectionTitle("recent"));
-      recent.forEach((ref) => body.appendChild(
-        projectRow(ref.path, ref.name, ref.name + (ref.active ? " (open)" : (ref.exists ? "" : " (missing)")), ref.active, data.at, true)));
+      const group = addGroup("recent");
+      recent.forEach((ref) => addRow(group,
+        projectRow(ref.path, ref.name, ref.name + (ref.active ? " (open)" : (ref.exists ? "" : " (missing)")), ref.active, data.at, true),
+        ref.name, ref.path));
     }
-    body.appendChild(sectionTitle("directories in " + data.at));
-    if (data.parent) body.appendChild(upRow(data.parent));
-    dirs.forEach((dir) => body.appendChild(
-      projectRow(dir.path, dir.name, dir.project ? "project" : "", false, data.at)));
-    if (!dirs.length && !recent.length) {
-      body.appendChild(noteRow("no directories to pick here"));
-    }
-    $("modalTitle").textContent = "projects in " + data.at;
+    const dirGroup = addGroup("directories in " + data.at);
+    if (data.parent) addRow(dirGroup, upRow(data.parent));
+    dirs.forEach((dir) => addRow(dirGroup,
+      projectRow(dir.path, dir.name, dir.project ? "project" : "", false, data.at),
+      dir.name, dir.path));
+
+    const empty = noteRow("");
+    body.appendChild(empty);
+    const filter = () => {
+      const query = search.value.trim();
+      let visible = 0;
+      for (const group of groups) {
+        const matches = [];
+        for (const row of group.rows) {
+          // A row without a name is the way back up, not a project to search.
+          const score = row.projectName === undefined
+            ? (query ? -1 : 0)
+            : fuzzyProjectScore(row.projectName, row.projectPath, query);
+          row.hidden = score < 0;
+          if (score >= 0) matches.push({ row: row, score: score });
+        }
+        group.head.hidden = !matches.length;
+        matches.sort((a, b) => b.score - a.score || a.row.projectOrder - b.row.projectOrder);
+        matches.forEach((item) => group.box.appendChild(item.row));
+        visible += matches.length;
+      }
+      empty.textContent = query ? "ничего не найдено" : "no directories to pick here";
+      empty.hidden = query ? visible > 0 : (recent.length || dirs.length) > 0;
+    };
+    search.oninput = filter;
+    filter();
+
+    $("modalTitle").textContent = "Проекты в " + data.at;
     $("sessionsDeleteAll").hidden = true;
     $("modal").showModal();
+    if (!search.disabled) search.focus();
   });
+}
+
+// fuzzyScore ranks a subsequence match of query in text: an exact substring,
+// a word start and adjacent hits score higher; -1 means there is no match.
+function fuzzyScore(text, query) {
+  const hay = String(text || "").toLowerCase();
+  const needle = query.toLowerCase();
+  if (!needle) return 0;
+  const exact = hay.indexOf(needle);
+  if (exact >= 0) return 100 - Math.min(exact, 50) + (exact === 0 ? 20 : 0);
+  let at = 0;
+  let prev = -2;
+  let score = 20;
+  for (const ch of needle) {
+    const pos = hay.indexOf(ch, at);
+    if (pos < 0) return -1;
+    if (pos === prev + 1) score += 6;
+    if (pos === 0 || /[\s\/._-]/.test(hay.charAt(pos - 1))) score += 8;
+    score -= pos - at;
+    prev = pos;
+    at = pos + 1;
+  }
+  return score;
+}
+
+// fuzzyProjectScore prefers a match in the name over one deep in the full path.
+function fuzzyProjectScore(name, path, query) {
+  if (!query) return 0;
+  const inName = fuzzyScore(name, query);
+  const inPath = fuzzyScore(path, query);
+  if (inName < 0 && inPath < 0) return -1;
+  return Math.max(inName < 0 ? -1 : inName + 20, inPath);
 }
 
 // projectRow is one pickable directory: its title is the name to read, its facts

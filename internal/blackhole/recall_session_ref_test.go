@@ -12,9 +12,10 @@ import (
 
 func TestRecallBySessionRef(t *testing.T) {
 	dir := t.TempDir()
-	old, err := session.Open(filepath.Join(dir, "old.db"))
+	dbPath := filepath.Join(dir, "project.db")
+	old, err := session.New(dbPath, session.KindMain)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	entry, err := old.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "previous session fact"})
 	if err != nil {
@@ -22,14 +23,15 @@ func TestRecallBySessionRef(t *testing.T) {
 	}
 	_ = old.Close()
 
-	current, err := session.Open(filepath.Join(dir, "current.db"))
+	current, err := session.New(dbPath, session.KindMain)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	defer func() { _ = current.Close() }()
 
 	feature := blackhole.New(blackhole.DefaultConfig(), func() *session.Session { return current })
-	got, err := feature.Recall(blackhole.Query{Text: "session:old.db#" + entry.ID})
+	ref := filepath.Base(old.DBPath()) + "#" + old.ID() + "#" + entry.ID
+	got, err := feature.Recall(blackhole.Query{Text: "session:" + ref})
 	if err != nil {
 		t.Fatalf("Recall() error = %v", err)
 	}

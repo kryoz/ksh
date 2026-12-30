@@ -58,11 +58,16 @@ Read the map before a change that spans packages.
    (abort, broken stream, `finish_reason: length`) still records a result
    for every tool call the model asked for; `Session.Messages()` repairs
    the model-visible copy of files written before that rule. The store is
-   SQLite (`.db`, WAL), append-only by INSERT, `Session` is mutex-guarded,
-   and a session file is swapped only while no turn runs
-   (`Agent.TrySetProject`). A custom entry (`entry`) is harness state, not
-   a message: the todo list appends one snapshot per commit, and the newest
-   on the active branch is what a resume restores.
+   one SQLite database per project (`~/.ksh/sessions/<prefix>.db`, WAL,
+   busy timeout, tables `sessions` + `entries`), append-only by INSERT,
+   `Session` is mutex-guarded, and a session is addressed by the handle
+   `<db>#<id>` (`session_path`). Child runs and the advisor write rows with
+   their own `kind` in the same database; the derived recall tables live
+   there too. A session is swapped only while no turn runs
+   (`Agent.TrySetProject`). Legacy per-session files of all projects are folded
+   only by `ksh sessions migrate`, never lazily by a run. A custom entry (`entry`)
+   is harness state, not a message: the todo list appends one snapshot per
+   commit, and the newest on the active branch is what a resume restores.
 4. Anchor edits are exact-address only: no fuzzy matching. A stale anchor is
    `E_STALE_ANCHOR`, an unshown range is `E_RANGE_STALE`; served text is the
    right to edit, and `insert` enforces it like `edit`. A 1-based line number
@@ -146,8 +151,9 @@ change must obey:
   and web (`--paranoid`, `permission_request`/`answer_permission`, per
   project) gates. Build options (`ToolDecorator`, `ExtraMCP`, `ModelID`,
   `LenientVars`) live on `app.App` and every reopen rebuilds with them. A
-  session id is an opaque hash of its session file path, stable across
-  connections. Slash commands are not executed over ACP.
+  session id is an opaque hash of its session handle (or of a legacy file
+  path it was migrated from), stable across connections. Slash commands are
+  not executed over ACP.
 
 ## Conventions
 
@@ -200,6 +206,12 @@ The key-by-key reference - where a key is read, its default, its env switch - is
 - Embeddings assume TEI (OpenAI-compatible `/v1/embeddings`). Memory runs on
   words alone when no endpoint answers; no build, test or start path may
   require one.
+- Project memory reaches the prompt through two channels only: the pinned
+  session snapshot (`core.md`, plus all fresh active notes when they fit
+  `memory.recall.staticFullMaxTokens`) and the `memory_search` tool. No
+  per-turn automatic injection by default: `delta` is an explicit opt-in.
+  Stale notes stay out of the pinned snapshot; `memory_search` reports their
+  current marks.
 - `internal/probe` is a scratch main for prompt preview, not a shipped command.
 
 ## Scope rules
@@ -212,8 +224,10 @@ The key-by-key reference - where a key is read, its default, its env switch - is
 - No extension API (stage M3): no `internal/ext`, no event bus. A feature
   that changes what a tool returns is a built-in gated by config (rtk,
   blackhole, skills); a project integration is an MCP server.
-- No DB, no migrations, no public API contracts here: the only public contract is the
-  JSONL protocol, and changing its records is a breaking change.
+- Storage stays the project SQLite session database and derived indexes; no
+  other DB or migration framework. The public contracts are the JSONL protocol
+  and ACP v1; changing their records is a breaking change. Legacy session files
+  of all projects are folded only by `ksh sessions migrate`, never lazily by a run.
 - Advisor (`internal/advisor`, detail in `docs/ADVISOR.md`) is a long-lived
   watcher, not a `child.Runner`: it reviews the transcript delta after each
   turn through `core.Agent.OnTurnEnd`, reports only via `advise`, and

@@ -16,9 +16,11 @@ func TestGateSessionRefShape(t *testing.T) {
 		wantViolation bool
 	}{
 		{name: "empty", ref: "", wantViolation: false},
-		{name: "entry id", ref: "proj-20260101-120000.000.db#1700000000000000000-abc123", wantViolation: false},
+		{name: "canonical", ref: "project.db#1700000000000000000-abc123#1700000000000000000-def456", wantViolation: false},
+		{name: "legacy entry id", ref: "proj-20260101-120000.000.db#1700000000000000000-abc123", wantViolation: false},
 		{name: "no hash", ref: "proj.db", wantViolation: true},
-		{name: "numeric handle", ref: "proj.db#12", wantViolation: true},
+		{name: "numeric handle", ref: "project.db#1700000000000000000-abc123#12", wantViolation: true},
+		{name: "missing session id", ref: "project.db##1700000000000000000-abc123", wantViolation: true},
 		{name: "path", ref: "sessions/proj.db#1700000000000000000-abc123", wantViolation: true},
 		{name: "jsonl", ref: "proj.jsonl#1700000000000000000-abc123", wantViolation: true},
 	} {
@@ -42,9 +44,9 @@ func TestGateSessionRefShape(t *testing.T) {
 // the ids the session store actually writes, so the two cannot drift apart.
 func TestEntryIDPatternMatchesSessionIDs(t *testing.T) {
 	dir := t.TempDir()
-	sess, err := session.Open(filepath.Join(dir, "proj.db"))
+	sess, err := session.New(filepath.Join(dir, "proj.db"), session.KindMain)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	entry, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "fact"})
 	if err != nil {
@@ -54,6 +56,9 @@ func TestEntryIDPatternMatchesSessionIDs(t *testing.T) {
 
 	if !entryIDPattern.MatchString(entry.ID) {
 		t.Fatalf("entry id %q does not match entryIDPattern", entry.ID)
+	}
+	if !entryIDPattern.MatchString(sess.ID()) {
+		t.Fatalf("session id %q does not match entryIDPattern", sess.ID())
 	}
 }
 
@@ -66,7 +71,7 @@ func TestRecordSessionRefRoundTrip(t *testing.T) {
 		Type:       TypeDecision,
 		Status:     StatusActive,
 		Origin:     OriginAgent,
-		SessionRef: "proj-20260101-120000.000.db#1700000000000000000-abc123",
+		SessionRef: "project.db#1700000000000000000-abc123#1700000000000000000-def456",
 	}
 	data, err := Render(r)
 	if err != nil {

@@ -78,6 +78,47 @@ func TestAppSkillsReportsTheCatalog(t *testing.T) {
 	}
 }
 
+// TestAppNewSessionReadsSkillsAgain pins that a skill added while a client runs
+// stays out of the open conversation and joins the catalog of the next session.
+func TestAppNewSessionReadsSkillsAgain(t *testing.T) {
+	isolateGlobalConfig(t)
+	root := t.TempDir()
+	writeProject(t, root, "demo")
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+	compiledSystem(t, application)
+
+	skillDir := filepath.Join(root, ".ksh", "skills", "fresh")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	body := "---\nname: fresh\ndescription: Fresh skill\n---\n\nDo it.\n"
+	if err := os.WriteFile(filepath.Join(skillDir, skills.FileName), []byte(body), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	if strings.Contains(skillsText(t, application, ""), "fresh [project]") {
+		t.Fatal("the new skill is in force before the rotation, want the rotation to bring it in")
+	}
+	if _, err := application.NewSession(); err != nil {
+		t.Fatalf("NewSession() error = %v", err)
+	}
+	if !strings.Contains(skillsText(t, application, ""), "fresh [project]") {
+		t.Fatalf("catalog after NewSession has no fresh skill:\n%s", skillsText(t, application, ""))
+	}
+	plan, err := application.Agent.Compiler().Compile(nil, nil, "")
+	if err != nil {
+		t.Fatalf("Compile() error = %v", err)
+	}
+	if !strings.Contains(plan.System, "fresh [project]") {
+		t.Fatal("the prompt after NewSession carries no fresh skill")
+	}
+}
+
 // skillsReport runs the skills command of the app and returns the whole report.
 func skillsReport(t *testing.T, application *app.App, name string) protocol.SkillsReport {
 	t.Helper()

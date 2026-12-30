@@ -11,31 +11,34 @@ import (
 
 func TestResolveSessionRefNumeric(t *testing.T) {
 	dir := t.TempDir()
-	sess, err := session.Open(filepath.Join(dir, "old.db"))
+	dbPath := filepath.Join(dir, "project.db")
+	sess, err := session.New(dbPath, session.KindMain)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		t.Fatalf("New() error = %v", err)
 	}
 	entry, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "fact"})
 	if err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
 	}
+	sessID := sess.ID()
 	_ = sess.Close()
 
 	src := memorySource{sessionsDir: dir}
-	got, err := src.resolveSessionRef("old.db#1")
+	canonical := "project.db#" + sessID + "#" + entry.ID
+	got, err := src.resolveSessionRef("project.db#" + sessID + "#1")
 	if err != nil {
 		t.Fatalf("resolveSessionRef() error = %v", err)
 	}
-	if got != "old.db#"+entry.ID {
-		t.Fatalf("resolveSessionRef() = %q, want %q", got, "old.db#"+entry.ID)
+	if got != canonical {
+		t.Fatalf("resolveSessionRef() = %q, want %q", got, canonical)
 	}
-	if _, err := src.resolveSessionRef("old.db#2"); err == nil {
-		t.Fatal("resolveSessionRef(old.db#2) = nil error, want no entry")
+	if _, err := src.resolveSessionRef("project.db#" + sessID + "#2"); err == nil {
+		t.Fatal("resolveSessionRef(index 2) = nil error, want no entry")
 	}
-	if _, err := src.resolveSessionRef("old.db#" + entry.ID); err != nil {
-		t.Fatalf("resolveSessionRef by id error = %v", err)
+	if got, err := src.resolveSessionRef("project.db#" + sessID + "#" + entry.ID); err != nil || got != canonical {
+		t.Fatalf("resolveSessionRef by id = %q, %v, want %q", got, err, canonical)
 	}
-	if _, err := src.resolveSessionRef("old.db#1700000000000000000-abc123"); err == nil || !strings.Contains(err.Error(), "no entry") {
+	if _, err := src.resolveSessionRef("project.db#" + sessID + "#1700000000000000000-abc123"); err == nil || !strings.Contains(err.Error(), "no entry") {
 		t.Fatalf("resolveSessionRef unknown id error = %v, want no entry", err)
 	}
 }

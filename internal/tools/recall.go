@@ -33,7 +33,7 @@ func (t *Recall) Description() string {
 		"Free text is ranked, a pattern is honored. #N expands one entry; #N:text pages a stored message body " +
 		"and #N:path the file content a write stored, each with :offset, :offset:limit or :full. " +
 		"mode:file searches written file content only, mode:touched aggregates the files by path, " +
-		"mode:sessions searches every session of the project family (hits are labeled with the session file). " +
+		"mode:sessions searches every session of the project database (hits are labeled with the session handle). " +
 		"page:N walks the results. The response is bounded: the marker that names the omitted part says how to continue."
 }
 

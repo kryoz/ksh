@@ -62,7 +62,7 @@ func newRootCommand() *cobra.Command {
 	}
 	root.PersistentFlags().StringVar(&c.root, "root", ".", "project root directory")
 	root.PersistentFlags().StringVar(&c.model, "model", "", "model id from models.json")
-	root.PersistentFlags().StringVar(&c.session, "session", "", "open this session JSONL file instead of a new one")
+	root.PersistentFlags().StringVar(&c.session, "session", "", "open this session handle or legacy session file instead of a new one")
 	root.PersistentFlags().BoolVar(&c.cont, "continue", false, "continue the most recent session of this project")
 	root.PersistentFlags().BoolVar(&c.lenient, "lenient-vars", false, "leave unresolved template variables as literals")
 
@@ -76,6 +76,7 @@ func newRootCommand() *cobra.Command {
 		c.codexLoginCommand(),
 		c.memoryCommand(),
 		c.acpCommand(),
+		c.sessionsCommand(),
 	)
 
 	// Runtime failures are operational, not usage mistakes: printing the

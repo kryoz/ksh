@@ -111,19 +111,19 @@ type RecallMode string
 
 // The recall modes.
 const (
-	// ModeDelta searches on every turn and injects only the records the
-	// session has not seen yet.
+	// ModeDelta is the opt-in per-turn injection: every turn searches and
+	// carries only the records the session has not seen yet.
 	ModeDelta RecallMode = "delta"
 	// ModeStaticFull puts the whole memory into the system prompt once per
-	// session and skips the per-turn search. A memory above the size limit
-	// falls back to the delta mode.
+	// session and skips the per-turn search. A memory above its limit falls
+	// back to the core-only snapshot, with memory_search as the read path.
 	ModeStaticFull RecallMode = "static_full"
 )
 
 // RecallConfig is the budget of one injection and of a session of them.
 type RecallConfig struct {
-	// Mode is delta or static_full. A static_full memory that outgrows its
-	// size limit runs as delta.
+	// Mode is static_full by default, with a tool-only fallback, or delta for
+	// per-turn injection on explicit request.
 	Mode RecallMode
 	// BudgetTokens is the size the block of one turn may reach.
 	BudgetTokens int
@@ -151,7 +151,7 @@ func DefaultConfig() Config {
 		Enabled: true,
 		Root:    ".ksh/memory",
 		Recall: RecallConfig{
-			Mode:                ModeDelta,
+			Mode:                ModeStaticFull,
 			BudgetTokens:        1000,
 			MaxHits:             5,
 			SessionBudgetTokens: 6000,

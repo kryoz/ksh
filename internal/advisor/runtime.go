@@ -3,7 +3,6 @@ package advisor
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -26,9 +25,6 @@ type Options struct {
 	// resolve the ADVISOR.md role file and WATCHDOG.md.
 	GlobalDir  string
 	ProjectDir string
-	// SessionsDir is where the advisor session files live: the advisor
-	// directory beside the parent session file.
-	SessionsDir string
 	// Provider is the backend of the advisor model. Nil uses provider.For
 	// on the advisor model.
 	Provider provider.Provider
@@ -118,9 +114,14 @@ func New(parent *core.Agent, cfg Config, opts Options, model provider.Model) (*R
 	}
 	// The advisor session is append-only like any other, so it grows without
 	// bound over a long-lived project. The ceiling is a fresh /advisor off/on
-	// cycle, which starts a new session file; a real fix folds the old history
-	// the way the blackhole compactor does for the parent.
-	sess, err := session.Open(sessionPath(opts.SessionsDir, parent.Session().Path()))
+	// cycle, which starts a new session; a real fix folds the old history the
+	// way the blackhole compactor does for the parent.
+	parentSession := parent.Session()
+	if parentSession == nil {
+		return nil, fmt.Errorf("the advisor has no parent session")
+	}
+	handle := session.Handle(parentSession.DBPath(), parentSession.ID()+"-advisor")
+	sess, err := session.OpenOrNew(handle, session.KindAdvisor)
 	if err != nil {
 		return nil, err
 	}
@@ -155,18 +156,6 @@ func New(parent *core.Agent, cfg Config, opts Options, model provider.Model) (*R
 	r.done = make(chan struct{})
 	go r.watch(ctx)
 	return r, nil
-}
-
-// sessionPath names the advisor session file beside the parent session: the
-// parent stem with an -advisor suffix, in the advisor directory of the
-// sessions family.
-func sessionPath(sessionsDir, parentPath string) string {
-	base := filepath.Base(parentPath)
-	stem := strings.TrimSuffix(strings.TrimSuffix(base, ".db"), ".jsonl")
-	if sessionsDir == "" {
-		sessionsDir = filepath.Dir(parentPath)
-	}
-	return filepath.Join(sessionsDir, "advisor", stem+"-advisor.db")
 }
 
 // registry builds the read-only tool list of the advisor agent from the

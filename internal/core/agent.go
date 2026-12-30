@@ -255,7 +255,7 @@ func (a *Agent) State() State {
 		Model:       a.cfg.Model.ID,
 		Effort:      a.cfg.Model.ReasoningEffort,
 		Project:     projectName(a.cfg.Compiler),
-		SessionPath: a.cfg.Session.Path(),
+		SessionPath: a.cfg.Session.Handle(),
 		Running:     a.running,
 		Steer:       len(a.steers),
 		FollowUp:    len(a.followUps),

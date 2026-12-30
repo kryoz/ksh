@@ -379,9 +379,19 @@ dialog#modal.wide { max-width: min(1400px, 96vw); max-height: 90vh; }
 dialog#modal[open] { display: flex; flex-direction: column; }
 dialog#modal::backdrop { background: var(--backdrop); }
 #modal .head { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
-#modal .head span { flex: 1; color: var(--accent); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#modal .head span { flex: 1; color: var(--accent); font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #modal .body { flex: 1; min-height: 0; overflow: auto; padding: 4px 12px 12px; }
 #modal h4 { margin: 10px 0 4px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+/* The picker filters its rows with hidden, which loses to the flex display of a row. */
+#modal .body [hidden] { display: none; }
+/* A quick search over the projects the picker shows. */
+.project-search {
+  display: block; width: 100%; box-sizing: border-box; margin: 4px 0 8px;
+  font: 400 12px/1.5 var(--sans); padding: 5px 8px; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+}
+.project-search::placeholder { color: var(--text-muted); }
+.project-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 /* The modal is a review surface: the payload of a call is read line by line, so
    it sits at the density of a code review and not of the transcript. Every block
    of it is a panel: a head that names the block and its size, the text below. */

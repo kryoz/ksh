@@ -27,13 +27,12 @@ func (p *project) startAdvisor(agent *core.Agent, analyzer core.Analyzer) (*advi
 		return nil, fmt.Errorf("advisor model %q is not in the catalog", cfg.Model)
 	}
 	rt, err := advisor.New(agent, cfg, advisor.Options{
-		Root:        p.root,
-		GlobalDir:   p.globalDir,
-		ProjectDir:  p.projectDir,
-		SessionsDir: sessionsDir(p.globalDir),
-		Analyze:     analyzer,
-		Optimize:    p.optimizer,
-		Env:         p.env,
+		Root:       p.root,
+		GlobalDir:  p.globalDir,
+		ProjectDir: p.projectDir,
+		Analyze:    analyzer,
+		Optimize:   p.optimizer,
+		Env:        p.env,
 	}, model)
 	if err != nil {
 		return nil, err
@@ -104,13 +103,12 @@ func (a *App) advisorOn(proj *project, modelOverride string) (json.RawMessage, e
 	proj.advisorConfig.Enabled = true
 	model, _ := proj.catalog.Get(cfg.Model)
 	rt, err := advisor.New(a.Agent, saved, advisor.Options{
-		Root:        proj.root,
-		GlobalDir:   proj.globalDir,
-		ProjectDir:  proj.projectDir,
-		SessionsDir: sessionsDir(proj.globalDir),
-		Analyze:     a.analyzer,
-		Optimize:    proj.optimizer,
-		Env:         proj.env,
+		Root:       proj.root,
+		GlobalDir:  proj.globalDir,
+		ProjectDir: proj.projectDir,
+		Analyze:    a.analyzer,
+		Optimize:   proj.optimizer,
+		Env:        proj.env,
 	}, model)
 	if err != nil {
 		proj.advisorConfig.Enabled = false
@@ -247,13 +245,12 @@ func (a *App) SetAdvisor(params protocol.AdvisorParams) (json.RawMessage, error)
 	if enabled {
 		modelEntry, _ := proj.catalog.Get(cfg.Model)
 		rt, err := advisor.New(a.Agent, cfg, advisor.Options{
-			Root:        proj.root,
-			GlobalDir:   proj.globalDir,
-			ProjectDir:  proj.projectDir,
-			SessionsDir: sessionsDir(proj.globalDir),
-			Analyze:     a.analyzer,
-			Optimize:    proj.optimizer,
-			Env:         proj.env,
+			Root:       proj.root,
+			GlobalDir:  proj.globalDir,
+			ProjectDir: proj.projectDir,
+			Analyze:    a.analyzer,
+			Optimize:   proj.optimizer,
+			Env:        proj.env,
 		}, modelEntry)
 		if err != nil {
 			_ = config.WriteAdvisorEnabled(path, prev.Enabled)

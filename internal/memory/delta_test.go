@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -182,17 +184,15 @@ func TestSessionEndReportsAndResets(t *testing.T) {
 	}
 }
 
-// TestStaticFullSnapshotCarriesEveryNote pins the static_full mode: the
-// snapshot of a small memory carries the core and every note in full, the
-// turns carry nothing, and a memory above its limit falls back to the delta
-// mode.
+// TestStaticFullSnapshotCarriesEveryNote pins the static_full mode, the
+// default: the snapshot of a small memory carries the core and every note in
+// full, and the turns carry nothing.
 func TestStaticFullSnapshotCarriesEveryNote(t *testing.T) {
 	service, _ := serviceOf(t, "Ядро проекта.",
 		gotcha("gotcha-redis-ttl", "Кеш Redis", "Записи кеша истекают."),
 		decision("decision-migrations-immutable", "Миграции", "Применённые миграции не редактируем."),
 	)
 	service.cfg.Recall.Mode = ModeStaticFull
-
 	snapshot, err := service.Snapshot(context.Background())
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
@@ -212,10 +212,10 @@ func TestStaticFullSnapshotCarriesEveryNote(t *testing.T) {
 	}
 }
 
-// TestStaticFullFallsBackToDelta pins the fallback: a memory above its size
-// limit gets the core-only snapshot of the delta mode, and the search answers
-// per turn again.
-func TestStaticFullFallsBackToDelta(t *testing.T) {
+// TestStaticFullFallsBackToToolOnly pins the fallback: a memory above its
+// size limit gets the core-only snapshot, and memory_search is the read path:
+// the turns carry no injection.
+func TestStaticFullFallsBackToToolOnly(t *testing.T) {
 	service, _ := serviceOf(t, "Ядро проекта.",
 		gotcha("gotcha-redis-ttl", "Кеш Redis", "Записи кеша истекают."))
 	service.cfg.Recall.Mode = ModeStaticFull
@@ -236,7 +236,72 @@ func TestStaticFullFallsBackToDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeforeTurn: %v", err)
 	}
-	if !strings.Contains(block, "gotcha-redis-ttl") {
-		t.Fatalf("the fallback does not search:\n%s", block)
+	if block != "" {
+		t.Fatalf("the tool-only fallback injected into the turn:\n%s", block)
+	}
+}
+
+// TestStaticFullSnapshotDropsAStaleNote pins the stale rule of the pinned
+// snapshot: a note whose source moved is out of the block the session carries,
+// and the tool answers for it with the current mark.
+func TestStaticFullSnapshotDropsAStaleNote(t *testing.T) {
+	service, root := reviewService(t)
+	service.cfg.Recall.Mode = ModeStaticFull
+	if err := os.MkdirAll(filepath.Join(root, ".ksh", "memory"), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "memory", "core.md"), []byte("Ядро проекта.\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	source := filepath.Join(root, "db", "0001_init.sql")
+	if err := os.MkdirAll(filepath.Dir(source), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(source, []byte("create table t;\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	proposal := goodProposal()
+	proposal.Type = TypeConvention
+	proposal.Sources = []Source{{Path: "db/0001_init.sql"}}
+	record, violations, err := service.Remember(context.Background(), proposal)
+	if err != nil {
+		t.Fatalf("Remember: %v", err)
+	}
+	if len(violations) != 0 {
+		t.Fatalf("Remember violations = %+v", violations)
+	}
+
+	snapshot, err := service.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if !strings.Contains(snapshot, record.ID) {
+		t.Fatalf("the snapshot lost a fresh note:\n%s", snapshot)
+	}
+
+	if err := os.WriteFile(source, []byte("create table t; -- изменено\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	service.SessionEnd()
+	snapshot, err = service.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if !strings.Contains(snapshot, "Ядро проекта") {
+		t.Fatalf("the snapshot lost the core:\n%s", snapshot)
+	}
+	if strings.Contains(snapshot, record.ID) {
+		t.Fatalf("the snapshot carried a stale note:\n%s", snapshot)
+	}
+	// The tool reports the note with its current mark.
+	hits, err := service.Search(context.Background(), "миграции", Filter{})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("Search = %+v, want the one note", hits)
+	}
+	if hits[0].Stale == "" {
+		t.Fatalf("Search = %+v, want the note with its stale mark", hits)
 	}
 }

@@ -34,7 +34,7 @@ func TestNewSessionRecordsItsModel(t *testing.T) {
 	if got := first.Model().ID; got != "other" {
 		t.Fatalf("the new session runs %q, want the carried other", got)
 	}
-	path := first.Session().Path()
+	path := first.Session().Handle()
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}

@@ -1109,6 +1109,7 @@ func (s *Server) listSessions(ctx context.Context, req request) {
 // sessionSummary is one row of the list_sessions answer.
 type sessionSummary struct {
 	Path       string    `json:"path"`
+	LegacyPath string    `json:"legacy_path,omitempty"`
 	FirstText  string    `json:"first_text,omitempty"`
 	ModifiedAt time.Time `json:"modified_at"`
 	Messages   int       `json:"messages"`
@@ -1388,7 +1389,8 @@ func (s *Server) resolveSessionPath(ctx context.Context, id string) (string, *rp
 		return "", newError(codeInternal, "reading the sessions of the project: "+err.Error())
 	}
 	for _, summary := range page.Sessions {
-		if sessionIDForPath(summary.Path) == id {
+		if sessionIDForPath(summary.Path) == id ||
+			(summary.LegacyPath != "" && sessionIDForPath(summary.LegacyPath) == id) {
 			s.mu.Lock()
 			s.sessions[id] = summary.Path
 			s.mu.Unlock()

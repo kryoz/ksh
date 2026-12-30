@@ -50,6 +50,18 @@ func TestOpenAIStream(t *testing.T) {
 			},
 		},
 		{
+			name: "reasoning field of the newer vllm dialect",
+			body: sseBody(
+				`{"choices":[{"delta":{"reasoning":"think"}}]}`,
+				`{"choices":[{"delta":{"content":"answer"}}]}`,
+			),
+			want: []provider.Event{
+				{Type: provider.EventDelta, Thinking: "think"},
+				{Type: provider.EventDelta, Text: "answer"},
+				{Type: provider.EventDone},
+			},
+		},
+		{
 			name: "tool call fragments assemble into one call",
 			body: sseBody(
 				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{\"pa"}}]}}]}`,

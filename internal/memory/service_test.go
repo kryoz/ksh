@@ -36,6 +36,7 @@ func serviceOf(t *testing.T, core string, records ...Record) (*Service, string) 
 	t.Cleanup(func() { _ = index.Close() })
 
 	cfg := DefaultConfig()
+	cfg.Recall.Mode = ModeDelta
 	service := NewService(cfg, store, index, NewGate(cfg.Gate, t.TempDir()), obs.NewCounters(), t.TempDir())
 
 	if err := service.Reindex(context.Background()); err != nil {
@@ -149,6 +150,7 @@ func TestServiceBeforeTurnGoesOnAfterTheTimeout(t *testing.T) {
 	t.Cleanup(func() { _ = index.Close() })
 
 	cfg := DefaultConfig()
+	cfg.Recall.Mode = ModeDelta
 	cfg.Recall.Timeout = time.Millisecond
 	service := NewService(cfg, store, slowIndex{FTSIndex: index}, NewGate(cfg.Gate, t.TempDir()), obs.NewCounters(), t.TempDir())
 

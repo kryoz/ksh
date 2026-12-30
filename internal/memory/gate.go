@@ -395,17 +395,17 @@ func (g *RuleGate) checkLanguage(p Proposal) []Violation {
 // suffix newID writes. A session_ref naming anything else is not an entry.
 var entryIDPattern = regexp.MustCompile(`^[0-9]+-[0-9a-f]+$`)
 
-// checkSessionRef refuses a session_ref that is not "<session file>.db#<entry id>".
-// Existence is checked by the caller that knows the session directory; the Gate
-// only guards the shape, so a hand-written record is refused the same way.
+// checkSessionRef refuses a session_ref that is not
+// "<database>.db#<session id>#<entry id>" or the legacy
+// "<session file>.db#<entry id>". Existence is checked by the caller that
+// knows the session database; the Gate only guards the shape, so a hand-written
+// record is refused the same way.
 func (g *RuleGate) checkSessionRef(p Proposal) []Violation {
 	ref := strings.TrimSpace(p.SessionRef)
 	if ref == "" {
 		return nil
 	}
-	file, id, found := strings.Cut(ref, "#")
-	if !found || id == "" || strings.Contains(file, "/") || strings.Contains(file, "\\") ||
-		!strings.HasSuffix(file, ".db") || !entryIDPattern.MatchString(id) {
+	if !validSessionRef(ref) {
 		return []Violation{{
 			Field:   "session_ref",
 			Rule:    RuleSessionRef,
@@ -413,6 +413,25 @@ func (g *RuleGate) checkSessionRef(p Proposal) []Violation {
 		}}
 	}
 	return nil
+}
+
+func validSessionRef(ref string) bool {
+	parts := strings.Split(ref, "#")
+	if len(parts) != 2 && len(parts) != 3 {
+		return false
+	}
+	file := parts[0]
+	if file == "" || strings.ContainsAny(file, `/\`) || !strings.HasSuffix(file, ".db") {
+		return false
+	}
+	if len(parts) == 3 {
+		sessionID := parts[1]
+		if sessionID == "" || strings.ContainsAny(sessionID, `/\#`) {
+			return false
+		}
+	}
+
+	return entryIDPattern.MatchString(parts[len(parts)-1])
 }
 
 // resolveSource joins a repository-relative path onto the project root and

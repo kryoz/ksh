@@ -69,10 +69,8 @@ type Service struct {
 	// never injected again, unless its mark changed - that is new
 	// information the model has to see.
 	seen map[string]string
-	// snapshot is the system prompt block of the session, built once: the
-	// static_full mode decides here whether the session searches at all.
+	// snapshot is the system prompt block of the session, built once.
 	snapshot    string
-	staticFull  bool
 	snapshotSet bool
 	// sessionTokens is what the session injected so far, against the
 	// session budget; injectedAny marks the first injection, compacted a
@@ -122,13 +120,21 @@ func (s *Service) Config() Config {
 	return s.cfg
 }
 
-// Search returns the records that match a query, best first.
+// Search returns the records that match a query, best first. Each hit carries
+// the current stale mark, checked against the disk the way a recall checks it.
 func (s *Service) Search(ctx context.Context, q string, f Filter) ([]Hit, error) {
 	if f.Tier == "" {
 		f.Tier = TierNotes
 	}
+	hits, err := s.index.Search(ctx, q, f, s.cfg.Recall.MaxHits)
+	if err != nil {
+		return nil, err
+	}
+	// The static_full mode has no per-turn recall, so the tool is the only
+	// path that refreshes a mark mid-session.
+	_ = s.stale.CheckHits(ctx, hits)
 
-	return s.index.Search(ctx, q, f, s.cfg.Recall.MaxHits)
+	return hits, nil
 }
 
 // Browse returns the notes a screen shows: every record that matches the filter
@@ -519,22 +525,16 @@ func (s *Service) Used(via string) {
 	s.rec.Used(via)
 }
 
-// BeforeTurn builds the block a turn carries of the memory. It never blocks the
-// turn for longer than the recall timeout: a turn that waits goes without the
-// memory rather than without an answer.
+// BeforeTurn builds the block a turn carries of the memory. The static_full
+// mode carries the memory in the system prompt and searches no further; delta
+// is opt-in, and never waits longer than the recall timeout for a block.
 func (s *Service) BeforeTurn(ctx context.Context, turnID, userMsg string) (string, error) {
 	if s.cfg.Recall.Mode == ModeStaticFull {
-		// The snapshot in the system prompt carries the whole memory of the
-		// session; a per-turn search would only repeat what is already
-		// there. A memory above its limit runs as delta, and the search
-		// answers per turn.
-		_, static, err := s.sessionSnapshot(ctx)
-		if err != nil {
-			return "", err
-		}
-		if static {
-			return "", nil
-		}
+		// The snapshot is the pinned read path, built once: ensure it is
+		// ready, then the turn carries nothing.
+		_, err := s.sessionSnapshot(ctx)
+
+		return "", err
 	}
 
 	started := time.Now()
@@ -1316,58 +1316,71 @@ func (s *Service) SessionEnd() {
 	s.compacted = false
 	s.injected = map[string]*turnInjection{}
 	s.order = nil
-	s.snapshot, s.staticFull, s.snapshotSet = "", false, false
+	s.snapshot, s.snapshotSet = "", false
 	s.mu.Unlock()
 
 	s.rec.SessionEnd(tokens)
 }
 
 // Snapshot returns the system prompt block of the session: the core, and in
-// the static_full mode every active note in full when the whole memory fits
-// its size limit. A memory above the limit runs as delta, and the snapshot
-// carries the core alone. The block is built once per session, like every
-// prompt file: a change on disk waits for the next one.
+// the static_full mode every fresh active note in full when the whole memory
+// fits its size limit. A memory above the limit carries the core alone, and
+// memory_search answers on demand. The block is built once per session, like
+// every prompt file: a change on disk waits for the next one.
 func (s *Service) Snapshot(ctx context.Context) (string, error) {
-	snapshot, _, err := s.sessionSnapshot(ctx)
-
-	return snapshot, err
+	return s.sessionSnapshot(ctx)
 }
 
-// sessionSnapshot builds the block once and resolves the mode with it: the
-// static_full flag says whether this session searches at all.
-func (s *Service) sessionSnapshot(ctx context.Context) (string, bool, error) {
+// sessionSnapshot builds the block once: the core, plus every fresh note in
+// the static_full mode when the memory fits its limit.
+func (s *Service) sessionSnapshot(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	if s.snapshotSet {
-		snapshot, static := s.snapshot, s.staticFull
+		snapshot := s.snapshot
 		s.mu.Unlock()
 
-		return snapshot, static, nil
+		return snapshot, nil
 	}
 	s.mu.Unlock()
 
 	core, err := s.store.Core()
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 
 	snapshot := renderCoreSnapshot(core)
-	static := false
 	if s.cfg.Recall.Mode == ModeStaticFull {
 		records, err := s.store.List(Filter{Tier: TierNotes, Status: StatusActive})
 		if err != nil {
-			return "", false, fmt.Errorf("memory: listing the notes: %w", err)
+			return "", fmt.Errorf("memory: listing the notes: %w", err)
 		}
-		if fit := renderFullSnapshot(core, records, s.cfg.Recall.StaticFullMaxTokens); fit != "" {
+		// A stale note must not ride the trusted prefix unmarked: the pinned
+		// block cannot change mid-session, so drop stale notes here and leave
+		// them to memory_search, which reports the current mark on demand.
+		var fresh []Record
+		reasons, err := s.stale.Check(ctx, records)
+		if err != nil {
+			// A check that fails cannot vouch for the notes: the pinned
+			// block carries the core alone and memory_search answers for
+			// the rest, the way a memory above its limit does.
+			fresh = nil
+		} else {
+			fresh = make([]Record, 0, len(records))
+			for _, record := range records {
+				if reasons[record.ID] == "" {
+					fresh = append(fresh, record)
+				}
+			}
+		}
+		if fit := renderFullSnapshot(core, fresh, s.cfg.Recall.StaticFullMaxTokens); fit != "" {
 			snapshot = fit
-			static = true
 		}
 	}
-
 	s.mu.Lock()
-	s.snapshot, s.staticFull, s.snapshotSet = snapshot, static, true
+	s.snapshot, s.snapshotSet = snapshot, true
 	s.mu.Unlock()
 
-	return snapshot, static, nil
+	return snapshot, nil
 }
 
 // allowProposal spends one unit of the session budget. The import channel

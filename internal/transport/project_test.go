@@ -56,6 +56,13 @@ func TestServeSetProjectWhileTurnRuns(t *testing.T) {
 	if !strings.Contains(string(response.Data), "/tmp/beta") {
 		t.Fatalf("set_project data = %s, want the picked directory", response.Data)
 	}
+	// The turn still runs after the switch: wait for the agent to settle so
+	// cleanup does not close the session under a running bash tool.
+	for ev := range records {
+		if ev.Event != nil && ev.Event.Type == protocol.EventAgentSettled {
+			break
+		}
+	}
 }
 
 // TestServeProjectCommands covers the project commands on a server with a

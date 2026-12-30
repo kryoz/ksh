@@ -195,8 +195,13 @@ func TestTodoistRunExecutesWork(t *testing.T) {
 	if !strings.Contains(result.Report, "CHANGES") {
 		t.Fatalf("Report = %q, want the report headings", result.Report)
 	}
-	if filepath.Base(filepath.Dir(result.SessionPath)) != "todoist" {
-		t.Fatalf("transcript dir = %s, want a todoist directory", result.SessionPath)
+	transcriptSess, err := session.Open(result.SessionPath)
+	if err != nil {
+		t.Fatalf("opening the child session: %v", err)
+	}
+	defer func() { _ = transcriptSess.Close() }()
+	if transcriptSess.Kind() != "todoist" {
+		t.Fatalf("child session kind = %q, want todoist", transcriptSess.Kind())
 	}
 }
 
@@ -233,11 +238,17 @@ func TestTodoistChildKeepsTheParentSchemaAndRefuses(t *testing.T) {
 		t.Fatalf("child tool schema differs from the parent's")
 	}
 	// The refusal is a tool result of the child transcript, not the report.
-	transcript, readErr := os.ReadFile(result.SessionPath)
-	if readErr != nil {
-		t.Fatalf("reading the child transcript: %v", readErr)
+	transcriptSess, openErr := session.Open(result.SessionPath)
+	if openErr != nil {
+		t.Fatalf("opening the child session: %v", openErr)
 	}
-	if !strings.Contains(string(transcript), "E_PARENT_STATE") {
+	defer func() { _ = transcriptSess.Close() }()
+	var transcript strings.Builder
+	for _, msg := range transcriptSess.Messages() {
+		transcript.WriteString(msg.Content)
+		transcript.WriteString("\n")
+	}
+	if !strings.Contains(transcript.String(), "E_PARENT_STATE") {
 		t.Fatal("the todo refusal is missing from the child transcript")
 	}
 	if !strings.Contains(result.Report, "No changes") {
@@ -268,11 +279,16 @@ func TestRunKeepsTheParentSessionClean(t *testing.T) {
 	if len(parent.Messages()) != 0 {
 		t.Fatalf("parent messages = %+v, want the transcript kept out of it", parent.Messages())
 	}
-	if _, err := os.Stat(result.SessionPath); err != nil {
-		t.Fatalf("child transcript %s: %v", result.SessionPath, err)
+	childSess, openErr := session.Open(result.SessionPath)
+	if openErr != nil {
+		t.Fatalf("opening the child session %s: %v", result.SessionPath, openErr)
 	}
-	if filepath.Base(filepath.Dir(result.SessionPath)) != "research" {
-		t.Fatalf("transcript dir = %s, want a research directory", result.SessionPath)
+	defer func() { _ = childSess.Close() }()
+	if childSess.Kind() != "research" {
+		t.Fatalf("child session kind = %q, want research", childSess.Kind())
+	}
+	if len(childSess.Branch()) == 0 {
+		t.Fatal("the child session holds no entries")
 	}
 }
 
@@ -553,8 +569,7 @@ func testConfig() child.Config {
 
 func testOptions(root string, parent *core.Agent) child.Options {
 	return child.Options{
-		Root:        root,
-		SessionsDir: filepath.Dir(parent.Session().Path()),
+		Root: root,
 	}
 }
 
@@ -583,7 +598,7 @@ func newParent(t *testing.T, root string, turns []([]provider.Event)) (*core.Age
 
 	writeFile(t, root, "SYSTEM.md", "project system prompt")
 
-	sess, err := session.Open(filepath.Join(t.TempDir(), "sessions", "parent.jsonl"))
+	sess, err := session.New(filepath.Join(t.TempDir(), "parent.db"), session.KindMain)
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
 	}

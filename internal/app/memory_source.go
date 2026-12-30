@@ -132,37 +132,79 @@ func sourcePaths(paths []string) []memory.Source {
 	return out
 }
 
-// resolveSessionRef turns a session_ref into the canonical "<file>.db#<entry id>".
-// A numeric handle is a recall index in that session and is resolved through the
-// session database; an id handle is only checked for existence. Empty is empty.
+// resolveSessionRef turns a session_ref into the canonical
+// "<database>.db#<session id>#<entry id>". A two-part ref is the legacy
+// "<session file>.db#<entry id>" form; a numeric handle is a recall index in
+// that session and is resolved through the session database; an id handle is
+// only checked for existence. Empty is empty.
 func (s memorySource) resolveSessionRef(ref string) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return "", nil
 	}
-	file, handle, found := strings.Cut(ref, "#")
-	if !found || handle == "" || strings.Contains(file, "/") || strings.Contains(file, "\\") || !strings.HasSuffix(file, ".db") {
-		return "", fmt.Errorf("memory: session_ref %q is not \"<session file>.db#<entry id or recall index>\"", ref)
+	parts, ok := splitSessionRef(ref)
+	if !ok {
+		return "", fmt.Errorf("memory: session_ref %q is not \"<session database>.db#<session id>#<entry id>\"", ref)
 	}
-	sess, err := session.Open(filepath.Join(s.sessionsDir, file))
+	var (
+		sess *session.Session
+		err  error
+	)
+	if len(parts) == 3 {
+		sess, err = session.Open(session.Handle(filepath.Join(s.sessionsDir, parts[0]), parts[1]))
+	} else {
+		sess, err = session.Open(filepath.Join(s.sessionsDir, parts[0]))
+	}
 	if err != nil {
-		return "", fmt.Errorf("memory: opening session %s: %w", file, err)
+		return "", fmt.Errorf("memory: opening session %s: %w", parts[0], err)
 	}
 	defer func() { _ = sess.Close() }()
-	if n, err := strconv.Atoi(handle); err == nil {
-		history, err := blackhole.Load(sess)
-		if err != nil {
-			return "", fmt.Errorf("memory: reading session %s: %w", file, err)
+
+	handle := parts[len(parts)-1]
+	entry := ""
+	if n, convErr := strconv.Atoi(handle); convErr == nil {
+		history, loadErr := blackhole.Load(sess)
+		if loadErr != nil {
+			return "", fmt.Errorf("memory: reading session %s: %w", parts[0], loadErr)
 		}
-		for _, entry := range history.Entries {
-			if entry.Index == n {
-				return file + "#" + entry.ID, nil
+		found := false
+		for _, item := range history.Entries {
+			if item.Index == n {
+				entry = item.ID
+				found = true
+
+				break
 			}
 		}
-		return "", fmt.Errorf("memory: session %s has no entry #%d", file, n)
+		if !found {
+			return "", fmt.Errorf("memory: session %s has no entry #%d", parts[0], n)
+		}
+	} else {
+		if sess.EntryByID(handle) == nil {
+			return "", fmt.Errorf("memory: session %s has no entry %s", parts[0], handle)
+		}
+		entry = handle
 	}
-	if sess.EntryByID(handle) == nil {
-		return "", fmt.Errorf("memory: session %s has no entry %s", file, handle)
+
+	return filepath.Base(sess.DBPath()) + "#" + sess.ID() + "#" + entry, nil
+}
+
+// splitSessionRef splits "<db>.db#<entry>" or "<db>.db#<session id>#<entry>".
+func splitSessionRef(ref string) ([]string, bool) {
+	parts := strings.Split(ref, "#")
+	if len(parts) != 2 && len(parts) != 3 {
+		return nil, false
 	}
-	return ref, nil
+	file := parts[0]
+	if file == "" || strings.ContainsAny(file, `/\`) || !strings.HasSuffix(file, ".db") {
+		return nil, false
+	}
+	if len(parts) == 3 && (parts[1] == "" || strings.ContainsAny(parts[1], `/\#`)) {
+		return nil, false
+	}
+	if parts[len(parts)-1] == "" {
+		return nil, false
+	}
+
+	return parts, true
 }

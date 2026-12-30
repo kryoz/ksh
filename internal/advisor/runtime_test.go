@@ -18,7 +18,7 @@ import (
 
 func parentAgent(t *testing.T, dir string, turns []([]provider.Event)) *core.Agent {
 	t.Helper()
-	sess, err := session.Open(filepath.Join(dir, "parent.jsonl"))
+	sess, err := session.New(filepath.Join(dir, "parent.db"), session.KindMain)
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
 	}
@@ -44,7 +44,7 @@ func TestRuntimeReviewsTurnAndDeliversNit(t *testing.T) {
 	cfg.Enabled = true
 	cfg.Model = "review-model"
 	cfg.ReviewInterval = 1
-	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -82,7 +82,7 @@ func TestRuntimeAgentEndAccumulates(t *testing.T) {
 	cfg.ReviewInterval = 1
 	cfg.ReviewMode = ReviewModeAgentEnd
 	advisorFake := provider.NewFake(provider.TextTurn("silent", provider.Usage{PromptTokens: 10}))
-	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -144,7 +144,7 @@ func TestRuntimeConcernWakesIdleParent(t *testing.T) {
 	// Concern auto-resume is an explicit opt-in since the default threshold
 	// moved to blocker.
 	cfg.ContinueSeverity = SeverityConcern
-	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -162,7 +162,7 @@ func TestRuntimeImmunityDowngradesConcern(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.Model = "review-model"
-	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: provider.NewFake()}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: provider.NewFake()}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -184,7 +184,7 @@ func TestRuntimeBlockerIgnoresImmunity(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Enabled = true
 	cfg.Model = "review-model"
-	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: provider.NewFake()}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: provider.NewFake()}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -209,7 +209,7 @@ func TestRuntimeRetriesOnProviderError(t *testing.T) {
 	cfg.Enabled = true
 	cfg.Model = "review-model"
 	cfg.ReviewInterval = 1
-	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -236,7 +236,7 @@ func TestRuntimeHaltsAfterThreeDroppedDeltas(t *testing.T) {
 	cfg.Enabled = true
 	cfg.Model = "review-model"
 	cfg.ReviewInterval = 1
-	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -261,7 +261,7 @@ func TestNewAppliesReasoningEffort(t *testing.T) {
 	cfg.Enabled = true
 	cfg.Model = "review-model"
 	cfg.ReasoningEffort = "high"
-	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: provider.NewFake()}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256, ReasoningEffort: "low"})
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: provider.NewFake()}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256, ReasoningEffort: "low"})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -277,7 +277,7 @@ func TestRuntimeReviewsEveryFifthTurnByDefault(t *testing.T) {
 	cfg.Enabled = true
 	cfg.Model = "review-model"
 	advisorFake := provider.NewFake(provider.TextTurn("silent", provider.Usage{PromptTokens: 10}))
-	rt, err := New(parent, cfg, Options{Root: dir, SessionsDir: filepath.Join(dir, "sessions"), Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -303,12 +303,4 @@ func TestRuntimeReviewsEveryFifthTurnByDefault(t *testing.T) {
 	}
 	rt.Notify(false)
 	waitFor(t, "advisor review on the fifth turn", func() bool { return len(advisorFake.Calls()) >= 1 })
-}
-
-func TestSessionPath(t *testing.T) {
-	got := sessionPath(filepath.Join("a", "sessions"), filepath.Join("a", "sessions", "proj-123.jsonl"))
-	want := filepath.Join("a", "sessions", "advisor", "proj-123-advisor.db")
-	if got != want {
-		t.Fatalf("sessionPath = %q, want %q", got, want)
-	}
 }

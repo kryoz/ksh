@@ -32,6 +32,7 @@ func TestTheMemoryReportsTheSameWithAnExporter(t *testing.T) {
 			}
 
 			cfg := DefaultConfig()
+			cfg.Recall.Mode = ModeDelta
 			store := NewFileStore(filepath.Join(root, cfg.Root))
 			index, err := NewIndex(filepath.Join(root, cfg.Root))
 			if err != nil {

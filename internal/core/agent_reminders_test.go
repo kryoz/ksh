@@ -139,7 +139,7 @@ func wireReminders(
 	writeFile(t, dir, "a.txt", "file body\n")
 
 	fake := provider.NewFake(turns...)
-	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
+	sess, err := session.New(filepath.Join(dir, "project.db"), session.KindMain)
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
 	}

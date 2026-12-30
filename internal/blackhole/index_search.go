@@ -3,172 +3,133 @@ package blackhole
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/url"
-	"os"
 	"strings"
-
-	_ "modernc.org/sqlite"
 
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/session"
 )
 
-// The SQLite FTS5 index is a derived cache next to the JSONL session file: the
-// session stays the source of truth, the index can be deleted and rebuilt.
-// Search goes through it when enabled; any index error falls back to the
+// The recall index lives in derived tables of the project session database:
+// the session stays the source of truth, the tables can be dropped and rebuilt.
+// Search goes through them when enabled; any index error falls back to the
 // in-memory BM25 path, so a broken index never changes an answer.
 
-const indexSchemaVersion = "1"
+const recallSchemaVersion = "1"
 
-const (
-	metaSchema       = "schema"
-	metaSourcePath   = "source_path"
-	metaTipID        = "tip_id"
-	metaIndexedCount = "indexed_count"
-)
-
-// indexLayout is the DDL of the index. It runs on a fresh file and again after
-// a schema drop, so both paths build exactly the same tables.
-const indexLayout = `
-CREATE TABLE IF NOT EXISTS meta (
+// recallLayout is the DDL of the derived index. It runs on a fresh database
+// and again after a schema drop, so both paths build exactly the same tables.
+const recallLayout = `
+CREATE TABLE IF NOT EXISTS recall_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS docs (
-  id        INTEGER PRIMARY KEY,
-  entry_id  TEXT NOT NULL,
-  role      TEXT NOT NULL,
-  name      TEXT NOT NULL DEFAULT '',
-  ts        TEXT NOT NULL,
-  doc       TEXT NOT NULL,
-  doc_file  TEXT NOT NULL DEFAULT ''
+CREATE TABLE IF NOT EXISTS recall_state (
+  session_id    TEXT PRIMARY KEY,
+  tip_id        TEXT NOT NULL DEFAULT '',
+  indexed_count INTEGER NOT NULL DEFAULT 0
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
-  doc, content='docs', content_rowid='id',
+CREATE TABLE IF NOT EXISTS recall_docs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  ordinal    INTEGER NOT NULL,
+  entry_id   TEXT NOT NULL,
+  role       TEXT NOT NULL,
+  name       TEXT NOT NULL DEFAULT '',
+  ts         TEXT NOT NULL,
+  doc        TEXT NOT NULL,
+  doc_file   TEXT NOT NULL DEFAULT '',
+  UNIQUE(session_id, entry_id)
+);
+CREATE INDEX IF NOT EXISTS recall_docs_session ON recall_docs(session_id, ordinal);
+CREATE VIRTUAL TABLE IF NOT EXISTS recall_docs_fts USING fts5(
+  doc, content='recall_docs', content_rowid='id',
   tokenize="unicode61 tokenchars '_'");
-CREATE VIRTUAL TABLE IF NOT EXISTS docs_file_fts USING fts5(
-  doc_file, content='docs', content_rowid='id',
+CREATE VIRTUAL TABLE IF NOT EXISTS recall_docs_file_fts USING fts5(
+  doc_file, content='recall_docs', content_rowid='id',
   tokenize="unicode61 tokenchars '_'");
-CREATE TRIGGER IF NOT EXISTS docs_ai AFTER INSERT ON docs BEGIN
-  INSERT INTO docs_fts(rowid, doc) VALUES (new.id, new.doc);
-  INSERT INTO docs_file_fts(rowid, doc_file) VALUES (new.id, new.doc_file);
+CREATE TRIGGER IF NOT EXISTS recall_docs_ai AFTER INSERT ON recall_docs BEGIN
+  INSERT INTO recall_docs_fts(rowid, doc) VALUES (new.id, new.doc);
+  INSERT INTO recall_docs_file_fts(rowid, doc_file) VALUES (new.id, new.doc_file);
 END;
-CREATE TRIGGER IF NOT EXISTS docs_ad AFTER DELETE ON docs BEGIN
-  INSERT INTO docs_fts(docs_fts, rowid, doc) VALUES('delete', old.id, old.doc);
-  INSERT INTO docs_file_fts(docs_file_fts, rowid, doc_file) VALUES('delete', old.id, old.doc_file);
+CREATE TRIGGER IF NOT EXISTS recall_docs_ad AFTER DELETE ON recall_docs BEGIN
+  INSERT INTO recall_docs_fts(recall_docs_fts, rowid, doc) VALUES('delete', old.id, old.doc);
+  INSERT INTO recall_docs_file_fts(recall_docs_file_fts, rowid, doc_file) VALUES('delete', old.id, old.doc_file);
 END;
-CREATE TRIGGER IF NOT EXISTS docs_au AFTER UPDATE ON docs BEGIN
-  INSERT INTO docs_fts(docs_fts, rowid, doc) VALUES('delete', old.id, old.doc);
-  INSERT INTO docs_fts(rowid, doc) VALUES (new.id, new.doc);
-  INSERT INTO docs_file_fts(docs_file_fts, rowid, doc_file) VALUES('delete', old.id, old.doc_file);
-  INSERT INTO docs_file_fts(rowid, doc_file) VALUES (new.id, new.doc_file);
+CREATE TRIGGER IF NOT EXISTS recall_docs_au AFTER UPDATE ON recall_docs BEGIN
+  INSERT INTO recall_docs_fts(recall_docs_fts, rowid, doc) VALUES('delete', old.id, old.doc);
+  INSERT INTO recall_docs_fts(rowid, doc) VALUES (new.id, new.doc);
+  INSERT INTO recall_docs_file_fts(recall_docs_file_fts, rowid, doc_file) VALUES('delete', old.id, old.doc_file);
+  INSERT INTO recall_docs_file_fts(rowid, doc_file) VALUES (new.id, new.doc_file);
 END;
 `
 
-// indexPath is the index file next to the session: session.db -> session.idx.db.
-func indexPath(sessPath string) string {
-	if strings.HasSuffix(sessPath, ".jsonl") {
-		return strings.TrimSuffix(sessPath, ".jsonl") + ".idx.db"
+// ensureRecallIndex creates the derived tables and drops them when the stored
+// schema version differs: the rows are derived, so rebuilding is cheaper than
+// migrating.
+func ensureRecallIndex(db *sql.DB) error {
+	if _, err := db.Exec(recallLayout); err != nil {
+		return fmt.Errorf("creating the recall index layout: %w", err)
 	}
-	if strings.HasSuffix(sessPath, ".db") {
-		return strings.TrimSuffix(sessPath, ".db") + ".idx.db"
+	var stored string
+	err := db.QueryRow(`SELECT value FROM recall_meta WHERE key = ?`, "schema").Scan(&stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("reading the recall index schema: %w", err)
 	}
-	return sessPath + ".idx.db"
-}
-
-// openIndex opens the index file, creating the layout on a fresh file.
-func openIndex(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", indexDSN(path))
-	if err != nil {
-		return nil, fmt.Errorf("opening index %s: %w", path, err)
-	}
-	// One connection is the writer and the reader at once: a pool would open a
-	// second writer, and SQLite refuses it even in WAL mode.
-	db.SetMaxOpenConns(1)
-	if err := migrateIndex(db); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return db, nil
-}
-
-// indexDSN carries the pragmas in the DSN so every connection the pool opens
-// gets them, not just the first one.
-func indexDSN(path string) string {
-	params := url.Values{}
-	params.Add("_pragma", "journal_mode(WAL)")
-	params.Add("_pragma", "synchronous(NORMAL)")
-	params.Add("_pragma", "busy_timeout(5000)")
-	return path + "?" + params.Encode()
-}
-
-// migrateIndex creates the layout and drops it when the stored schema version
-// differs: the rows are derived, so rebuilding is cheaper than migrating.
-func migrateIndex(db *sql.DB) error {
-	if _, err := db.Exec(indexLayout); err != nil {
-		return fmt.Errorf("creating the index layout: %w", err)
-	}
-	stored, err := metaGet(db, metaSchema)
-	if err != nil {
-		return err
-	}
-	if stored != "" && stored != indexSchemaVersion {
-		for _, statement := range []string{
-			`DROP TABLE IF EXISTS docs_fts`,
-			`DROP TABLE IF EXISTS docs_file_fts`,
-			`DROP TABLE IF EXISTS docs`,
-			`DROP TABLE IF EXISTS meta`,
-		} {
-			if _, err := db.Exec(statement); err != nil {
-				return fmt.Errorf("dropping an old index: %w", err)
-			}
+	if stored != "" && stored != recallSchemaVersion {
+		if err := dropRecallIndex(db); err != nil {
+			return err
 		}
-		if _, err := db.Exec(indexLayout); err != nil {
-			return fmt.Errorf("recreating the index layout: %w", err)
+		if _, err := db.Exec(recallLayout); err != nil {
+			return fmt.Errorf("recreating the recall index layout: %w", err)
 		}
 	}
-	return metaSet(db, metaSchema, indexSchemaVersion)
-}
+	if _, err := db.Exec(`INSERT INTO recall_meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, "schema", recallSchemaVersion); err != nil {
+		return fmt.Errorf("writing the recall index schema: %w", err)
+	}
 
-func metaGet(db *sql.DB, key string) (string, error) {
-	var value string
-	err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("reading index meta %s: %w", key, err)
-	}
-	return value, nil
-}
-
-func metaSet(db *sql.DB, key, value string) error {
-	if _, err := db.Exec(
-		`INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-		key, value); err != nil {
-		return fmt.Errorf("writing index meta %s: %w", key, err)
-	}
 	return nil
 }
 
-// indexedHits answers a text query through the FTS5 index. The second
+func dropRecallIndex(db *sql.DB) error {
+	for _, statement := range []string{
+		`DROP TRIGGER IF EXISTS recall_docs_ai`,
+		`DROP TRIGGER IF EXISTS recall_docs_ad`,
+		`DROP TRIGGER IF EXISTS recall_docs_au`,
+		`DROP TABLE IF EXISTS recall_docs_fts`,
+		`DROP TABLE IF EXISTS recall_docs_file_fts`,
+		`DROP TABLE IF EXISTS recall_docs`,
+		`DROP TABLE IF EXISTS recall_state`,
+		`DROP TABLE IF EXISTS recall_meta`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			return fmt.Errorf("dropping the recall index: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// indexedHits answers a text query through the derived FTS5 tables. The second
 // result is false when the index could not serve the query and the caller
 // falls back to the in-memory search.
 func (f *Feature) indexedHits(sess *session.Session, q Query) ([]hit, bool) {
-	path := indexPath(sess.Path())
-	db, count, err := openAndCatchUp(path, sess)
-	if err != nil {
-		// A broken file is a cache miss, not an error: delete it and build
-		// fresh once, and only then give up on the index.
-		removeIndexFiles(path)
-		db, count, err = openAndCatchUp(path, sess)
-	}
-	if err != nil {
+	db := sess.DB()
+	if db == nil {
 		return nil, false
 	}
-	defer func() { _ = db.Close() }()
-	if count == 0 {
+	count, err := openAndCatchUp(db, sess)
+	if err != nil {
+		// A broken layout is a cache miss, not an error: reset the derived
+		// tables and build them fresh once, then give up on the index.
+		if resetErr := resetRecallIndex(db); resetErr != nil {
+			return nil, false
+		}
+		count, err = openAndCatchUp(db, sess)
+	}
+	if err != nil || count == 0 {
 		return nil, false
 	}
 	if looksRegex(q.Text) {
@@ -176,49 +137,43 @@ func (f *Feature) indexedHits(sess *session.Session, q Query) ([]hit, bool) {
 		if !ok {
 			return nil, false
 		}
+
 		return hits, true
 	}
+
 	return ftsSearch(db, sess, q)
 }
 
-// openAndCatchUp opens the index and brings it up to the session branch. The
-// connection is closed by this helper on failure so an error never leaks it.
-func openAndCatchUp(path string, sess *session.Session) (*sql.DB, int, error) {
-	db, err := openIndex(path)
-	if err != nil {
-		return nil, 0, err
+func resetRecallIndex(db *sql.DB) error {
+	if err := dropRecallIndex(db); err != nil {
+		return err
 	}
-	count, err := catchUp(db, sess)
-	if err != nil {
-		_ = db.Close()
-		return nil, 0, err
-	}
-	return db, count, nil
+
+	return ensureRecallIndex(db)
 }
 
-func removeIndexFiles(path string) {
-	_ = os.Remove(path)
-	_ = os.Remove(path + "-wal")
-	_ = os.Remove(path + "-shm")
+// openAndCatchUp ensures the derived layout and brings the session rows up to
+// the active branch.
+func openAndCatchUp(db *sql.DB, sess *session.Session) (int, error) {
+	if err := ensureRecallIndex(db); err != nil {
+		return 0, err
+	}
+
+	return catchUp(db, sess)
 }
 
-// catchUp indexes the message records the index has not seen yet. The tip is
+// catchUp indexes the message records the session has not seen yet. The tip is
 // the last indexed record id; a tip that is not on the branch (a Navigate, a
-// replaced file) rebuilds the whole index. Returns the number of message
+// truncated history) rebuilds the session rows. Returns the number of message
 // records on the branch.
 func catchUp(db *sql.DB, sess *session.Session) (int, error) {
-	tip, err := metaGet(db, metaTipID)
-	if err != nil {
-		return 0, err
+	var tip string
+	var indexed int
+	err := db.QueryRow(`SELECT tip_id, indexed_count FROM recall_state WHERE session_id = ?`, sess.ID()).
+		Scan(&tip, &indexed)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("reading the recall state: %w", err)
 	}
-	source, err := metaGet(db, metaSourcePath)
-	if err != nil {
-		return 0, err
-	}
-	// The file reused for another session rebuilds from scratch: a reset tip
-	// alone would leave the old rows in place and the insert of the new
-	// records would fail on the primary key.
-	rebuild := source != "" && source != sess.Path()
 
 	var records []*session.Entry
 	for _, record := range sess.Branch() {
@@ -227,11 +182,13 @@ func catchUp(db *sql.DB, sess *session.Session) (int, error) {
 		}
 	}
 	start := 0
+	rebuild := false
 	if tip != "" {
 		found := -1
 		for i, record := range records {
 			if record.ID == tip {
 				found = i
+
 				break
 			}
 		}
@@ -247,19 +204,20 @@ func catchUp(db *sql.DB, sess *session.Session) (int, error) {
 
 	tx, err := db.Begin()
 	if err != nil {
-		return 0, fmt.Errorf("starting the catch-up transaction: %w", err)
+		return 0, fmt.Errorf("starting the recall catch-up: %w", err)
 	}
 	if rebuild {
-		if _, err := tx.Exec(`DELETE FROM docs`); err != nil {
+		if _, err := tx.Exec(`DELETE FROM recall_docs WHERE session_id = ?`, sess.ID()); err != nil {
 			_ = tx.Rollback()
-			return 0, fmt.Errorf("clearing the index for a rebuild: %w", err)
+			return 0, fmt.Errorf("clearing the session index rows: %w", err)
 		}
 		start = 0
 	}
-	stmt, err := tx.Prepare(`INSERT INTO docs(id, entry_id, role, name, ts, doc, doc_file) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+	stmt, err := tx.Prepare(`INSERT INTO recall_docs(session_id, ordinal, entry_id, role, name, ts, doc, doc_file)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		_ = tx.Rollback()
-		return 0, fmt.Errorf("preparing the catch-up insert: %w", err)
+		return 0, fmt.Errorf("preparing the recall catch-up insert: %w", err)
 	}
 	for i := start; i < len(records); i++ {
 		entry, err := parseMessageRecord(records[i], i+1)
@@ -268,7 +226,7 @@ func catchUp(db *sql.DB, sess *session.Session) (int, error) {
 			_ = tx.Rollback()
 			return 0, err
 		}
-		if _, err := stmt.Exec(entry.Index, entry.ID, entry.Role, entry.Name,
+		if _, err := stmt.Exec(sess.ID(), entry.Index, entry.ID, entry.Role, entry.Name,
 			records[i].TS.Format("2006-01-02T15:04:05Z07:00"),
 			docText(entry, ModeAll), docText(entry, ModeFile)); err != nil {
 			_ = stmt.Close()
@@ -277,37 +235,21 @@ func catchUp(db *sql.DB, sess *session.Session) (int, error) {
 		}
 	}
 	_ = stmt.Close()
-	if len(records) > 0 || rebuild {
-		tip := ""
-		if len(records) > 0 {
-			tip = records[len(records)-1].ID
-		}
-		if err := metaSetTx(tx, metaTipID, tip); err != nil {
-			_ = tx.Rollback()
-			return 0, err
-		}
-		if err := metaSetTx(tx, metaIndexedCount, fmt.Sprint(len(records))); err != nil {
-			_ = tx.Rollback()
-			return 0, err
-		}
-		if err := metaSetTx(tx, metaSourcePath, sess.Path()); err != nil {
-			_ = tx.Rollback()
-			return 0, err
-		}
+	stateTip := ""
+	if len(records) > 0 {
+		stateTip = records[len(records)-1].ID
+	}
+	if _, err := tx.Exec(`INSERT INTO recall_state(session_id, tip_id, indexed_count) VALUES (?, ?, ?)
+		ON CONFLICT(session_id) DO UPDATE SET tip_id = excluded.tip_id, indexed_count = excluded.indexed_count`,
+		sess.ID(), stateTip, len(records)); err != nil {
+		_ = tx.Rollback()
+		return 0, fmt.Errorf("writing the recall state: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("committing the catch-up: %w", err)
+		return 0, fmt.Errorf("committing the recall catch-up: %w", err)
 	}
-	return len(records), nil
-}
 
-func metaSetTx(tx *sql.Tx, key, value string) error {
-	if _, err := tx.Exec(
-		`INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-		key, value); err != nil {
-		return fmt.Errorf("writing index meta %s: %w", key, err)
-	}
-	return nil
+	return len(records), nil
 }
 
 // parseMessageRecord decodes one message record into the Entry the search
@@ -318,6 +260,7 @@ func parseMessageRecord(record *session.Entry, index int) (Entry, error) {
 	if err := json.Unmarshal(record.Payload, &msg); err != nil {
 		return Entry{}, fmt.Errorf("parsing session entry %s: %w", record.ID, err)
 	}
+
 	return Entry{
 		Index: index,
 		ID:    record.ID,
@@ -335,9 +278,9 @@ func ftsSearch(db *sql.DB, sess *session.Session, q Query) ([]hit, bool) {
 	if len(terms) == 0 {
 		return nil, false
 	}
-	table, docColumn := "docs_fts", "doc"
+	table, docColumn := "recall_docs_fts", "doc"
 	if q.Mode == ModeFile {
-		table, docColumn = "docs_file_fts", "doc_file"
+		table, docColumn = "recall_docs_file_fts", "doc_file"
 	}
 	expr := make([]string, 0, len(terms))
 	for _, term := range terms {
@@ -345,9 +288,10 @@ func ftsSearch(db *sql.DB, sess *session.Session, q Query) ([]hit, bool) {
 	}
 	match := strings.Join(expr, " OR ")
 	query := fmt.Sprintf(
-		`SELECT docs.id, bm25(%s), docs.%s FROM %s JOIN docs ON docs.id = %s.rowid WHERE %s MATCH ? ORDER BY bm25(%s) ASC, docs.id DESC`,
+		`SELECT d.ordinal, bm25(%s), d.%s FROM %s JOIN recall_docs d ON d.id = %s.rowid `+
+			`WHERE %s MATCH ? AND d.session_id = ? ORDER BY bm25(%s) ASC, d.ordinal DESC`,
 		table, docColumn, table, table, table, table)
-	rows, err := db.Query(query, match)
+	rows, err := db.Query(query, match, sess.ID())
 	if err != nil {
 		return nil, false
 	}
@@ -399,6 +343,7 @@ func ftsSearch(db *sql.DB, sess *session.Session, q Query) ([]hit, bool) {
 		}
 		hits = append(hits, hit{Entry: entry, Snippet: snippet(item.doc, pattern), Score: item.score})
 	}
+
 	return hits, true
 }
 
@@ -421,6 +366,7 @@ func resolveEntries(sess *session.Session, want map[int]string) (map[int]Entry, 
 		}
 		entries[next] = entry
 	}
+
 	return entries, true
 }
 
@@ -436,7 +382,7 @@ func regexFromIndex(db *sql.DB, sess *session.Session, q Query) ([]hit, bool) {
 	if q.Mode == ModeFile {
 		column = "doc_file"
 	}
-	rows, err := db.Query(fmt.Sprintf(`SELECT id, %s FROM docs ORDER BY id`, column))
+	rows, err := db.Query(fmt.Sprintf(`SELECT ordinal, %s FROM recall_docs WHERE session_id = ? ORDER BY ordinal`, column), sess.ID())
 	if err != nil {
 		return nil, false
 	}
@@ -472,5 +418,6 @@ func regexFromIndex(db *sql.DB, sess *session.Session, q Query) ([]hit, bool) {
 		hits = append(hits, hit{Entry: entry, Snippet: snippet(doc, pattern), Score: scores[id]})
 	}
 	sortHits(hits)
+
 	return hits, true
 }

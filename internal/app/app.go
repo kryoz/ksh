@@ -4,8 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,9 +26,6 @@ import (
 	"github.com/kryoz/ksh/internal/session"
 	"github.com/kryoz/ksh/internal/tools"
 )
-
-// sessionExt is the file extension that marks a session file of a family.
-const sessionExt = ".db"
 
 // Options selects the project, model and session for one run.
 type Options struct {
@@ -429,17 +424,22 @@ func pickModel(catalog *config.Catalog, id string) (provider.Model, error) {
 	return model, nil
 }
 
-// openSession resolves the session file for one run and opens it. An explicit
-// path wins; --continue picks the most recent session of the project; the
-// default is a fresh file, so a plain `ksh` never inherits an old conversation.
+// openSession resolves the session of one run and opens it. An explicit handle
+// or legacy path wins; --continue picks the most recent main session of the
+// project; the default is a fresh session, so a plain `ksh` never inherits an
+// old conversation.
 func openSession(globalDir, root string, opts Options) (*session.Session, error) {
+	dbPath := session.ProjectDBPath(globalDir, root)
 	if opts.SessionPath != "" {
-		return session.Open(opts.SessionPath)
-	}
+		handle, err := session.Resolve(dbPath, opts.SessionPath)
+		if err != nil {
+			return nil, err
+		}
 
-	dir, prefix := sessionFamily(globalDir, root)
+		return session.Open(handle)
+	}
 	if opts.Continue {
-		latest, found, err := session.Latest(dir, prefix)
+		latest, found, err := session.Latest(dbPath)
 		if err != nil {
 			return nil, err
 		}
@@ -448,27 +448,26 @@ func openSession(globalDir, root string, opts Options) (*session.Session, error)
 		}
 	}
 
-	return session.Open(newSessionPath(dir, prefix))
+	return session.New(dbPath, session.KindMain)
 }
 
-// NewSession starts a fresh session in place, returning its path. It backs the
-// new_session command: a running client gets a clean conversation without a
+// NewSession starts a fresh session in place, returning its handle. It backs
+// the new_session command: a running client gets a clean conversation without a
 // restart, and the project reads its configuration from disk again for it, the
-// way a project switch does, so an edit made while the client ran is in force for
-// the new conversation. The file is not written here: a session that stays empty
-// leaves no file behind.
+// way a project switch does, so an edit made while the client ran is in force
+// for the new conversation. The session row is not written here: a session that
+// stays empty leaves nothing behind.
 func (a *App) NewSession() (string, error) {
-	// The project is read once: the family the file is named for and the root the
-	// rebuild runs on must be the same project, and a switch from another client
-	// must not slip between the two reads.
+	// The project is read once: the root the rebuild runs on and the project
+	// whose session database it opens must be the same project, and a switch
+	// from another client must not slip between the two reads.
 	proj := a.current()
-	path := newSessionPath(sessionFamily(proj.globalDir, proj.root))
-
-	if _, err := a.reopenProject(proj.root, path, "starting a new session", false); err != nil {
+	opened, err := a.reopenProject(proj.root, "", "starting a new session", false)
+	if err != nil {
 		return "", err
 	}
 
-	return path, nil
+	return opened.session.Handle(), nil
 }
 
 // ListFiles returns the files a client completes @ mentions from: the project
@@ -485,54 +484,50 @@ func (a *App) ListFiles(ctx context.Context, path string) ([]string, error) {
 	return files.Dir(ctx, proj.root, path)
 }
 
-// ListSessions describes every session file of this project, newest first,
+// ListSessions describes every main session of this project, newest first,
 // marking the one the agent writes to. It backs the list_sessions command.
 func (a *App) ListSessions() ([]session.Summary, error) {
-	dir, prefix := a.family()
-
-	return session.List(dir, prefix, a.activePath())
+	return session.List(a.sessionDB(), a.activeHandle())
 }
 
-// DeleteSession removes one session file of this project and returns its path.
-// It backs the delete_session command. The file the agent writes to is refused:
-// a session the user is in is not a row to throw away.
+// DeleteSession removes one main session of this project and returns its handle.
+// It backs the delete_session command. The session the agent writes to is
+// refused: a session the user is in is not a row to throw away.
 func (a *App) DeleteSession(path string) (string, error) {
-	dir, prefix := a.family()
-
-	return session.Delete(dir, prefix, path, a.activePath())
+	return session.Delete(a.sessionDB(), path, a.activeHandle())
 }
 
-// DeleteSessions removes every session file of this project except the one the
+// DeleteSessions removes every main session of this project except the one the
 // agent writes to, and reports how many went. It backs the delete_all_sessions
 // command.
 func (a *App) DeleteSessions() (int, error) {
-	dir, prefix := a.family()
-
-	return session.DeleteAll(dir, prefix, a.activePath())
+	return session.DeleteAll(a.sessionDB(), a.activeHandle())
 }
 
-// ResumeSession switches the running agent to an existing session file of this
-// project and returns its path. It backs the resume_session command. The project
-// is read from disk again for the opened conversation, the way /new reads it.
+// ResumeSession switches the running agent to an existing session of this
+// project and returns its canonical handle. It backs the resume_session
+// command. The project is read from disk again for the opened conversation, the
+// way /new reads it.
 func (a *App) ResumeSession(path string) (string, error) {
-	// One read of the project: the family the path is checked against and the root
-	// the rebuild runs on must be the same project.
+	// One read of the project: the database the reference is checked against
+	// and the root the rebuild runs on must be the same project.
 	proj := a.current()
-	dir, prefix := sessionFamily(proj.globalDir, proj.root)
+	dbPath := session.ProjectDBPath(proj.globalDir, proj.root)
 
-	// Only a file of this project's family can be opened: the command carries a
-	// path from a client, and the agent must not be steered into an arbitrary
-	// file of the session directory.
-	abs, err := session.FamilyPath(dir, prefix, path)
+	// Only a session of this project's database can be opened: the command
+	// carries a reference from a client, and the agent must not be steered
+	// into an arbitrary session of another project.
+	handle, err := session.Resolve(dbPath, path)
 	if err != nil {
 		return "", err
 	}
 
-	if _, err := a.reopenProject(proj.root, abs, "resuming a session", false); err != nil {
+	opened, err := a.reopenProject(proj.root, handle, "resuming a session", false)
+	if err != nil {
 		return "", err
 	}
 
-	return abs, nil
+	return opened.session.Handle(), nil
 }
 
 // ForkSession rewinds the open session to the message entryID and deletes the
@@ -547,60 +542,22 @@ func (a *App) ForkSession(entryID string) (int, error) {
 	return sess.TruncateTo(entryID)
 }
 
-// family resolves the session directory and the name prefix of the open project.
-func (a *App) family() (dir, prefix string) {
+// sessionDB is the one session database of the open project.
+func (a *App) sessionDB() string {
 	proj := a.current()
 
-	return sessionFamily(proj.globalDir, proj.root)
+	return session.ProjectDBPath(proj.globalDir, proj.root)
 }
 
-// activePath is the file the agent writes to, empty when it has none.
-func (a *App) activePath() string {
+// activeHandle is the handle of the session the agent writes to, empty when it
+// has none.
+func (a *App) activeHandle() string {
 	current := a.Session()
 	if current == nil {
 		return ""
 	}
 
-	return current.Path()
-}
-
-// sessionFamily returns the directory of a project's sessions and the name
-// prefix every file of the project shares, which is what makes a family
-// searchable for --continue.
-func sessionFamily(globalDir, root string) (dir, prefix string) {
-	sum := sha256.Sum256([]byte(root))
-	return filepath.Join(globalDir, "sessions"),
-		fmt.Sprintf("%s-%s", filepath.Base(root), hex.EncodeToString(sum[:4]))
-}
-
-// sessionStampLayout is the clock a session file name carries.
-const sessionStampLayout = "20060102-150405.000"
-
-// newSessionPath returns a fresh, collision-free file name of the family. The
-// timestamp is millisecond-precise: two runs started in the same second are
-// still two files, which is what makes --continue meaningful.
-func newSessionPath(dir, prefix string) string {
-	stamp := time.Now().UTC().Format(sessionStampLayout)
-
-	return filepath.Join(dir, prefix+"-"+stamp+sessionExt)
-}
-
-// sessionStamp reads the clock out of a session file name, so a resumed
-// conversation stamps the environment layer with the time its own session
-// began and the cached prefix stays the one the engine already holds. A name
-// that carries no readable clock yields the zero time, and the compiler then
-// takes its own now.
-func sessionStamp(path string) time.Time {
-	name := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), sessionExt), ".jsonl")
-	if len(name) < len(sessionStampLayout) {
-		return time.Time{}
-	}
-	stamp, err := time.Parse(sessionStampLayout, name[len(name)-len(sessionStampLayout):])
-	if err != nil {
-		return time.Time{}
-	}
-
-	return stamp.UTC()
+	return current.Handle()
 }
 
 // existingConfigPaths names the config files that are on disk, so /rtk path

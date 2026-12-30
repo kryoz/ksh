@@ -17,7 +17,7 @@ const (
 	// install has worked in, newest first.
 	projectsFile = "projects.json"
 	// recentProjects is how many roots that list keeps.
-	recentProjects = 12
+	recentProjects = 5
 	// browseEntries bounds one directory listing: a directory with ten thousand
 	// rows is not a picker, it is a hang.
 	browseEntries = 300
@@ -90,11 +90,11 @@ func (a *App) SetProject(path string) (json.RawMessage, error) {
 func projectReport(root string, proj *project, modelID string) (json.RawMessage, error) {
 	raw, err := json.Marshal(map[string]any{
 		"root":         root,
-		"session_path": proj.session.Path(),
+		"session_path": proj.session.Handle(),
 		"model":        modelID,
 		"config":       proj.projectDir,
 		"text": "project: " + root +
-			"\nsession: " + proj.session.Path() +
+			"\nsession: " + proj.session.Handle() +
 			"\nmodel: " + modelID +
 			"\nconfig: " + proj.projectDir,
 	})
@@ -160,7 +160,7 @@ func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*p
 	if announce {
 		// Every client learns the new project from the event: the name goes into its
 		// status line, the session file into the transcript.
-		a.Agent.AnnounceProject(root, proj.session.Path())
+		a.Agent.AnnounceProject(root, proj.session.Handle())
 	}
 	// The session being left may owe the memory a consolidation run. It starts
 	// here and goes on in the background: the memory closes after it.
@@ -244,8 +244,13 @@ func recentRefs(globalDir string, open map[string]bool) []ProjectRef {
 		return nil
 	}
 
-	out := make([]ProjectRef, 0, len(roots))
+	out := make([]ProjectRef, 0, min(len(roots), recentProjects))
 	for _, path := range roots {
+		// A list written by an older install can hold more rows than the picker
+		// shows, so the cap is enforced on read as well as on write.
+		if len(out) >= recentProjects {
+			break
+		}
 		out = append(out, ProjectRef{
 			Path:   path,
 			Name:   filepath.Base(path),

@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -282,6 +283,67 @@ func TestAppForgetProject(t *testing.T) {
 	// The directory on disk is left alone: forgetting is a write to the list.
 	if !isExistingDir(second) {
 		t.Fatalf("%s is gone from disk, want the directory untouched", second)
+	}
+}
+
+// TestAppRecentProjectsAreCapped covers the five-row ceiling of the picker's
+// recent list: a list written by an older install shows only the newest five,
+// and a switch keeps the file at five with the opened root on top.
+func TestAppRecentProjectsAreCapped(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	isolateGlobalConfig(t)
+	first := t.TempDir()
+	writeProject(t, first, "demo")
+
+	application, err := app.New(app.Options{Root: first})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	roots := []string{first}
+	for i := 0; i < 7; i++ {
+		roots = append(roots, filepath.Join(t.TempDir(), fmt.Sprintf("older-%d", i)))
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir() error = %v", err)
+	}
+	data, err := json.MarshalIndent(map[string][]string{"projects": roots}, "", "  ")
+	if err != nil {
+		t.Fatalf("MarshalIndent() error = %v", err)
+	}
+	path := filepath.Join(home, ".ksh", "projects.json")
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	raw, err := application.ListProjects("")
+	if err != nil {
+		t.Fatalf("ListProjects() error = %v", err)
+	}
+	var list app.ProjectList
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatalf("ListProjects() is not the expected shape: %v", err)
+	}
+	want := roots[:5]
+	if len(list.Recent) != len(want) {
+		t.Fatalf("recent = %+v, want the newest %v", list.Recent, want)
+	}
+	for i, ref := range list.Recent {
+		if ref.Path != want[i] {
+			t.Fatalf("recent[%d] = %q, want %q", i, ref.Path, want[i])
+		}
+	}
+
+	sixth := t.TempDir()
+	writeProject(t, sixth, "demo")
+	if _, err := application.SetProject(sixth); err != nil {
+		t.Fatalf("SetProject() error = %v", err)
+	}
+	want = append([]string{sixth}, want[:4]...)
+	if stored := recentRoots(t); !reflect.DeepEqual(stored, want) {
+		t.Fatalf("recents = %v, want %v", stored, want)
 	}
 }
 

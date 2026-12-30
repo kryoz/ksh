@@ -81,9 +81,10 @@ func (t *turn) stopReason() string {
 	return stopEndTurn
 }
 
-// sessionIDForPath returns the opaque id of a session file: a hash of its
-// canonical path, so every connection names the same file by the same id and a
-// client can load a session it kept from an earlier run.
+// sessionIDForPath returns the opaque id of a session handle or of the legacy
+// session file it was migrated from: a hash of the canonical identity, so
+// every connection names the same session by the same id and a client can load
+// a session it kept from an earlier run.
 func sessionIDForPath(path string) string {
 	sum := sha256.Sum256([]byte(filepath.Clean(path)))
 

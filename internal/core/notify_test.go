@@ -149,7 +149,7 @@ func newAgentWithNotifier(
 ) (*core.Agent, *session.Session, *provider.Fake) {
 	t.Helper()
 
-	sess, err := session.Open(filepath.Join(dir, "session.jsonl"))
+	sess, err := session.New(filepath.Join(dir, "project.db"), session.KindMain)
 	if err != nil {
 		t.Fatalf("session.Open() error = %v", err)
 	}

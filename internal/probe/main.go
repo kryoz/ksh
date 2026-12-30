@@ -24,7 +24,7 @@ func main() {
 	defer func() { _ = a.Close() }()
 
 	msgs := a.Agent.Messages()
-	fmt.Println("session file:", a.Session().Path())
+	fmt.Println("session file:", a.Session().Handle())
 	fmt.Println("loaded messages:", len(msgs))
 	if len(msgs) > 0 {
 		fmt.Printf("first: %s | %s\n", msgs[0].Role, preview(msgs[0]))

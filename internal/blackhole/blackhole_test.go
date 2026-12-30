@@ -368,7 +368,7 @@ func call(t *testing.T, name string, args map[string]any) provider.ToolCall {
 func openSession(t *testing.T, messages ...provider.Message) *session.Session {
 	t.Helper()
 
-	sess, err := session.Open(filepath.Join(t.TempDir(), "session.jsonl"))
+	sess, err := session.New(filepath.Join(t.TempDir(), "project.db"), session.KindMain)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}

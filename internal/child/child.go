@@ -2,11 +2,8 @@ package child
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,10 +16,6 @@ import (
 	"github.com/kryoz/ksh/internal/tools"
 )
 
-// sessionExt is the file extension of a session file, the same one the app uses
-// for a project family.
-const sessionExt = ".db"
-
 // Options are the parts a child run needs that the parent does not hand over by
 // itself: the project location and the hooks the run reports through.
 type Options struct {
@@ -32,10 +25,6 @@ type Options struct {
 	// the role file of the run.
 	GlobalDir  string
 	ProjectDir string
-	// SessionsDir is where child session files live: the role's directory
-	// beside the parent session file, so a child transcript is never mistaken
-	// for a conversation.
-	SessionsDir string
 	// Analyze is the pre-flight analyzer of the child run, so K014 fires on a
 	// request whose boundary the engine did not confirm. Nil leaves the child
 	// requests unanalyzed.
@@ -81,7 +70,7 @@ type Result struct {
 	Cancelled bool
 	// Report is the child's final message, cut to the configured limit.
 	Report string
-	// SessionPath is the child session file.
+	// SessionPath is the handle of the child session in the project database.
 	SessionPath string
 }
 
@@ -92,7 +81,6 @@ type Runner struct {
 	cfg     Config
 	opts    Options
 	probe   func(context.Context, provider.Model) (provider.PrefixSupport, error)
-	clock   func() time.Time
 	timeout time.Duration
 }
 
@@ -110,7 +98,6 @@ func New(parent *core.Agent, role Role, cfg Config, opts Options, probe func(con
 		cfg:     cfg,
 		opts:    opts,
 		probe:   probe,
-		clock:   time.Now,
 		timeout: time.Duration(cfg.PrefixSupportMs) * time.Millisecond,
 	}
 }
@@ -167,7 +154,11 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 	// outlive the run that earned it, so a later run cannot undo an earlier one.
 	anchors := anchor.NewRegistry()
 	registry := r.childRegistry(anchors)
-	sess, err := session.Open(r.sessionPath())
+	parentSession := r.parent.Session()
+	if parentSession == nil {
+		return Result{}, fmt.Errorf("the parent agent has no session to attach the %s run to", r.role.Name)
+	}
+	sess, err := session.New(parentSession.DBPath(), r.role.Name)
 	if err != nil {
 		return Result{}, err
 	}
@@ -213,7 +204,7 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 		BudgetExhausted:  budget.Exhausted(),
 		Cancelled:        cancelled,
 		Report:           truncate(lastAssistant(agent.Messages()), r.cfg.ReportMaxChars),
-		SessionPath:      sess.Path(),
+		SessionPath:      sess.Handle(),
 	}
 	if result.Report == "" {
 		result.Report = fmt.Sprintf("the %s run produced no report.", r.role.Name)
@@ -340,21 +331,6 @@ func (r *Runner) childTool(name string, anchors *anchor.Registry) (tools.Tool, b
 	default:
 		return parent, true
 	}
-}
-
-// sessionPath names a child session file: the role's directory of the
-// project's session family, named after the project so a run is traceable to
-// the project that asked for it.
-func (r *Runner) sessionPath() string {
-	dir := r.opts.SessionsDir
-	if dir == "" {
-		dir = filepath.Dir(r.parent.Session().Path())
-	}
-	sum := sha256.Sum256([]byte(r.opts.Root))
-	stamp := r.clock().UTC().Format("20060102-150405.000")
-
-	return filepath.Join(dir, r.role.Name,
-		fmt.Sprintf("%s-%s-%s%s", r.role.Name, hex.EncodeToString(sum[:4]), stamp, sessionExt))
 }
 
 // wait blocks until the child run settles. A cancelled parent aborts the child

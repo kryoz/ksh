@@ -119,7 +119,8 @@ func msgSourceOutsideRoot(path string) string {
 	return fmt.Sprintf("Источник %s вне корня проекта: путь задаётся относительно корня репозитория и не поднимается выше него.", path)
 }
 
-// msgSessionRef refuses a session_ref that is not "<session file>.db#<entry id>".
+// msgSessionRef refuses a session_ref that is not
+// "<database>.db#<session id>#<entry id>".
 func msgSessionRef(ref string) string {
-	return fmt.Sprintf("Ссылка на сессию %q не в виде \"<файл>.db#<id записи>\". Укажите файл сессии и id записи из recall.", ref)
+	return fmt.Sprintf("Ссылка на сессию %q не в виде \"<база>.db#<id сессии>#<id записи>\". Укажите базу, id сессии и id записи из recall.", ref)
 }

@@ -1,20 +1,19 @@
-// Package session stores a conversation as an append-only SQLite tree, where
-// every entry points at its parent and the current entry selects the branch.
-// Legacy JSONL session files are migrated to SQLite on first append.
+// Package session stores every conversation of a project in one append-only
+// SQLite database: each session is a row of sessions and a tree of entries in
+// entries, where every entry points at its parent and the latest entry selects
+// the branch.
 package session
 
 import (
-	"bufio"
-	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,27 +32,66 @@ const (
 	EntryCustom      = "entry"
 )
 
-// sessionExt is the file extension that marks a session file of a family.
-const sessionExt = ".db"
+// Session kinds. Only main sessions are listed and resumed by clients; child
+// runs and the advisor keep their own kind so they never look like a
+// conversation of the user.
+const (
+	KindMain    = "main"
+	KindAdvisor = "advisor"
+)
 
-// legacyExt is the extension of the JSONL session files an older version
-// wrote. They are read on open and migrated to SQLite on the first append.
-const legacyExt = ".jsonl"
+const (
+	// sessionExt is the extension of a project's session database.
+	sessionExt = ".db"
+	// legacyExt is the extension of the per-session JSONL files an older
+	// version wrote. They are only read by the migration utility.
+	legacyExt = ".jsonl"
+	// legacyIndexExt is the sidecar FTS index an older version kept beside a
+	// session file; the migration utility removes it with the old file.
+	legacyIndexExt = ".idx.db"
+	// handleSep separates the project database path from the session id.
+	handleSep = "#"
+)
 
-// indexExt is the suffix of the derived recall index beside a session file.
-const indexExt = ".idx.db"
-
-// maxLineBytes bounds one line of a session file. A message carries its
-// images base64-encoded, so the bound sits above the protocol record limit
-// that caps what a client can put into one message.
-const maxLineBytes = 64 << 20
+// stampLayout is the clock a legacy session file name carried. A migrated
+// session keeps that clock as its creation time so a resumed conversation
+// stamps its environment layer with the time its own session began.
+const stampLayout = "20060102-150405.000"
 
 // interruptedResult stands in for a tool call whose result was never
 // recorded, which is what a run cut short after the model asked for tools
 // leaves behind.
 const interruptedResult = "[interrupted: no result was recorded for this call]"
 
-// Entry is one line of a session file.
+// busyTimeoutMs is how long a writer waits for the one SQLite write lock.
+const busyTimeoutMs = 5000
+
+// storeLayout is the schema of a project database. sessions holds one row per
+// conversation and entries its append-only tree.
+const storeLayout = `
+CREATE TABLE IF NOT EXISTS sessions (
+	id         TEXT PRIMARY KEY,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	kind       TEXT NOT NULL DEFAULT 'main',
+	legacy_name TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS sessions_kind_updated ON sessions(kind, updated_at);
+CREATE UNIQUE INDEX IF NOT EXISTS sessions_legacy ON sessions(legacy_name) WHERE legacy_name != '';
+CREATE TABLE IF NOT EXISTS entries (
+	session_id TEXT NOT NULL,
+	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+	id         TEXT NOT NULL,
+	parent     TEXT NOT NULL DEFAULT '',
+	ts         TEXT NOT NULL,
+	type       TEXT NOT NULL,
+	payload    BLOB NOT NULL,
+	UNIQUE(session_id, id)
+);
+CREATE INDEX IF NOT EXISTS entries_session_seq ON entries(session_id, seq);
+`
+
+// Entry is one node of a session tree.
 type Entry struct {
 	ID      string          `json:"id"`
 	Parent  string          `json:"parent,omitempty"`
@@ -63,7 +101,7 @@ type Entry struct {
 }
 
 // Compaction is the payload of EntryCompaction: a summary that stands in for
-// messages before Boundary. Older entries stay in the file, per the
+// messages before Boundary. Older entries stay in the database, per the
 // append-only invariant.
 type Compaction struct {
 	Summary  string `json:"summary"`
@@ -75,228 +113,8 @@ type ModelChange struct {
 	Model string `json:"model"`
 }
 
-// Session is an open session file with its in-memory tree index. Every
-// method takes mu: the agent loop appends on its own goroutine while the
-// transport loop switches models or reads the history on another, and two
-// appends racing on current would split the tree.
-type Session struct {
-	path    string
-	entries []*Entry
-	byID    map[string]*Entry
-	current *Entry
-	db      *sql.DB
-
-	mu sync.Mutex
-}
-
-// Open loads the session at path when the file exists and stays unbound when it
-// does not: a run that never writes an entry must not leave an empty file
-// behind, so the file appears with the first Append. A legacy JSONL file is
-// read into memory and migrated to SQLite on the first append, so opening a
-// session for a listing never rewrites it.
-func Open(path string) (*Session, error) {
-	sess := &Session{
-		path: path,
-		byID: map[string]*Entry{},
-	}
-	info, err := os.Stat(path)
-	switch {
-	case err == nil && info.IsDir():
-		return nil, fmt.Errorf("opening session file: %s is a directory", filepath.Base(path))
-	case err == nil && strings.HasSuffix(path, legacyExt):
-		if err := sess.loadJSONL(path); err != nil {
-			return nil, err
-		}
-	case err == nil:
-		if err := sess.openStore(path); err != nil {
-			return nil, err
-		}
-		if err := sess.loadDB(); err != nil {
-			_ = sess.Close()
-			return nil, err
-		}
-	case errors.Is(err, os.ErrNotExist):
-		// Unbound: the file of this session is written by its first entry.
-		if strings.HasSuffix(path, legacyExt) {
-			if _, serr := os.Stat(dbPathFor(path)); serr == nil {
-				if err := sess.openStore(dbPathFor(path)); err != nil {
-					return nil, err
-				}
-				if err := sess.loadDB(); err != nil {
-					_ = sess.Close()
-					return nil, err
-				}
-				sess.path = dbPathFor(path)
-			}
-		}
-	default:
-		return nil, fmt.Errorf("reading session file: %w", err)
-	}
-	return sess, nil
-}
-
-// openStore opens the SQLite database at path, creating the entries table on
-// a fresh file.
-func (s *Session) openStore(path string) error {
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		return fmt.Errorf("opening session database: %w", err)
-	}
-	// One connection is the writer and the reader at once: a pool would open a
-	// second writer, and SQLite refuses it even in WAL mode.
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
-		_ = db.Close()
-		return fmt.Errorf("enabling WAL on session database: %w", err)
-	}
-	if _, err := db.Exec(`PRAGMA synchronous = FULL`); err != nil {
-		_ = db.Close()
-		return fmt.Errorf("setting synchronous on session database: %w", err)
-	}
-	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
-		_ = db.Close()
-		return fmt.Errorf("setting busy_timeout on session database: %w", err)
-	}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS entries (
-		seq INTEGER PRIMARY KEY AUTOINCREMENT,
-		id TEXT NOT NULL UNIQUE,
-		parent TEXT NOT NULL DEFAULT '',
-		ts TEXT NOT NULL,
-		type TEXT NOT NULL,
-		payload BLOB NOT NULL
-	)`); err != nil {
-		_ = db.Close()
-		return fmt.Errorf("creating the session table: %w", err)
-	}
-	s.db = db
-	return nil
-}
-
-// ensure is the lazy half of Open: an unbound session has no file, so the first
-// write makes the directory and the database. It runs under mu, where appends
-// are serialized, so one database is opened once. A session opened from a
-// legacy JSONL file migrates here: the entries already in memory go into the
-// new database, and the JSONL file is removed.
-func (s *Session) ensure() error {
-	if s.db != nil {
-		return nil
-	}
-	target := dbPathFor(s.path)
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return fmt.Errorf("creating session directory: %w", err)
-	}
-	_, statErr := os.Stat(target)
-	if err := s.openStore(target); err != nil {
-		return err
-	}
-	if statErr == nil {
-		// Another handle or an earlier migration created the database: read
-		// what it holds so the append chains onto its tip and no row is lost.
-		if err := s.loadDB(); err != nil {
-			return err
-		}
-	}
-	if len(s.entries) > 0 {
-		if err := s.migrateEntries(); err != nil {
-			return err
-		}
-	}
-	if target != s.path {
-		s.path = target
-		if strings.HasSuffix(target, sessionExt) {
-			_ = os.Remove(strings.TrimSuffix(target, sessionExt) + legacyExt)
-		}
-	}
-	return nil
-}
-
-// migrateEntries writes the entries loaded from a legacy JSONL file into the
-// new database, in one transaction.
-func (s *Session) migrateEntries() error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("starting the migration transaction: %w", err)
-	}
-	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO entries(id, parent, ts, type, payload) VALUES (?, ?, ?, ?, ?)`)
-	if err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("preparing the migration insert: %w", err)
-	}
-	for _, entry := range s.entries {
-		if _, err := stmt.Exec(entry.ID, entry.Parent, entry.TS.Format(time.RFC3339Nano), entry.Type, entry.Payload); err != nil {
-			_ = stmt.Close()
-			_ = tx.Rollback()
-			return fmt.Errorf("migrating entry %s: %w", entry.ID, err)
-		}
-	}
-	if err := stmt.Close(); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("closing the migration insert: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("committing the migration: %w", err)
-	}
-	return nil
-}
-
-// dbPathFor is the SQLite database of a session path: a legacy JSONL path
-// maps to its .db sibling, any other path is already the database.
-func dbPathFor(path string) string {
-	if strings.HasSuffix(path, legacyExt) {
-		return strings.TrimSuffix(path, legacyExt) + sessionExt
-	}
-	return path
-}
-
-// Path returns the file backing this session.
-func (s *Session) Path() string {
-	return s.path
-}
-
-// Latest returns the newest session file of a family: the files in dir whose
-// name starts with prefix. Newest means last modified, with the name as the
-// tie-break so two files written in the same second resolve the same way on
-// every run. found is false when the family is empty.
-func Latest(dir, prefix string) (path string, found bool, err error) {
-	entries, readErr := os.ReadDir(dir)
-	if readErr != nil {
-		if os.IsNotExist(readErr) {
-			return "", false, nil
-		}
-
-		return "", false, fmt.Errorf("listing sessions in %s: %w", dir, readErr)
-	}
-
-	type candidate struct {
-		path    string
-		modTime time.Time
-	}
-	var newest candidate
-
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !isSessionFile(name) {
-			continue
-		}
-		info, statErr := entry.Info()
-		if statErr != nil {
-			return "", false, fmt.Errorf("reading session info for %s: %w", name, statErr)
-		}
-		candidatePath := filepath.Join(dir, name)
-		if newest.path == "" || info.ModTime().After(newest.modTime) ||
-			(info.ModTime().Equal(newest.modTime) && name > filepath.Base(newest.path)) {
-			newest = candidate{path: candidatePath, modTime: info.ModTime()}
-		}
-	}
-
-	return newest.path, newest.path != "", nil
-}
-
-// firstTextRunes caps the title a picker shows for one session.
-const firstTextRunes = 70
-
-// Summary is one session file of a family, described for a picker: the client
-// shows the list, the path is the handle a later resume_session command uses.
+// Summary is one session of a project, described for a picker: Path is the
+// handle a later resume_session command uses.
 type Summary struct {
 	Path       string    `json:"path"`
 	Name       string    `json:"name"`
@@ -305,207 +123,140 @@ type Summary struct {
 	FirstText  string    `json:"first_text,omitempty"`
 	Model      string    `json:"model,omitempty"`
 	Active     bool      `json:"active,omitempty"`
+	// LegacyPath is the old session file a migrated session came from, so a
+	// client holding an id derived from that path still finds the session.
+	LegacyPath string `json:"legacy_path,omitempty"`
 }
 
-// List describes every session file of a family, newest first, which is the
-// order a picker wants. Reading a file is best effort: a session that cannot
-// be parsed is reported with what is known about it, because a broken history
-// is still a history the user may want to see and delete.
-func List(dir, prefix, activePath string) ([]Summary, error) {
-	entries, readErr := os.ReadDir(dir)
-	if readErr != nil {
-		if os.IsNotExist(readErr) {
-			return nil, nil
-		}
+// Session is one thread of a project database with its in-memory tree index.
+// Every method takes mu: the agent loop appends on its own goroutine while the
+// transport loop switches models or reads the history on another, and two
+// appends racing on current would split the tree.
+type Session struct {
+	dbPath     string
+	id         string
+	kind       string
+	legacyName string
+	createdAt  time.Time
+	updatedAt  time.Time
+	entries    []*Entry
+	byID       map[string]*Entry
+	current    *Entry
+	db         *sql.DB
 
-		return nil, fmt.Errorf("listing sessions in %s: %w", dir, readErr)
-	}
-
-	summaries := make([]Summary, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !isSessionFile(name) {
-			continue
-		}
-		info, statErr := entry.Info()
-		if statErr != nil {
-			return nil, fmt.Errorf("reading session info for %s: %w", name, statErr)
-		}
-
-		path := filepath.Join(dir, name)
-		summary := Summary{Path: path, Name: name, ModifiedAt: info.ModTime()}
-		if opened, openErr := Open(path); openErr == nil {
-			summary.Messages, summary.FirstText, summary.Model = describe(opened)
-			_ = opened.Close()
-		}
-		summary.Active = sameFile(path, activePath)
-		summaries = append(summaries, summary)
-	}
-
-	sort.Slice(summaries, func(i, j int) bool {
-		if !summaries[i].ModifiedAt.Equal(summaries[j].ModifiedAt) {
-			return summaries[i].ModifiedAt.After(summaries[j].ModifiedAt)
-		}
-
-		return summaries[i].Name > summaries[j].Name
-	})
-
-	return summaries, nil
+	mu sync.Mutex
 }
 
-// describe reports what a picker shows about one session: how many messages it
-// holds, the first user line as its title, and the model it last used.
-func describe(s *Session) (messages int, firstText, model string) {
-	for _, msg := range s.Messages() {
-		if msg.Role == provider.RoleUser {
-			messages++
-			if firstText == "" {
-				firstText = oneLine(msg.Content, firstTextRunes)
-			}
-		}
+// New returns a fresh, unbound session of the project database. The database
+// file appears with the first append, so a run that writes nothing leaves no
+// file behind.
+func New(dbPath, kind string) (*Session, error) {
+	if strings.TrimSpace(dbPath) == "" {
+		return nil, errors.New("creating a session: database path is empty")
 	}
 
-	return messages, firstText, s.Model()
+	return newUnbound(dbPath, newID(), kind, time.Now().UTC().Truncate(time.Millisecond)), nil
 }
 
-// oneLine flattens text to a single line of at most limit runes.
-func oneLine(text string, limit int) string {
-	flattened := strings.Join(strings.Fields(strings.ReplaceAll(text, "\n", " ")), " ")
-	runes := []rune(flattened)
-	if len(runes) > limit {
-		return string(runes[:limit]) + "..."
+// OpenOrNew opens the session a handle names, or returns an unbound session
+// with that id when the database does not hold it yet.
+func OpenOrNew(handle, kind string) (*Session, error) {
+	dbPath, id, ok := ParseHandle(handle)
+	if !ok {
+		return nil, fmt.Errorf("opening session %q: it is not a \"<database>#<session id>\" handle", handle)
 	}
-
-	return flattened
-}
-
-// sameFile compares two paths as the same file, tolerating an empty side.
-func sameFile(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	absA, errA := filepath.Abs(a)
-	absB, errB := filepath.Abs(b)
-
-	return errA == nil && errB == nil && absA == absB
-}
-
-// FamilyPath resolves a path a client named into one file of the project's
-// session family, refusing anything outside it: the path arrives from a client,
-// and the agent must not be steered into an arbitrary file of the session
-// directory.
-func FamilyPath(dir, prefix, path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("resolving session path: %w", err)
-	}
-	if filepath.Dir(abs) != dir || !strings.HasPrefix(filepath.Base(abs), prefix) || !isSessionFile(abs) {
-		return "", fmt.Errorf("session %s does not belong to the family %s", filepath.Base(abs), prefix)
-	}
-
-	return abs, nil
-}
-
-// Delete removes one session file of a family, named by path. The open session
-// is refused: its file is held by the running agent, and an unlinked file keeps
-// taking writes a reader will never see.
-func Delete(dir, prefix, path, activePath string) (string, error) {
-	abs, err := FamilyPath(dir, prefix, path)
-	if err != nil {
-		return "", err
-	}
-	if sameFile(abs, activePath) {
-		return "", fmt.Errorf("session %s is the open session: open another one before deleting it",
-			filepath.Base(abs))
-	}
-	if err := os.Remove(abs); err != nil {
-		return "", fmt.Errorf("deleting session %s: %w", filepath.Base(abs), err)
-	}
-	removeIndexSidecars(abs)
-
-	return abs, nil
-}
-
-// DeleteAll removes every session file of a family except the open one, and
-// reports how many files went.
-func DeleteAll(dir, prefix, activePath string) (int, error) {
-	entries, readErr := os.ReadDir(dir)
-	if readErr != nil {
-		if os.IsNotExist(readErr) {
-			return 0, nil
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return newUnbound(dbPath, id, kind, time.Now().UTC().Truncate(time.Millisecond)), nil
 		}
 
-		return 0, fmt.Errorf("listing sessions in %s: %w", dir, readErr)
+		return nil, fmt.Errorf("reading session database: %w", err)
 	}
 
-	removed := 0
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !isSessionFile(name) {
-			continue
-		}
-		path := filepath.Join(dir, name)
-		if sameFile(path, activePath) {
-			continue
-		}
-		if err := os.Remove(path); err != nil {
-			return removed, fmt.Errorf("deleting session %s: %w", name, err)
-		}
-		removeIndexSidecars(path)
-		removed++
+	sess, err := openExisting(dbPath, id)
+	if err == nil {
+		return sess, nil
+	}
+	if !errors.Is(err, errSessionNotFound) {
+		return nil, err
 	}
 
-	return removed, nil
+	return newUnbound(dbPath, id, kind, time.Now().UTC().Truncate(time.Millisecond)), nil
 }
 
-// isSessionFile reports a name that marks a session file of a family: a
-// current SQLite database or a legacy JSONL file.
-func isSessionFile(name string) bool {
-	if strings.HasSuffix(name, indexExt) {
-		return false
+// Open loads the session a handle names. A legacy session file path is
+// resolved through the project database it was migrated into; an old file that
+// was never migrated is an error that points at the migration utility.
+func Open(ref string) (*Session, error) {
+	if dbPath, id, ok := ParseHandle(ref); ok {
+		return openExisting(dbPath, id)
 	}
-	return strings.HasSuffix(name, sessionExt) || strings.HasSuffix(name, legacyExt)
+
+	return openLegacyPath(ref)
 }
 
-// sessionStampLayout is the clock a session file name carries: the family
-// prefix is the stem with the stamp stripped.
-const sessionStampLayout = "20060102-150405.000"
-
-// FamilyOf returns the directory and name prefix of the family a session path
-// belongs to. A stamped name (prefix + stamp + extension) yields the family
-// prefix; an unstamped name yields its whole stem, so List with that prefix
-// finds only identically named files.
-func FamilyOf(path string) (dir, prefix string) {
-	dir = filepath.Dir(path)
-	stem := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), sessionExt), legacyExt)
-	if len(stem) > len(sessionStampLayout)+1 {
-		if _, err := time.Parse(sessionStampLayout, stem[len(stem)-len(sessionStampLayout):]); err == nil {
-			return dir, stem[:len(stem)-len(sessionStampLayout)-1]
-		}
-	}
-	return dir, stem
+// Handle joins a project database path and a session id into the opaque handle
+// a client holds as session_path.
+func Handle(dbPath, id string) string {
+	return dbPath + handleSep + id
 }
 
-// removeIndexSidecars drops the derived recall index of a session file: the
-// .idx.db and its WAL sidecars, plus the WAL sidecars of a SQLite session
-// database itself. A missing index is not an error: most sessions are never
-// searched, so no index was ever built.
-func removeIndexSidecars(path string) {
-	base := strings.TrimSuffix(strings.TrimSuffix(path, sessionExt), legacyExt) + indexExt
-	_ = os.Remove(base)
-	_ = os.Remove(base + "-wal")
-	_ = os.Remove(base + "-shm")
-	if strings.HasSuffix(path, sessionExt) {
-		_ = os.Remove(path + "-wal")
-		_ = os.Remove(path + "-shm")
+// ParseHandle splits a handle into the project database path and the session
+// id inside it. A path containing a hash mark is kept whole because only the
+// last hash separates the id.
+func ParseHandle(handle string) (dbPath, id string, ok bool) {
+	idx := strings.LastIndex(handle, handleSep)
+	if idx <= 0 || idx == len(handle)-1 {
+		return "", "", false
 	}
+
+	return handle[:idx], handle[idx+1:], true
 }
 
-// Close flushes and closes the backing file. A session that was never written
-// to has no file, and closing one is a no-op.
+// DBPath returns the project database path of this session.
+func (s *Session) DBPath() string {
+	return s.dbPath
+}
+
+// ID returns the stable identifier of this session inside its project database.
+func (s *Session) ID() string {
+	return s.id
+}
+
+// Kind returns the kind of the session: main, a child role or the advisor.
+func (s *Session) Kind() string {
+	return s.kind
+}
+
+// Handle returns the opaque session_path clients hold, "<database>#<id>".
+func (s *Session) Handle() string {
+	return Handle(s.dbPath, s.id)
+}
+
+// LegacyName returns the old session file a migrated session came from,
+// relative to the sessions directory, or empty when it was born in the database.
+func (s *Session) LegacyName() string {
+	return s.legacyName
+}
+
+// Stamp returns the creation clock of the session, which the prompt compiler
+// pins in the environment layer.
+func (s *Session) Stamp() time.Time {
+	return s.createdAt
+}
+
+// DB returns the project database connection of an opened session, nil for a
+// session that has not written its first entry yet. It is how the derived
+// recall index lives in the same file as the session itself.
+func (s *Session) DB() *sql.DB {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.db
+}
+
+// Close flushes and closes the database connection. A session that was never
+// written to has no connection, and closing one is a no-op.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -516,6 +267,7 @@ func (s *Session) Close() error {
 	if err := s.db.Close(); err != nil {
 		return fmt.Errorf("closing session database: %w", err)
 	}
+	s.db = nil
 
 	return nil
 }
@@ -533,6 +285,7 @@ func (s *Session) Current() *Entry {
 func (s *Session) EntryByID(id string) *Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return s.byID[id]
 }
 
@@ -554,16 +307,37 @@ func (s *Session) Append(typ string, payload any) (*Entry, error) {
 	if err := s.ensure(); err != nil {
 		return nil, err
 	}
-
 	if s.current != nil {
 		entry.Parent = s.current.ID
 	}
-	if _, err := s.db.Exec(`INSERT INTO entries(id, parent, ts, type, payload) VALUES (?, ?, ?, ?, ?)`,
-		entry.ID, entry.Parent, entry.TS.Format(time.RFC3339Nano), entry.Type, entry.Payload); err != nil {
+
+	ts := entry.TS.Format(time.RFC3339Nano)
+	created := s.createdAt.Format(time.RFC3339Nano)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("starting the session write: %w", err)
+	}
+	// The insert carries the session row so a fresh database and a restored
+	// session row follow the same path; on a conflict only the activity clock
+	// moves, never the creation time or the legacy alias.
+	if _, err := tx.Exec(`INSERT INTO sessions(id, created_at, updated_at, kind, legacy_name) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at`,
+		s.id, created, ts, s.kind, s.legacyName); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("writing session row: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO entries(session_id, id, parent, ts, type, payload) VALUES (?, ?, ?, ?, ?, ?)`,
+		s.id, entry.ID, entry.Parent, ts, entry.Type, entry.Payload); err != nil {
+		_ = tx.Rollback()
 		return nil, fmt.Errorf("writing session entry: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("committing session entry: %w", err)
+	}
 
+	s.updatedAt = entry.TS
 	s.index(entry)
+
 	return entry, nil
 }
 
@@ -591,6 +365,7 @@ func (s *Session) branch() []*Entry {
 	for i := len(reversed) - 1; i >= 0; i-- {
 		branch = append(branch, reversed[i])
 	}
+
 	return branch
 }
 
@@ -640,6 +415,7 @@ func (s *Session) Messages() []provider.Message {
 		msg.EntryID = entry.ID
 		messages = append(messages, msg)
 	}
+
 	return completeToolCalls(messages)
 }
 
@@ -658,6 +434,7 @@ func (s *Session) Model() string {
 			model = change.Model
 		}
 	}
+
 	return model
 }
 
@@ -671,6 +448,7 @@ func (s *Session) Navigate(id string) (*Entry, error) {
 		return nil, fmt.Errorf("session entry %q not found", id)
 	}
 	s.current = entry
+
 	return entry, nil
 }
 
@@ -699,19 +477,17 @@ func (s *Session) TruncateTo(id string) (int, error) {
 	if err := s.ensure(); err != nil {
 		return 0, err
 	}
-	// ensure may have reloaded the database: re-check the tip, since a reload
-	// keeps the same branch, so idx still names the same entry.
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, fmt.Errorf("starting the truncate transaction: %w", err)
 	}
-	stmt, err := tx.Prepare(`DELETE FROM entries WHERE id = ?`)
+	stmt, err := tx.Prepare(`DELETE FROM entries WHERE session_id = ? AND id = ?`)
 	if err != nil {
 		_ = tx.Rollback()
 		return 0, fmt.Errorf("preparing the truncate delete: %w", err)
 	}
 	for _, entry := range dropped {
-		if _, err := stmt.Exec(entry.ID); err != nil {
+		if _, err := stmt.Exec(s.id, entry.ID); err != nil {
 			_ = stmt.Close()
 			_ = tx.Rollback()
 			return 0, fmt.Errorf("deleting entry %s: %w", entry.ID, err)
@@ -720,6 +496,11 @@ func (s *Session) TruncateTo(id string) (int, error) {
 	if err := stmt.Close(); err != nil {
 		_ = tx.Rollback()
 		return 0, fmt.Errorf("closing the truncate delete: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE sessions SET updated_at = ? WHERE id = ?`,
+		branch[idx].TS.Format(time.RFC3339Nano), s.id); err != nil {
+		_ = tx.Rollback()
+		return 0, fmt.Errorf("updating the session clock: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("committing the truncate: %w", err)
@@ -738,14 +519,35 @@ func (s *Session) TruncateTo(id string) (int, error) {
 	}
 	s.entries = kept
 	s.current = branch[idx]
+	s.updatedAt = branch[idx].TS
+
 	return len(dropped), nil
 }
 
-// loadDB indexes every entry of the database, oldest first. A crash between
-// an INSERT and its commit leaves no torn row: the transaction either landed
-// or it did not.
+// ensure is the lazy half of a session: an unbound session has no database
+// connection, so the first write opens the project database and creates its
+// schema. It runs under mu, where appends are serialized.
+func (s *Session) ensure() error {
+	if s.db != nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.dbPath), 0o755); err != nil {
+		return fmt.Errorf("creating session directory: %w", err)
+	}
+	db, err := openStore(s.dbPath)
+	if err != nil {
+		return err
+	}
+	s.db = db
+
+	return nil
+}
+
+// loadDB indexes every entry of one session, oldest first. A crash between an
+// INSERT and its commit leaves no torn row: the transaction either landed or
+// it did not.
 func (s *Session) loadDB() error {
-	rows, err := s.db.Query(`SELECT id, parent, ts, type, payload FROM entries ORDER BY seq`)
+	rows, err := s.db.Query(`SELECT id, parent, ts, type, payload FROM entries WHERE session_id = ? ORDER BY seq`, s.id)
 	if err != nil {
 		return fmt.Errorf("reading session entries: %w", err)
 	}
@@ -766,49 +568,228 @@ func (s *Session) loadDB() error {
 		entry.TS = parsed
 		s.index(&entry)
 	}
+
 	return rows.Err()
-}
-
-// loadJSONL indexes a legacy JSONL session file. A crash between a write and
-// its sync can leave a torn line at the very end; it is dropped, because the
-// file is migrated to SQLite on the first append and a session that cannot be
-// opened loses everything before that line as well.
-func (s *Session) loadJSONL(path string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("reading session file: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
-	scanner.Split(splitLines)
-	line := 0
-	for scanner.Scan() {
-		raw := scanner.Bytes()
-		line++
-		if len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		var entry Entry
-		if err := json.Unmarshal(raw, &entry); err != nil || entry.ID == "" {
-			if !bytes.HasSuffix(raw, []byte("\n")) {
-				break // torn tail: drop the fragment, keep what is before it
-			}
-			if err != nil {
-				return fmt.Errorf("parsing session file line %d: %w", line, err)
-			}
-			return fmt.Errorf("parsing session file line %d: entry has no id", line)
-		}
-		s.index(&entry)
-	}
-	return scanner.Err()
 }
 
 func (s *Session) index(entry *Entry) {
 	s.entries = append(s.entries, entry)
 	s.byID[entry.ID] = entry
 	s.current = entry
+}
+
+// openExisting opens one session of an existing project database. The sentinel
+// lets OpenOrNew tell a missing session from a broken database.
+func openExisting(dbPath, id string) (*Session, error) {
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("opening session %q: %w", id, errSessionNotFound)
+		}
+
+		return nil, fmt.Errorf("reading session database: %w", err)
+	}
+	db, err := openSQL(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := loadSession(db, dbPath, id)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	sess.db = db
+
+	return sess, nil
+}
+
+// loadSession reads the row and the entries of one session from db.
+func loadSession(db *sql.DB, dbPath, id string) (*Session, error) {
+	sess := &Session{
+		dbPath: dbPath,
+		id:     id,
+		byID:   map[string]*Entry{},
+		db:     db,
+	}
+	var createdAt, updatedAt string
+	err := db.QueryRow(`SELECT created_at, updated_at, kind, legacy_name FROM sessions WHERE id = ?`, id).
+		Scan(&createdAt, &updatedAt, &sess.kind, &sess.legacyName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("session %q in %s: %w", id, filepath.Base(dbPath), errSessionNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading session row: %w", err)
+	}
+	sess.createdAt, err = time.Parse(time.RFC3339Nano, createdAt)
+	if err != nil {
+		return nil, fmt.Errorf("parsing session creation time %q: %w", createdAt, err)
+	}
+	sess.updatedAt, err = time.Parse(time.RFC3339Nano, updatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("parsing session activity time %q: %w", updatedAt, err)
+	}
+	if sess.kind == "" {
+		sess.kind = KindMain
+	}
+	if err := sess.loadDB(); err != nil {
+		return nil, err
+	}
+
+	return sess, nil
+}
+
+var errSessionNotFound = errors.New("session not found")
+
+// openLegacyPath resolves an old per-session file path to the session it was
+// migrated into. The file itself is never read or rewritten by a run.
+func openLegacyPath(path string) (*Session, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolving session path: %w", err)
+	}
+	base := filepath.Base(abs)
+	stem := strings.TrimSuffix(strings.TrimSuffix(base, sessionExt), legacyExt)
+	prefix, ok := legacyFamilyPrefix(stem)
+	if !ok {
+		return nil, fmt.Errorf("opening session %s: not a session handle or a legacy session file", path)
+	}
+	dbPath := filepath.Join(filepath.Dir(abs), prefix+sessionExt)
+	if dbPath == abs {
+		return nil, fmt.Errorf("opening session %s: a project database path needs a \"#<session id>\" handle", path)
+	}
+
+	return openAlias(dbPath, base, stem, abs)
+}
+
+// openAlias finds a migrated session by its old file name or its old stem id.
+func openAlias(dbPath, legacyName, id, original string) (*Session, error) {
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if _, statErr := os.Stat(original); statErr == nil {
+				return nil, fmt.Errorf("session %s has not been migrated: run ksh sessions migrate", filepath.Base(original))
+			}
+
+			return nil, fmt.Errorf("session %s not found in %s", filepath.Base(original), filepath.Base(dbPath))
+		}
+
+		return nil, fmt.Errorf("reading session database: %w", err)
+	}
+	db, err := openSQL(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	var foundID string
+	err = db.QueryRow(`SELECT id FROM sessions WHERE legacy_name = ? OR id = ? LIMIT 1`, legacyName, id).Scan(&foundID)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = db.Close()
+		if _, statErr := os.Stat(original); statErr == nil {
+			return nil, fmt.Errorf("session %s has not been migrated: run ksh sessions migrate", filepath.Base(original))
+		}
+
+		return nil, fmt.Errorf("session %s not found in %s", filepath.Base(original), filepath.Base(dbPath))
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("reading session row: %w", err)
+	}
+	sess, err := loadSession(db, dbPath, foundID)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	sess.db = db
+
+	return sess, nil
+}
+
+// openStore opens or creates a project database and creates its schema. The
+// WAL switch and the schema creation take the database write lock, so both wait
+// out the short busy window two connections can hit while the same project
+// database is born.
+func openStore(dbPath string) (*sql.DB, error) {
+	db, err := openSQL(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := execBusyRetry(db, `PRAGMA journal_mode = WAL`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("enabling WAL on session database: %w", err)
+	}
+	if err := execBusyRetry(db, storeLayout); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("creating the session layout: %w", err)
+	}
+
+	return db, nil
+}
+
+// openSQL opens one connection to a project database with the pragmas every
+// writer and reader needs: a busy timeout so concurrent processes wait for the
+// one write lock instead of failing, and FULL sync so an acknowledged entry
+// survives a crash. WAL is a property of the database file and is enabled by
+// openStore when the file is born.
+func openSQL(dbPath string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", storeDSN(dbPath))
+	if err != nil {
+		return nil, fmt.Errorf("opening session database: %w", err)
+	}
+	// One connection per handle: the pool would open a second writer to the
+	// same file, and SQLite allows one writer at a time.
+	db.SetMaxOpenConns(1)
+
+	return db, nil
+}
+
+func storeDSN(dbPath string) string {
+	params := url.Values{}
+	params.Set("_busy_timeout", fmt.Sprint(busyTimeoutMs))
+	params.Set("_synchronous", "FULL")
+
+	return dbPath + "?" + params.Encode()
+}
+
+// busyRetryAttempts and busyRetryDelay bound the retry around the database
+// bootstrap statements, where SQLite can report SQLITE_BUSY before the busy
+// timeout gets a chance to wait.
+const (
+	busyRetryAttempts = 5
+	busyRetryDelay    = 25 * time.Millisecond
+)
+
+func execBusyRetry(db *sql.DB, statement string) error {
+	var err error
+	for attempt := 0; attempt < busyRetryAttempts; attempt++ {
+		if _, err = db.Exec(statement); err == nil || !isBusyErr(err) {
+			return err
+		}
+		time.Sleep(busyRetryDelay)
+	}
+
+	return err
+}
+
+func isBusyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked")
+}
+
+func newUnbound(dbPath, id, kind string, at time.Time) *Session {
+	if kind == "" {
+		kind = KindMain
+	}
+
+	return &Session{
+		dbPath:    dbPath,
+		id:        id,
+		kind:      kind,
+		createdAt: at,
+		updatedAt: at,
+		byID:      map[string]*Entry{},
+	}
 }
 
 // indexOfEntry returns the position of id within branch.
@@ -818,6 +799,7 @@ func indexOfEntry(branch []*Entry, id string) (int, bool) {
 			return i, true
 		}
 	}
+
 	return 0, false
 }
 
@@ -867,19 +849,8 @@ func completeToolCalls(messages []provider.Message) []provider.Message {
 		}
 		i = j - 1
 	}
-	return out
-}
 
-// splitLines yields lines with their terminator, so the byte offset of
-// every line is exact and a final line without one is recognizable.
-func splitLines(data []byte, atEOF bool) (int, []byte, error) {
-	if atEOF && len(data) > 0 {
-		return len(data), data, nil
-	}
-	if i := bytes.IndexByte(data, '\n'); i >= 0 {
-		return i + 1, data[:i+1], nil
-	}
-	return 0, nil, nil
+	return out
 }
 
 func encodePayload(payload any) (json.RawMessage, error) {
@@ -890,14 +861,17 @@ func encodePayload(payload any) (json.RawMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encoding session payload: %w", err)
 	}
+
 	return raw, nil
 }
 
-// newID returns a sortable, collision-resistant entry identifier.
+// newID returns a sortable, collision-resistant identifier used for session
+// and entry ids.
 func newID() string {
 	var buf [6]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
+
 	return fmt.Sprintf("%d-%s", time.Now().UnixNano(), hex.EncodeToString(buf[:]))
 }
