@@ -48,6 +48,12 @@ type ConsolidationReport struct {
 	Suggested int
 	// ByAction counts the suggestions by their action.
 	ByAction map[string]int
+	// StaleConfirmed is the records ConfirmAuto settled before the model run:
+	// a quiet source change whose witnesses still live, confirmed by rule.
+	// StaleError is a partial failure of that rule: some marks settled, the
+	// rest keep waiting, and the error says why the rule stopped.
+	StaleConfirmed []string
+	StaleError     string
 	// Changes is every suggestion the run wrote, in the order it wrote them.
 	// A notes run applies each suggestion at once, so Applied says whether
 	// the change landed; an inbox run leaves the suggestions for a human.
@@ -173,9 +179,18 @@ func (s *Service) Consolidate(ctx context.Context, llm LLM) (ConsolidationReport
 // records that stopped being true get a suggestion, the rest keep. A note that
 // already carries a suggestion waits for the human and is skipped. An explicit
 // run applies each suggestion at once, so a notes run changes the memory it
-// checked; the inbox run above only advises.
+// checked; the inbox run above only advises. Before the model runs, the
+// deterministic stale marks are settled by rule: a quiet source change whose
+// witnesses still live is confirmed without a model call, and only the marks
+// a rule cannot settle reach the model as a hint.
 func (s *Service) ConsolidateNotes(ctx context.Context, llm LLM) (ConsolidationReport, error) {
-	return s.runConsolidation(ctx, llm, TierNotes, consolidationNotesSystem, s.validNotesSuggestion, true)
+	confirmed, staleErr := s.ConfirmAuto(ctx)
+	report, err := s.runConsolidation(ctx, llm, TierNotes, consolidationNotesSystem, s.validNotesSuggestion, true)
+	report.StaleConfirmed = confirmed
+	if staleErr != nil {
+		report.StaleError = staleErr.Error()
+	}
+	return report, err
 }
 
 func (s *Service) runConsolidation(ctx context.Context, llm LLM, tier Tier, system string, valid func(suggestionItem) bool, apply bool) (ConsolidationReport, error) {

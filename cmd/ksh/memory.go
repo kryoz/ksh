@@ -322,6 +322,15 @@ func (c *cli) memConsolidateCommand() *cobra.Command {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 					"Просмотрено %d заметок, подсказок %d. Подсказки применены автоматически; лог в consolidations.log.\n",
 					report.Scanned, report.Suggested)
+				if len(report.StaleConfirmed) > 0 {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Снято stale правилом: %d\n", len(report.StaleConfirmed))
+					for _, id := range report.StaleConfirmed {
+						_, _ = fmt.Fprintln(cmd.OutOrStdout(), "- "+id)
+					}
+				}
+				if report.StaleError != "" {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Ошибка stale-правила: %s\n", report.StaleError)
+				}
 				for _, change := range report.Changes {
 					line := fmt.Sprintf("- %s: %s", change.Action, change.ID)
 					if change.Target != "" {

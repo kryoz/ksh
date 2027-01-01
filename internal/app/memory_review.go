@@ -156,8 +156,22 @@ func (m *memoryService) reviewConsolidateNotes(ctx context.Context) (protocol.Me
 	out := protocol.MemoryReviewReport{
 		Action: "consolidate_notes",
 		Count:  report.Suggested,
-		Text: fmt.Sprintf("Консолидация заметок: просмотрено %d, подсказок %d, применено %d, ошибок %d",
-			report.Scanned, report.Suggested, applied, failed),
+		Text: fmt.Sprintf("Консолидация заметок: просмотрено %d, подсказок %d, применено %d, ошибок %d, stale снято правилом: %d",
+			report.Scanned, report.Suggested, applied, failed, len(report.StaleConfirmed)),
+	}
+	for _, id := range report.StaleConfirmed {
+		out.Items = append(out.Items, protocol.MemoryReviewItem{
+			ID:               id,
+			SuggestionAction: "confirm",
+			Applied:          true,
+		})
+	}
+	if report.StaleError != "" {
+		out.Items = append(out.Items, protocol.MemoryReviewItem{
+			ID:               "stale",
+			SuggestionAction: "confirm-error",
+			SuggestionReason: report.StaleError,
+		})
 	}
 	for _, change := range report.Changes {
 		out.Items = append(out.Items, protocol.MemoryReviewItem{

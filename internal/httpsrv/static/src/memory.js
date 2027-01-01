@@ -188,7 +188,7 @@ function drawMemoryNotes(pane, tier) {
   if (tier === "notes") {
     const consolidate = document.createElement("button");
     consolidate.textContent = "Консолидировать записи";
-    consolidate.title = "Проверить принятые записи на дубли и устаревшие: модель предложит keep, merge_into, supersede или archive, и подсказки применятся автоматически, без подтверждения. То же, что ksh mem consolidate --notes";
+    consolidate.title = "Проверить принятые записи на дубли и устаревшие: тихие stale-пометки снимутся правилом без модели, а модель предложит keep, merge_into, supersede или archive, и подсказки применятся автоматически, без подтверждения. То же, что ksh mem consolidate --notes";
     consolidate.onclick = () => runMemoryConsolidation();
     controls.appendChild(consolidate);
   }
@@ -226,7 +226,7 @@ function runMemoryConsolidation() {
   command("memory_review", { action: "search", tier: "notes", status: "active" }).then((r) => {
     const count = r.success && r.data ? r.data.count : 0;
     const what = count ? count + " принятых записей" : "принятые записи";
-    if (!confirm("Запустить консолидацию " + what + "? Модель проверит дубли и устаревшие записи, и подсказки (keep, merge_into, supersede, archive) применятся автоматически, без подтверждения. Изменения видны в логе и в консолидациях.log.")) return;
+    if (!confirm("Запустить консолидацию " + what + "? Тихие stale-пометки снимутся правилом без модели, а модель проверит дубли и остальные устаревшие записи; подсказки (keep, merge_into, supersede, archive) применятся автоматически, без подтверждения. Изменения видны в логе и в консолидациях.log.")) return;
     openPanel("Консолидация памяти", (body) => {
       const status = document.createElement("p");
       status.textContent = "Проверка записей… модель работает, это может занять время.";
@@ -272,6 +272,8 @@ function drawConsolidationLog(log, data) {
     merge_into: "слита в",
     supersede: "заменена на",
     archive: "в архив",
+    confirm: "stale снят правилом",
+    "confirm-error": "stale: ошибка правила",
   };
   for (const item of items) {
     const line = document.createElement("div");

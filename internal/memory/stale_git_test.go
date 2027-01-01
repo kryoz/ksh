@@ -421,6 +421,37 @@ func TestConfirmAutoSettlesOnlyTheWitnessedMarks(t *testing.T) {
 	}
 }
 
+// TestConsolidateNotesSettlesStaleByRule pins that a notes consolidation
+// confirms the quiet stale marks by rule before the model runs, and leaves
+// the marks without a witness for the model.
+func TestConsolidateNotesSettlesStaleByRule(t *testing.T) {
+	service, root, git := gitProject(t)
+	source := filepath.Join(root, "kept.sql")
+	writeFile(t, source, "-- Alpha\nselect 1;\n")
+	git("add", "-A")
+	git("commit", "-qm", "the source")
+	witnessed := rememberWitness(t, service, "alpha", "kept.sql", "Правки идут через `Alpha`.")
+	silent := rememberSource(t, service, "quiet", "kept.sql")
+	writeFile(t, source, "-- Alpha\nselect 2;\n")
+	git("commit", "-qam", "the edit")
+	llm := &fakeLLM{answers: []string{
+		`{"suggestions":[{"id":"` + witnessed.ID + `","action":"keep"},{"id":"` + silent.ID + `","action":"keep"}]}`,
+	}}
+	report, err := service.ConsolidateNotes(context.Background(), llm)
+	if err != nil {
+		t.Fatalf("ConsolidateNotes() error = %v", err)
+	}
+	if want := []string{witnessed.ID}; !slices.Equal(report.StaleConfirmed, want) {
+		t.Fatalf("StaleConfirmed = %q, want %q", report.StaleConfirmed, want)
+	}
+	if reason := reasonOf(t, service, witnessed.ID); reason != "" {
+		t.Fatalf("Stale() = %q after consolidation, want the mark settled by rule", reason)
+	}
+	if want := StaleSourceChanged + ": kept.sql"; reasonOf(t, service, silent.ID) != want {
+		t.Fatalf("Stale() = %q for the record without a witness, want %q", reasonOf(t, service, silent.ID), want)
+	}
+}
+
 // TestConfirmRefreshesTheWitnesses pins the review decision over a refuted
 // record: the rewrite puts the name back, the confirm moves the hash, the
 // blob and the witnesses to what the disk holds, and the mark dies.
