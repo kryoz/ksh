@@ -1387,8 +1387,6 @@ html.board-view #board { display: flex; }
 }
 .task-card[data-status="IN PROGRESS"] { border-left-color: var(--ok); }
 .task-card[data-status="CODE REVIEW"] { border-left-color: var(--violet); }
-.task-card[data-status="IN PROGRESS"] .task-status { color: var(--ok); border-color: var(--ok); }
-.task-card[data-status="CODE REVIEW"] .task-status { color: var(--violet); border-color: var(--violet); }
 .task-card[data-status="PENDING"] { border-left-color: var(--warn); }
 .task-card[data-status="DONE"] { border-left-color: var(--ok); opacity: .82; }
 .task-card[data-status="CANCELED"] { opacity: .72; }
@@ -1406,18 +1404,21 @@ html.board-view #board { display: flex; }
 }
 .task-head .task-drag-handle svg { width: 14px; height: 14px; }
 .task-id { color: var(--text); font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
-.task-type, .task-lang, .task-status, .task-style {
+.task-type, .task-lang, .task-style, .task-model {
   padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius);
   color: var(--dim); font-size: 11px; text-transform: uppercase;
 }
-.task-status { color: var(--accent); border-color: var(--accent); }
+.task-model { display: inline-flex; gap: 4px; align-items: center; max-width: 100%; text-transform: none; }
+.task-model-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.task-model-effort { flex: 0 0 auto; }
 .task-style { display: inline-flex; gap: 4px; align-items: center; }
 .task-style svg { width: 13px; height: 13px; flex: 0 0 auto; }
 .task-head .grow { flex: 1; }
 .task-head .task-project-name { font: 700 16px/1.3 var(--sans); color: var(--text); overflow-wrap: anywhere; }
 .task-project { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 0 0 6px; }
 .task-project .root { font: 11px/1.5 var(--mono); color: var(--dim); overflow-wrap: anywhere; flex: 1 1 auto; min-width: 0; }
-.task-project .task-type, .task-project .task-lang, .task-project .task-style, .task-project .task-model { flex: 0 0 auto; }
+.task-head .task-type, .task-head .task-lang, .task-head .task-style { flex: 0 0 auto; }
+.task-head .task-model { flex: 0 1 auto; min-width: 0; }
 /* The third card line is the status workflow; the current stage carries its hue. */
 .task-pipeline { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin: 0 0 6px; }
 .pipeline-step {
@@ -4814,6 +4815,7 @@ function insertSkillTrigger(name) {
   // A caret right after text would glue the phrase onto it.
   if (start > 0 && !/\s/.test(input.value.charAt(start - 1))) phrase = " " + phrase;
   input.value = input.value.slice(0, start) + phrase + input.value.slice(end);
+  saveDraft();
   const pos = start + phrase.length;
   $("modal").close();
   input.focus();
@@ -5816,6 +5818,7 @@ function refreshState() {
     // A window opened without ?project= still needs the root to address its commands.
     // s.project is only the directory name for display; the full root is project_root.
     if (!projectRoot && s.project_root) projectRoot = s.project_root;
+    restoreDraft();
     const path = s.session_path || "";
     if (gen === sessionGen && path) {
       if (sessionPath && path !== sessionPath) {
@@ -5875,6 +5878,31 @@ function loadCommands() {
   });
 }
 
+// The draft survives a trip to the board and back: the board is a full page
+// load, so the text is kept in sessionStorage under the project root. A new
+// tab has its own storage, and a sent draft clears its entry.
+let draftRestoredFor = "";
+function draftKey() {
+  return "ksh.draft:" + (projectRoot || projectParam || "");
+}
+function saveDraft() {
+  try {
+    const value = $("input").value;
+    if (value) sessionStorage.setItem(draftKey(), value);
+    else sessionStorage.removeItem(draftKey());
+  } catch (e) { /* storage unavailable: the draft lives only in the field */ }
+}
+function restoreDraft() {
+  const key = draftKey();
+  if (draftRestoredFor === key || $("input").value) return;
+  draftRestoredFor = key;
+  try {
+    const value = sessionStorage.getItem(key)
+      || (key !== "ksh.draft:" ? sessionStorage.getItem("ksh.draft:") : null);
+    if (value) $("input").value = value;
+  } catch (e) { /* storage unavailable */ }
+}
+
 // submit sends the draft: a slash line becomes a protocol command, anything
 // else is a prompt with the attachments the page picked up.
 function submit() {
@@ -5882,6 +5910,7 @@ function submit() {
   if (!text.trim() && !$("image").files.length) return;
   const draft = text.trim();
   $("input").value = "";
+  saveDraft();
   closeMention();
 
   if (draft.startsWith("/") && slash.some((s) => s.name === commandName(draft))) {
@@ -7720,7 +7749,9 @@ $("input").addEventListener("keydown", (e) => {
 });
 $("input").addEventListener("input", refreshMention);
 $("input").addEventListener("click", refreshMention);
+$("input").addEventListener("input", saveDraft);
 $("input").addEventListener("blur", closeMention);
+if (!boardMode) restoreDraft();
 $("abort").onclick = () => command("abort").then(refreshState);
 // The attachment mark opens the picker the hidden input owns, and its badge
 // counts what the draft carries: the file list itself stays off the sheet.
@@ -7988,6 +8019,7 @@ function openBoard(event) {
       event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
   if (event) event.preventDefault();
   leavingForBoard = true;
+  saveDraft();
   location.href = boardURL(projectRoot);
 }
 window.addEventListener("beforeunload", (e) => {
@@ -8726,25 +8758,15 @@ function buildTaskCard(task) {
   const id = mk("span", "task-id");
   id.textContent = "#" + task.id;
   head.appendChild(id);
-  const status = mk("span", "task-status");
-  status.textContent = task.status;
-  head.appendChild(status);
   head.appendChild(mk("span", "grow"));
-  card.appendChild(head);
-
-  const projectLine = mk("div", "task-project");
-  projectLine.title = task.project || "";
-  const projectRoot = mk("span", "root");
-  projectRoot.textContent = task.project || "";
-  projectLine.appendChild(projectRoot);
   const type = mk("span", "task-type");
   type.textContent = task.type || "coding";
   type.title = "task type: " + (task.type || "coding");
-  projectLine.appendChild(type);
+  head.appendChild(type);
   const lang = mk("span", "task-lang");
-  lang.textContent = "шаблон: " + (task.lang || "none");
+  lang.textContent = task.lang || "none";
   lang.title = "system prompt template: " + (task.lang || "none");
-  projectLine.appendChild(lang);
+  head.appendChild(lang);
   const styleName = TASK_STYLES.includes(task.style) ? task.style : "restrained";
   const style = mk("span", "task-style");
   style.title = "change style: " + styleName;
@@ -8752,13 +8774,27 @@ function buildTaskCard(task) {
   const styleText = mk("span");
   styleText.textContent = TASK_STYLE_LABEL[styleName];
   style.appendChild(styleText);
-  projectLine.appendChild(style);
+  head.appendChild(style);
   if (task.model || task.reasoningEffort) {
     const model = mk("span", "task-model");
-    model.textContent = "модель: " + (task.model || "по умолчанию") + (task.reasoningEffort ? " (" + task.reasoningEffort + ")" : "");
     model.title = "model override: " + (task.model || "(project default)") + (task.reasoningEffort ? ", reasoningEffort: " + task.reasoningEffort : "");
-    projectLine.appendChild(model);
+    const name = mk("span", "task-model-name");
+    name.textContent = task.model || "по умолчанию";
+    model.appendChild(name);
+    if (task.reasoningEffort) {
+      const effort = mk("span", "task-model-effort");
+      effort.textContent = "· " + task.reasoningEffort;
+      model.appendChild(effort);
+    }
+    head.appendChild(model);
   }
+  card.appendChild(head);
+
+  const projectLine = mk("div", "task-project");
+  projectLine.title = task.project || "";
+  const projectRoot = mk("span", "root");
+  projectRoot.textContent = task.project || "";
+  projectLine.appendChild(projectRoot);
   card.appendChild(projectLine);
   card.appendChild(buildTaskPipeline(task));
 

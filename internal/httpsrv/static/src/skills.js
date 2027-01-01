@@ -154,6 +154,7 @@ function insertSkillTrigger(name) {
   // A caret right after text would glue the phrase onto it.
   if (start > 0 && !/\s/.test(input.value.charAt(start - 1))) phrase = " " + phrase;
   input.value = input.value.slice(0, start) + phrase + input.value.slice(end);
+  saveDraft();
   const pos = start + phrase.length;
   $("modal").close();
   input.focus();

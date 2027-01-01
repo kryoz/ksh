@@ -681,25 +681,15 @@ function buildTaskCard(task) {
   const id = mk("span", "task-id");
   id.textContent = "#" + task.id;
   head.appendChild(id);
-  const status = mk("span", "task-status");
-  status.textContent = task.status;
-  head.appendChild(status);
   head.appendChild(mk("span", "grow"));
-  card.appendChild(head);
-
-  const projectLine = mk("div", "task-project");
-  projectLine.title = task.project || "";
-  const projectRoot = mk("span", "root");
-  projectRoot.textContent = task.project || "";
-  projectLine.appendChild(projectRoot);
   const type = mk("span", "task-type");
   type.textContent = task.type || "coding";
   type.title = "task type: " + (task.type || "coding");
-  projectLine.appendChild(type);
+  head.appendChild(type);
   const lang = mk("span", "task-lang");
-  lang.textContent = "шаблон: " + (task.lang || "none");
+  lang.textContent = task.lang || "none";
   lang.title = "system prompt template: " + (task.lang || "none");
-  projectLine.appendChild(lang);
+  head.appendChild(lang);
   const styleName = TASK_STYLES.includes(task.style) ? task.style : "restrained";
   const style = mk("span", "task-style");
   style.title = "change style: " + styleName;
@@ -707,13 +697,27 @@ function buildTaskCard(task) {
   const styleText = mk("span");
   styleText.textContent = TASK_STYLE_LABEL[styleName];
   style.appendChild(styleText);
-  projectLine.appendChild(style);
+  head.appendChild(style);
   if (task.model || task.reasoningEffort) {
     const model = mk("span", "task-model");
-    model.textContent = "модель: " + (task.model || "по умолчанию") + (task.reasoningEffort ? " (" + task.reasoningEffort + ")" : "");
     model.title = "model override: " + (task.model || "(project default)") + (task.reasoningEffort ? ", reasoningEffort: " + task.reasoningEffort : "");
-    projectLine.appendChild(model);
+    const name = mk("span", "task-model-name");
+    name.textContent = task.model || "по умолчанию";
+    model.appendChild(name);
+    if (task.reasoningEffort) {
+      const effort = mk("span", "task-model-effort");
+      effort.textContent = "· " + task.reasoningEffort;
+      model.appendChild(effort);
+    }
+    head.appendChild(model);
   }
+  card.appendChild(head);
+
+  const projectLine = mk("div", "task-project");
+  projectLine.title = task.project || "";
+  const projectRoot = mk("span", "root");
+  projectRoot.textContent = task.project || "";
+  projectLine.appendChild(projectRoot);
   card.appendChild(projectLine);
   card.appendChild(buildTaskPipeline(task));
 

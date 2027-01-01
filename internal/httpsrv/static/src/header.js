@@ -192,6 +192,7 @@ function refreshState() {
     // A window opened without ?project= still needs the root to address its commands.
     // s.project is only the directory name for display; the full root is project_root.
     if (!projectRoot && s.project_root) projectRoot = s.project_root;
+    restoreDraft();
     const path = s.session_path || "";
     if (gen === sessionGen && path) {
       if (sessionPath && path !== sessionPath) {

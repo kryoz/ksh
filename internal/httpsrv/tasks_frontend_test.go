@@ -176,13 +176,14 @@ const card = buildTaskCard({ id: "1", status: "NEW", type: "coding", lang: "go",
 assert.equal(card.children[0].className, "task-head");
 assert.equal(card.children[1].className, "task-project");
 assert.equal(card.children[1].children[0].textContent, "/a/b/ksh");
-assert.equal(card.children[1].children[1].className, "task-type");
-assert.equal(card.children[1].children[1].textContent, "coding");
-assert.equal(card.children[1].children[2].textContent, "шаблон: go");
-assert.equal(card.children[1].children[3].children[1].textContent, "creative");
+assert.equal(card.children[0].children[4].className, "task-type");
+assert.equal(card.children[0].children[4].textContent, "coding");
+assert.equal(card.children[0].children[5].textContent, "go");
+assert.equal(card.children[0].children[6].children[1].textContent, "creative");
 assert.equal(card.children[0].children[1].className, "task-project-name");
 assert.equal(card.children[0].children[1].textContent, "ksh");
-assert.equal(card.children[0].children[3].className, "task-status");
+assert.equal(card.children[0].children[3].className, "grow");
+assert.ok(!card.children[0].children.some((c) => c.className === "task-status"));
 assert.equal(card.children[2].className, "task-pipeline");
 assert.equal(card.children[3].className, "task-desc");
 const facts = card.children.find((c) => c.className === "task-facts");
@@ -200,7 +201,16 @@ assert.equal(!!done.draggable, false);
 assert.equal(done.children[0].children[0].className, "task-project-name");
 assert.equal(done.children[0].children[0].textContent, "b");
 assert.equal(done.children[0].children[1].className, "task-id");
-
+const withModel = buildTaskCard({ id: "3", status: "NEW", type: "coding", lang: "none",
+  style: "restrained", project: "/a/b", model: "claude-sonnet-4-5", reasoningEffort: "high",
+  createdAt: 1000, updatedAt: 1000, description: "m" });
+const modelChip = withModel.children[0].children.find((c) => c.className === "task-model");
+assert.ok(modelChip);
+assert.equal(modelChip.children[0].textContent, "claude-sonnet-4-5");
+assert.equal(modelChip.children[1].textContent, "· high");
+const noModel = buildTaskCard({ id: "4", status: "NEW", type: "coding", lang: "none",
+  style: "restrained", project: "/a/b", createdAt: 1000, updatedAt: 1000, description: "n" });
+assert.ok(!noModel.children[0].children.some((c) => c.className === "task-model"));
 assert.ok(taskCompare({ queueRank: 3, createdAt: 1000, id: "a" }, { queueRank: 2, createdAt: 9000, id: "b" }) < 0);
 assert.ok(taskCompare({ queueRank: 0, createdAt: 2000, id: "a" }, { queueRank: 0, createdAt: 1000, id: "b" }) < 0);
 assert.equal(taskCanDrag({ status: "NEW" }), true);
@@ -450,7 +460,7 @@ function boot() {
     loadHistory: () => Promise.resolve(),
     loadCommands: noop, refreshState: noop, refreshCtx: noop,
     refreshMemoryBadge: noop, refreshChangedBadge: noop,
-    listen: noop, enterTaskTarget: noop, tickSlow: noop, setInterval: noop
+    listen: noop, enterTaskTarget: noop, tickSlow: noop, setInterval: noop, saveDraft: noop
   });
   return {
     tasksLink, location,
@@ -1334,5 +1344,52 @@ assert.deepEqual(opened[1], ["/?project=%2Fp&task=t1&session=db%23rev&token=tok"
 	cmd.Dir = filepath.Join("static")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("dive into task: %v\n%s", err, out)
+	}
+}
+
+// TestDraftSurvivesBoardTrip checks the composer draft is kept per project
+// in sessionStorage and restored on return from the board.
+func TestDraftSurvivesBoardTrip(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	logic := `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const store = new Map();
+global.sessionStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+};
+const input = { value: "" };
+global.$ = (id) => id === "input" ? input : { value: "" };
+global.projectParam = "/p";
+let projectRoot = "/p";
+vm.runInThisContext(fs.readFileSync("src/input.js", "utf8"));
+input.value = "half typed";
+saveDraft();
+assert.equal(store.get("ksh.draft:/p"), "half typed");
+input.value = "";
+restoreDraft();
+assert.equal(input.value, "half typed");
+// A different project does not inherit the draft.
+projectRoot = "/other";
+input.value = "";
+restoreDraft();
+assert.equal(input.value, "");
+// Clearing the field clears the stored draft.
+input.value = "x";
+saveDraft();
+input.value = "";
+saveDraft();
+assert.equal(store.has("ksh.draft:/other"), false);
+`
+	cmd := exec.Command(node, "-e", logic)
+	cmd.Dir = filepath.Join("static")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("draft: %v\n%s", err, out)
 	}
 }

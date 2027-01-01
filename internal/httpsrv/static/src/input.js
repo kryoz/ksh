@@ -1,3 +1,28 @@
+// The draft survives a trip to the board and back: the board is a full page
+// load, so the text is kept in sessionStorage under the project root. A new
+// tab has its own storage, and a sent draft clears its entry.
+let draftRestoredFor = "";
+function draftKey() {
+  return "ksh.draft:" + (projectRoot || projectParam || "");
+}
+function saveDraft() {
+  try {
+    const value = $("input").value;
+    if (value) sessionStorage.setItem(draftKey(), value);
+    else sessionStorage.removeItem(draftKey());
+  } catch (e) { /* storage unavailable: the draft lives only in the field */ }
+}
+function restoreDraft() {
+  const key = draftKey();
+  if (draftRestoredFor === key || $("input").value) return;
+  draftRestoredFor = key;
+  try {
+    const value = sessionStorage.getItem(key)
+      || (key !== "ksh.draft:" ? sessionStorage.getItem("ksh.draft:") : null);
+    if (value) $("input").value = value;
+  } catch (e) { /* storage unavailable */ }
+}
+
 // submit sends the draft: a slash line becomes a protocol command, anything
 // else is a prompt with the attachments the page picked up.
 function submit() {
@@ -5,6 +30,7 @@ function submit() {
   if (!text.trim() && !$("image").files.length) return;
   const draft = text.trim();
   $("input").value = "";
+  saveDraft();
   closeMention();
 
   if (draft.startsWith("/") && slash.some((s) => s.name === commandName(draft))) {

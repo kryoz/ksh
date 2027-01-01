@@ -217,6 +217,7 @@ async function boot(root) {
     sessionGen: 0,
     running: false,
     currentModel: "",
+    restoreDraft: noop,
     $: () => ({}),
     command: (name) => {
       assert.equal(name, "get_state");

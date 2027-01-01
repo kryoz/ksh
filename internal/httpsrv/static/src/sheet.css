@@ -1379,8 +1379,6 @@ html.board-view #board { display: flex; }
 }
 .task-card[data-status="IN PROGRESS"] { border-left-color: var(--ok); }
 .task-card[data-status="CODE REVIEW"] { border-left-color: var(--violet); }
-.task-card[data-status="IN PROGRESS"] .task-status { color: var(--ok); border-color: var(--ok); }
-.task-card[data-status="CODE REVIEW"] .task-status { color: var(--violet); border-color: var(--violet); }
 .task-card[data-status="PENDING"] { border-left-color: var(--warn); }
 .task-card[data-status="DONE"] { border-left-color: var(--ok); opacity: .82; }
 .task-card[data-status="CANCELED"] { opacity: .72; }
@@ -1398,18 +1396,21 @@ html.board-view #board { display: flex; }
 }
 .task-head .task-drag-handle svg { width: 14px; height: 14px; }
 .task-id { color: var(--text); font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
-.task-type, .task-lang, .task-status, .task-style {
+.task-type, .task-lang, .task-style, .task-model {
   padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius);
   color: var(--dim); font-size: 11px; text-transform: uppercase;
 }
-.task-status { color: var(--accent); border-color: var(--accent); }
+.task-model { display: inline-flex; gap: 4px; align-items: center; max-width: 100%; text-transform: none; }
+.task-model-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.task-model-effort { flex: 0 0 auto; }
 .task-style { display: inline-flex; gap: 4px; align-items: center; }
 .task-style svg { width: 13px; height: 13px; flex: 0 0 auto; }
 .task-head .grow { flex: 1; }
 .task-head .task-project-name { font: 700 16px/1.3 var(--sans); color: var(--text); overflow-wrap: anywhere; }
 .task-project { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 0 0 6px; }
 .task-project .root { font: 11px/1.5 var(--mono); color: var(--dim); overflow-wrap: anywhere; flex: 1 1 auto; min-width: 0; }
-.task-project .task-type, .task-project .task-lang, .task-project .task-style, .task-project .task-model { flex: 0 0 auto; }
+.task-head .task-type, .task-head .task-lang, .task-head .task-style { flex: 0 0 auto; }
+.task-head .task-model { flex: 0 1 auto; min-width: 0; }
 /* The third card line is the status workflow; the current stage carries its hue. */
 .task-pipeline { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin: 0 0 6px; }
 .pipeline-step {

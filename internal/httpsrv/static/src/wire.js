@@ -100,7 +100,9 @@ $("input").addEventListener("keydown", (e) => {
 });
 $("input").addEventListener("input", refreshMention);
 $("input").addEventListener("click", refreshMention);
+$("input").addEventListener("input", saveDraft);
 $("input").addEventListener("blur", closeMention);
+if (!boardMode) restoreDraft();
 $("abort").onclick = () => command("abort").then(refreshState);
 // The attachment mark opens the picker the hidden input owns, and its badge
 // counts what the draft carries: the file list itself stays off the sheet.

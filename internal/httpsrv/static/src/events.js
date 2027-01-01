@@ -195,6 +195,7 @@ function openBoard(event) {
       event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
   if (event) event.preventDefault();
   leavingForBoard = true;
+  saveDraft();
   location.href = boardURL(projectRoot);
 }
 window.addEventListener("beforeunload", (e) => {
