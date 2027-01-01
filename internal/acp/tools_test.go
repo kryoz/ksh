@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/kryoz/ksh/internal/tools"
@@ -254,7 +256,7 @@ func TestGateAlwaysDecisions(t *testing.T) {
 	}
 }
 func TestGateDirectoryDecision(t *testing.T) {
-	t.Parallel()
+	t.Setenv("HOME", t.TempDir())
 	gate := NewGate()
 	gate.SetRoot(t.TempDir())
 	outside := t.TempDir()
@@ -277,7 +279,7 @@ func TestGateDirectoryDecision(t *testing.T) {
 }
 
 func TestGateBashReadOnlyAndPerCommandAlways(t *testing.T) {
-	t.Parallel()
+	t.Setenv("HOME", t.TempDir())
 	gate := NewGate()
 	gate.SetRoot(t.TempDir())
 	base := &stubTool{name: "bash"}
@@ -324,5 +326,78 @@ func TestTitleArgsCoverEveryGatedTool(t *testing.T) {
 		if call.Title == name {
 			t.Fatalf("the title of %q reads no argument", name)
 		}
+	}
+}
+
+func TestGateAllowAllPersistsAcrossConnections(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	root := t.TempDir()
+	gate := NewGate()
+	gate.SetRoot(root)
+	transport := &scriptedTransport{outcomes: []permissionOutcome{{Outcome: outcomeSelected, OptionID: optionAllowAll}}}
+	gate.bind(transport)
+
+	base := &stubTool{name: "write"}
+	tool := gate.Decorate(base).(*gatedTool)
+	args := json.RawMessage(`{"path":"` + filepath.Join(root, "a.txt") + `"}`)
+	for i := 0; i < 2; i++ {
+		if _, err := tool.Execute(context.Background(), args, nil); err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	if transport.asked != 1 {
+		t.Fatalf("asked %d times, want allow_all to answer without asking again", transport.asked)
+	}
+	if base.ran != 2 {
+		t.Fatalf("tool ran %d times, want both calls to run", base.ran)
+	}
+
+	configPath := filepath.Join(root, ".ksh", "config.json")
+	if _, err := os.Stat(configPath); err != nil {
+		t.Fatalf("the project config was not written: %v", err)
+	}
+
+	// A new connection loads the persisted decision from the project config.
+	reopened := NewGate()
+	reopened.SetRoot(root)
+	if !reopened.allowAll {
+		t.Fatal("a fresh gate did not load the persisted allow_all")
+	}
+	next := &stubTool{name: "write"}
+	if _, err := reopened.Decorate(next).Execute(context.Background(), args, nil); err != nil {
+		t.Fatalf("reopened gate: %v", err)
+	}
+	if next.ran != 1 {
+		t.Fatalf("reopened gate ran the tool %d times, want 1", next.ran)
+	}
+}
+
+func TestGateRejectDirectoryDecision(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	outside := t.TempDir()
+	gate := NewGate()
+	gate.SetRoot(t.TempDir())
+	transport := &scriptedTransport{outcomes: []permissionOutcome{{Outcome: outcomeSelected, OptionID: optionRejectDirectory}}}
+	gate.bind(transport)
+	base := &stubTool{name: "write"}
+	tool := gate.Decorate(base).(*gatedTool)
+
+	args := json.RawMessage(`{"path":"` + outside + `/a.txt"}`)
+	for i := 0; i < 2; i++ {
+		result, err := tool.Execute(context.Background(), args, nil)
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		if result.Content != rejectedResult || !result.IsError {
+			t.Fatalf("call %d: result = %+v, want a refusal", i, result)
+		}
+	}
+	if transport.asked != 1 {
+		t.Fatalf("asked %d times, want one question for the whole directory", transport.asked)
+	}
+	if base.ran != 0 {
+		t.Fatalf("tool ran %d times, want the directory rejection to block both", base.ran)
 	}
 }

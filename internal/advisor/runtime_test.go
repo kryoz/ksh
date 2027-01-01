@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,17 @@ func TestRuntimeReviewsTurnAndDeliversNit(t *testing.T) {
 				}
 				if data.Severity != "nit" || data.Delivered != "tail" {
 					t.Fatalf("advisor_note = %+v, want nit/tail", data)
+				}
+				arts := parent.Session().Artifacts()
+				if len(arts) != 1 || arts[0].Kind != protocol.ArtifactAdvisor ||
+					!strings.Contains(string(arts[0].Data), "check the failing test") {
+					t.Fatalf("advisor artifacts = %+v, want the tail note stored for replay", arts)
+				}
+				if msgs := parent.Session().Messages(); len(msgs) > 0 && arts[0].After != msgs[len(msgs)-1].EntryID {
+					t.Fatalf("artifact after = %q, want the last message %q", arts[0].After, msgs[len(msgs)-1].EntryID)
+				}
+				if !rt.WaitIdle(context.Background()) {
+					t.Fatal("WaitIdle() = false, want true")
 				}
 				return
 			}
@@ -303,4 +315,38 @@ func TestRuntimeReviewsEveryFifthTurnByDefault(t *testing.T) {
 	}
 	rt.Notify(false)
 	waitFor(t, "advisor review on the fifth turn", func() bool { return len(advisorFake.Calls()) >= 1 })
+}
+
+func TestWaitIdleForcesUneligibleDeltaAndBlockerWakesParent(t *testing.T) {
+	dir := t.TempDir()
+	parent := parentAgent(t, dir, [][]provider.Event{
+		provider.TextTurn("resumed", provider.Usage{PromptTokens: 10, CompletionTokens: 2}),
+	})
+	advisorFake := provider.NewFake(
+		provider.ToolTurn("reviewing", provider.ToolCall{ID: "1", Name: "advise", Args: json.RawMessage(`{"note":"unfinished work","severity":"blocker"}`)}, provider.Usage{PromptTokens: 20, CompletionTokens: 5}),
+		provider.TextTurn("noted", provider.Usage{PromptTokens: 20, CompletionTokens: 5}),
+	)
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Model = "review-model"
+	cfg.ReviewInterval = 5
+	rt, err := New(parent, cfg, Options{Root: dir, Provider: advisorFake}, provider.Model{ID: "review-model", Provider: "fake", ContextWindow: 4096, MaxOutput: 256})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer rt.Stop()
+	if _, err := parent.Session().AppendMessage(provider.Message{Role: provider.RoleUser, Content: "claimed done"}); err != nil {
+		t.Fatal(err)
+	}
+	rt.Notify(false)
+	if !rt.Busy() {
+		t.Fatal("pending delta is not busy before WaitIdle")
+	}
+	if !rt.WaitIdle(context.Background()) {
+		t.Fatal("WaitIdle() = false, want true")
+	}
+	if rt.Busy() {
+		t.Fatal("advisor still busy after WaitIdle")
+	}
+	waitFor(t, "blocker follow-up run", func() bool { return len(parent.Messages()) >= 3 && !parent.Running() })
 }

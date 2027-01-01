@@ -13,6 +13,10 @@ import (
 	"github.com/kryoz/ksh/internal/protocol"
 )
 
+// maxMemoryPageSize caps one page of a memory list, so a client cannot ask
+// for the whole memory in one go and defeat the pagination.
+const maxMemoryPageSize = 100
+
 func (m *memoryService) Remember(ctx context.Context, text string) (json.RawMessage, error) {
 	if m == nil {
 		return nil, errors.New("memory: в этом проекте память не включена")
@@ -56,9 +60,12 @@ func (m *memoryService) Review(ctx context.Context, params protocol.MemoryReview
 
 // review runs one action of the review and renders its answer.
 func (m *memoryService) review(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
+	if (params.Action == "inbox" || params.Action == "search") && (params.Limit < 0 || params.Offset < 0) {
+		return protocol.MemoryReviewReport{}, fmt.Errorf("memory: offset and limit must not be negative")
+	}
 	switch params.Action {
 	case "inbox":
-		return m.reviewInbox(ctx)
+		return m.reviewInbox(ctx, params)
 	case "detail":
 		return m.reviewDetail(ctx, params)
 	case "promote":
@@ -180,20 +187,21 @@ func (m *memoryService) reviewApplySuggestion(ctx context.Context, params protoc
 
 // reviewInbox lists the proposals that wait, oldest first, and the age of the
 // oldest one: the number a status bar shows.
-func (m *memoryService) reviewInbox(ctx context.Context) (protocol.MemoryReviewReport, error) {
+func (m *memoryService) reviewInbox(ctx context.Context, params protocol.MemoryReviewParams) (protocol.MemoryReviewReport, error) {
 	items, err := m.svc.Inbox(ctx)
 	if err != nil {
 		return protocol.MemoryReviewReport{}, err
 	}
 
-	report := protocol.MemoryReviewReport{Action: "inbox", Count: len(items)}
+	report := protocol.MemoryReviewReport{Action: "inbox", Total: len(items)}
 	if len(items) > 0 {
 		report.Oldest = memory.HumanAge(items[0].Age)
-		report.Text = fmt.Sprintf("Входящих: %d, самая старая ждёт %s", report.Count, report.Oldest)
+		report.Text = fmt.Sprintf("Входящих: %d, самая старая ждёт %s", report.Total, report.Oldest)
 	} else {
 		report.Text = "Входящих нет."
 	}
 
+	entries := make([]protocol.MemoryReviewItem, 0, len(items))
 	for _, item := range items {
 		entry := protocol.MemoryReviewItem{
 			ID:       item.Record.ID,
@@ -210,8 +218,12 @@ func (m *memoryService) reviewInbox(ctx context.Context) (protocol.MemoryReviewR
 			entry.SuggestionTarget = item.Suggestion.Target
 			entry.SuggestionReason = item.Suggestion.Reason
 		}
-		report.Items = append(report.Items, entry)
+		entries = append(entries, entry)
 	}
+
+	start, end := pageWindow(len(entries), params.Limit, params.Offset)
+	report.Items = entries[start:end]
+	report.Count = len(report.Items)
 
 	return report, nil
 }
@@ -319,12 +331,12 @@ func (m *memoryService) reviewSearch(ctx context.Context, params protocol.Memory
 		return protocol.MemoryReviewReport{}, err
 	}
 
-	report := protocol.MemoryReviewReport{Action: "search"}
+	entries := make([]protocol.MemoryReviewItem, 0, len(hits))
 	for _, hit := range hits {
 		if params.StaleOnly && hit.Stale == "" {
 			continue
 		}
-		report.Items = append(report.Items, protocol.MemoryReviewItem{
+		entry := protocol.MemoryReviewItem{
 			ID:     hit.Record.ID,
 			Type:   string(hit.Record.Type),
 			Status: string(hit.Record.Status),
@@ -332,20 +344,24 @@ func (m *memoryService) reviewSearch(ctx context.Context, params protocol.Memory
 			Title:  hit.Record.Title,
 			Age:    memory.HumanAge(time.Since(hit.Record.Updated)),
 			Reason: hit.Stale,
-		})
-		if hit.Record.Suggestion != nil {
-			report.Items[len(report.Items)-1].SuggestionAction = hit.Record.Suggestion.Action
-			report.Items[len(report.Items)-1].SuggestionTarget = hit.Record.Suggestion.Target
-			report.Items[len(report.Items)-1].SuggestionReason = hit.Record.Suggestion.Reason
 		}
+		if hit.Record.Suggestion != nil {
+			entry.SuggestionAction = hit.Record.Suggestion.Action
+			entry.SuggestionTarget = hit.Record.Suggestion.Target
+			entry.SuggestionReason = hit.Record.Suggestion.Reason
+		}
+		entries = append(entries, entry)
 	}
 
-	report.Count = len(report.Items)
-	if report.Count == 0 {
+	report := protocol.MemoryReviewReport{Action: "search", Total: len(entries)}
+	if report.Total == 0 {
 		report.Text = "Записей нет."
 	} else {
-		report.Text = fmt.Sprintf("Записей: %d", report.Count)
+		report.Text = fmt.Sprintf("Записей: %d", report.Total)
 	}
+	start, end := pageWindow(len(entries), params.Limit, params.Offset)
+	report.Items = entries[start:end]
+	report.Count = len(report.Items)
 
 	return report, nil
 }
@@ -600,6 +616,29 @@ func renderViolations(violations []memory.Violation) string {
 	}
 
 	return strings.TrimRight(out.String(), "\n")
+}
+
+// pageWindow bounds one page of a list, the same window ListPage cuts: a
+// non-positive limit is the whole list from the offset, a limit above the
+// cap is clamped, an offset past the end is an empty page.
+func pageWindow(total, limit, offset int) (start, end int) {
+	if limit <= 0 {
+		if offset > total {
+			offset = total
+		}
+		return offset, total
+	}
+	if limit > maxMemoryPageSize {
+		limit = maxMemoryPageSize
+	}
+	if offset > total {
+		offset = total
+	}
+	end = offset + limit
+	if end > total {
+		end = total
+	}
+	return offset, end
 }
 
 // memorySource is the memory service seen by the tools: the shapes they speak,

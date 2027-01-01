@@ -30,6 +30,7 @@ const maxPromptImageBytes = 8 << 20
 type SessionRotator interface {
 	NewSession() (string, error)
 	ListSessions() ([]session.Summary, error)
+	ListSessionsPage(offset, limit int) ([]session.Summary, int, error)
 	ResumeSession(path string) (string, error)
 	DeleteSession(path string) (string, error)
 	ForkSession(entryID string) (int, error)
@@ -115,6 +116,14 @@ type Settings interface {
 	SetDefaultModel(id string) (json.RawMessage, error)
 }
 
+// ConfigPanel answers the get_config and set_config commands: the editable
+// sections of config.json with their effective values, and validated writes.
+// It is the app's method set, injected so the transport does not import the app.
+type ConfigPanel interface {
+	ConfigPanelFor(scope string) (json.RawMessage, error)
+	SetConfigPanel(params protocol.SetConfigParams) (json.RawMessage, error)
+}
+
 // FileLister answers the list_files command: the project files a client
 // completes @ mentions from. It is the app's method, injected so the transport
 // does not import the app.
@@ -154,6 +163,11 @@ type Deps struct {
 	// request to the clients. It is nil for a project that asks no permission,
 	// and the command is refused.
 	Permissions PermissionAnswerer
+	// ConfigPanel answers the settings panel commands: read and update the
+	// editable sections of the project config.json.
+	ConfigPanel ConfigPanel
+	// Tasks answers the queue commands and holds project locks.
+	Tasks TaskManager
 }
 
 // BranchReader reads the branch of the project working tree. It is the app's
@@ -171,6 +185,22 @@ type BranchReader interface {
 // the gate of the project, injected so the dispatcher owns no pending map.
 type PermissionAnswerer interface {
 	Answer(ctx context.Context, requestID, decision string) error
+}
+
+// TaskManager answers the queue commands and guards a locked project's
+// working tree against manual prompt and steer. It is process-wide: one
+// manager serves every project of the server.
+type TaskManager interface {
+	Create(ctx context.Context, params protocol.TaskCreateParams) (*protocol.Task, error)
+	Delete(ctx context.Context, params protocol.TaskDeleteParams) error
+	Edit(ctx context.Context, params protocol.TaskEditParams) (*protocol.Task, error)
+	Reorder(ctx context.Context, params protocol.TaskReorderParams) ([]protocol.Task, error)
+	List(ctx context.Context, params protocol.TaskListParams) (protocol.TaskListPage, error)
+	Get(ctx context.Context, id string) (protocol.TaskGetReport, error)
+	Transition(ctx context.Context, params protocol.TaskTransitionParams) (*protocol.Task, error)
+	Command(ctx context.Context, params protocol.TasksParams) (protocol.TasksStatus, error)
+	ForceStopProject(ctx context.Context, root string) (bool, error)
+	IsProjectLocked(root string) bool
 }
 
 // MemoryWriter answers the /remember command. It is the app's method, injected
@@ -208,8 +238,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 	case protocol.CmdSteer:
 		return d.steer(cmd)
 	case protocol.CmdAbort:
-		d.deps.Agent.Abort()
-		return nil, "", ""
+		return d.abort(ctx)
 	case protocol.CmdGetState:
 		return d.state(ctx), "", ""
 	case protocol.CmdGetMessages:
@@ -242,6 +271,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.setStyle(cmd)
 	case protocol.CmdSetEffort:
 		return d.setEffort(cmd)
+	case protocol.CmdGetConfig:
+		return d.getConfig(cmd)
+	case protocol.CmdSetConfig:
+		return d.setConfig(cmd)
 	case protocol.CmdBash:
 		return d.bash(ctx, cmd, sink)
 	case protocol.CmdRTK:
@@ -265,7 +298,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 	case protocol.CmdNewSession:
 		return d.newSession()
 	case protocol.CmdListSessions:
-		return d.listSessions()
+		return d.listSessions(cmd)
 	case protocol.CmdResumeSession:
 		return d.resumeSession(cmd)
 	case protocol.CmdForkSession:
@@ -276,6 +309,22 @@ func (d *Dispatcher) Dispatch(ctx context.Context, cmd protocol.Command, sink Ev
 		return d.deleteAllSessions()
 	case protocol.CmdAnswerPermission:
 		return d.answerPermission(ctx, cmd)
+	case protocol.CmdTaskCreate:
+		return d.taskCreate(ctx, cmd)
+	case protocol.CmdTaskDelete:
+		return d.taskDelete(ctx, cmd)
+	case protocol.CmdTaskEdit:
+		return d.taskEdit(ctx, cmd)
+	case protocol.CmdTaskReorder:
+		return d.taskReorder(ctx, cmd)
+	case protocol.CmdTaskList:
+		return d.taskList(ctx, cmd)
+	case protocol.CmdTaskGet:
+		return d.taskGet(ctx, cmd)
+	case protocol.CmdTaskTransition:
+		return d.taskTransition(ctx, cmd)
+	case protocol.CmdTasks:
+		return d.tasksCommand(ctx, cmd)
 	default:
 		return nil, "unknown_command", fmt.Sprintf("command %q is not supported", cmd.Type)
 	}
@@ -334,7 +383,9 @@ func (d *Dispatcher) prompt(ctx context.Context, cmd protocol.Command) (any, str
 	if params.Message == "" && len(images) == 0 {
 		return nil, "bad_params", "message is required"
 	}
-
+	if code, message := d.checkProjectLock(); code != "" {
+		return nil, code, message
+	}
 	if params.Mode == protocol.ModeSteer {
 		d.deps.Agent.SteerImages(params.Message, images)
 		return nil, "", ""
@@ -396,6 +447,9 @@ func (d *Dispatcher) steer(cmd protocol.Command) (any, string, string) {
 	if code != "" {
 		return nil, code, message
 	}
+	if code, message := d.checkProjectLock(); code != "" {
+		return nil, code, message
+	}
 	d.deps.Agent.SteerImages(params.Message, images)
 	return nil, "", ""
 }
@@ -429,8 +483,42 @@ func (d *Dispatcher) messages(cmd protocol.Command) (any, string, string) {
 		end = start + params.Limit
 	}
 	page.Messages = all[start:end]
+	page.Artifacts = pageArtifacts(d.deps.Agent.Session(), all, start, end)
 
 	return page, "", ""
+}
+
+// pageArtifacts returns the artifacts anchored to the messages of this page.
+// An artifact whose anchor was compacted away or belongs to another branch has
+// no message in all and stays out of the snapshot.
+func pageArtifacts(sess *session.Session, all []provider.Message, start, end int) []protocol.Artifact {
+	if sess == nil {
+		return nil
+	}
+	stored := sess.Artifacts()
+	if len(stored) == 0 {
+		return nil
+	}
+	index := make(map[string]int, len(all))
+	for i, msg := range all {
+		if msg.EntryID != "" {
+			index[msg.EntryID] = i
+		}
+	}
+	var out []protocol.Artifact
+	for _, art := range stored {
+		if art.After == "" {
+			if start == 0 {
+				out = append(out, art)
+			}
+			continue
+		}
+		if at, ok := index[art.After]; ok && at >= start && at < end {
+			out = append(out, art)
+		}
+	}
+
+	return out
 }
 
 // setModel switches the running model and, when the payload asks for it, stores
@@ -501,12 +589,15 @@ func (d *Dispatcher) commands() any {
 			protocol.CmdListModels, protocol.CmdAnalyzeRequest, protocol.CmdGetCommands,
 			protocol.CmdListFiles, protocol.CmdBash, protocol.CmdRTK, protocol.CmdDoctor, protocol.CmdResearch, protocol.CmdChangedFiles, protocol.CmdChangedFileDiff,
 			protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject,
-			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetStyle, protocol.CmdSetEffort, protocol.CmdRemember,
+			protocol.CmdGetSettings, protocol.CmdSetLang, protocol.CmdSetStyle, protocol.CmdSetEffort,
+			protocol.CmdGetConfig, protocol.CmdSetConfig, protocol.CmdRemember,
 			protocol.CmdMemoryReview,
 			protocol.CmdSkills, protocol.CmdUsage, protocol.CmdAnswerPermission,
 			protocol.CmdCompact, protocol.CmdNewSession, protocol.CmdListSessions,
 			protocol.CmdAdvisor,
 			protocol.CmdResumeSession, protocol.CmdForkSession, protocol.CmdDeleteSession, protocol.CmdDeleteAllSessions,
+			protocol.CmdTaskCreate, protocol.CmdTaskDelete, protocol.CmdTaskEdit, protocol.CmdTaskReorder, protocol.CmdTaskList, protocol.CmdTaskGet,
+			protocol.CmdTaskTransition, protocol.CmdTasks,
 		},
 		"slash":  protocol.SlashCommands(),
 		"tools":  toolNames,
@@ -676,6 +767,86 @@ func (d *Dispatcher) settings() (any, string, string) {
 		"efforts":   provider.Efforts(),
 		"advisor":   advisorState,
 	}, "", ""
+}
+
+// getConfig reports the settings panel: editable sections, effective values,
+// vocabularies and whether each section applies without a restart.
+func (d *Dispatcher) getConfig(cmd protocol.Command) (any, string, string) {
+	if d.deps.ConfigPanel == nil {
+		return nil, "unsupported", "settings panel is not available in this server"
+	}
+	var params protocol.GetConfigParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+	data, err := d.deps.ConfigPanel.ConfigPanelFor(params.Scope)
+	if err != nil {
+		return nil, "config_failed", err.Error()
+	}
+
+	return json.RawMessage(data), "", ""
+}
+
+// setConfig writes validated keys of the global or project config.json. A live
+// change to permissions.allowAll also updates the gate of the open project.
+func (d *Dispatcher) setConfig(cmd protocol.Command) (any, string, string) {
+	if d.deps.ConfigPanel == nil {
+		return nil, "unsupported", "settings panel is not available in this server"
+	}
+	var params protocol.SetConfigParams
+	if err := json.Unmarshal(cmd.Params, &params); err != nil {
+		return nil, "bad_params", err.Error()
+	}
+	data, err := d.deps.ConfigPanel.SetConfigPanel(params)
+	if err != nil {
+		return nil, "set_config_failed", err.Error()
+	}
+	d.applyLivePanel(data)
+
+	return json.RawMessage(data), "", ""
+}
+
+// applyLivePanel mirrors the live effective values of a fresh panel snapshot
+// into the transport gate: the panel schema stays the one source of truth.
+func (d *Dispatcher) applyLivePanel(data json.RawMessage) {
+	setter, ok := d.deps.Permissions.(interface{ SetAllowAll(bool) })
+	if !ok {
+		return
+	}
+	var panel struct {
+		Scope    string `json:"scope"`
+		Sections []struct {
+			Key    string `json:"key"`
+			Live   bool   `json:"live"`
+			Fields []struct {
+				Key   string          `json:"key"`
+				Value json.RawMessage `json:"value"`
+			} `json:"fields"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal(data, &panel); err != nil {
+		return
+	}
+	// A global-scope write is a default for future sessions, never a live gate.
+	if panel.Scope == protocol.ConfigScopeGlobal {
+		return
+	}
+	for _, section := range panel.Sections {
+		if section.Key != "permissions" || !section.Live {
+			continue
+		}
+		for _, field := range section.Fields {
+			if field.Key != "allowAll" {
+				continue
+			}
+			var allow bool
+			if err := json.Unmarshal(field.Value, &allow); err == nil {
+				setter.SetAllowAll(allow)
+			}
+		}
+	}
 }
 
 // setLang picks the built-in specialization template of the system prompt and rebuilds
@@ -1017,19 +1188,38 @@ func (d *Dispatcher) newSession() (any, string, string) {
 	return map[string]any{"session_path": path}, "", ""
 }
 
-// listSessions describes the session files of this project. It backs the
-// list_sessions command: the client shows the list and hands one path to
-// resume_session.
-func (d *Dispatcher) listSessions() (any, string, string) {
+// maxSessionPage caps one list_sessions page: a picker that asked for more
+// would describe the whole family anyway, which is the cost this bound keeps
+// out of one request.
+const maxSessionPage = 100
+
+// listSessions describes one page of the session files of this project. It
+// backs the list_sessions command: the client shows the page and hands one
+// path to resume_session, asking for the next page while more remain.
+func (d *Dispatcher) listSessions(cmd protocol.Command) (any, string, string) {
 	if d.deps.Sessions == nil {
 		return nil, "unsupported", "list_sessions is not available in this server"
 	}
-	summaries, err := d.deps.Sessions.ListSessions()
+	var params protocol.ListSessionsParams
+	if len(cmd.Params) > 0 {
+		if err := json.Unmarshal(cmd.Params, &params); err != nil {
+			return nil, "bad_params", err.Error()
+		}
+	}
+	if params.Offset < 0 || params.Limit < 0 {
+		return nil, "bad_params", "offset and limit must not be negative"
+	}
+	if params.Limit > maxSessionPage {
+		params.Limit = maxSessionPage
+	}
+	summaries, total, err := d.deps.Sessions.ListSessionsPage(params.Offset, params.Limit)
 	if err != nil {
 		return nil, "list_sessions_failed", err.Error()
 	}
-
-	return map[string]any{"sessions": summaries}, "", ""
+	if summaries == nil {
+		summaries = []session.Summary{}
+	}
+	return map[string]any{"sessions": summaries, "total": total, "offset": params.Offset}, "", ""
 }
 
 // resumeSession switches the running agent to an existing session file of this
@@ -1118,4 +1308,191 @@ func (d *Dispatcher) deleteAllSessions() (any, string, string) {
 	}
 
 	return map[string]any{"removed": removed}, "", ""
+}
+
+func (d *Dispatcher) requireTasks() (TaskManager, string, string) {
+	if d.deps.Tasks == nil {
+		return nil, "unsupported", "task queue is not available in this server"
+	}
+	return d.deps.Tasks, "", ""
+}
+
+func decodeTaskParams(cmd protocol.Command, dst any) (string, string) {
+	if len(cmd.Params) == 0 {
+		return "", ""
+	}
+	if err := json.Unmarshal(cmd.Params, dst); err != nil {
+		return "bad_params", err.Error()
+	}
+	return "", ""
+}
+
+func (d *Dispatcher) taskCreate(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	mgr, code, message := d.requireTasks()
+	if code != "" {
+		return nil, code, message
+	}
+	var params protocol.TaskCreateParams
+	if code, message := decodeTaskParams(cmd, &params); code != "" {
+		return nil, code, message
+	}
+	task, err := mgr.Create(ctx, params)
+	if err != nil {
+		return nil, "task_create_failed", err.Error()
+	}
+	return task, "", ""
+}
+
+func (d *Dispatcher) taskDelete(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	mgr, code, message := d.requireTasks()
+	if code != "" {
+		return nil, code, message
+	}
+	var params protocol.TaskDeleteParams
+	if code, message := decodeTaskParams(cmd, &params); code != "" {
+		return nil, code, message
+	}
+	if params.ID == "" {
+		return nil, "bad_params", "id is required"
+	}
+	if err := mgr.Delete(ctx, params); err != nil {
+		return nil, "task_delete_failed", err.Error()
+	}
+	return map[string]any{"id": params.ID, "deleted": true}, "", ""
+}
+
+func (d *Dispatcher) taskEdit(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	mgr, code, message := d.requireTasks()
+	if code != "" {
+		return nil, code, message
+	}
+	var params protocol.TaskEditParams
+	if code, message := decodeTaskParams(cmd, &params); code != "" {
+		return nil, code, message
+	}
+	if params.ID == "" {
+		return nil, "bad_params", "id is required"
+	}
+	task, err := mgr.Edit(ctx, params)
+	if err != nil {
+		return nil, "task_edit_failed", err.Error()
+	}
+	return task, "", ""
+}
+
+func (d *Dispatcher) taskReorder(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	mgr, code, message := d.requireTasks()
+	if code != "" {
+		return nil, code, message
+	}
+	var params protocol.TaskReorderParams
+	if code, message := decodeTaskParams(cmd, &params); code != "" {
+		return nil, code, message
+	}
+	if len(params.IDs) == 0 {
+		return nil, "bad_params", "ids is required"
+	}
+	tasks, err := mgr.Reorder(ctx, params)
+	if err != nil {
+		return nil, "task_reorder_failed", err.Error()
+	}
+	return map[string]any{"tasks": tasks}, "", ""
+}
+
+func (d *Dispatcher) taskList(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	mgr, code, message := d.requireTasks()
+	if code != "" {
+		return nil, code, message
+	}
+	var params protocol.TaskListParams
+	if code, message := decodeTaskParams(cmd, &params); code != "" {
+		return nil, code, message
+	}
+	page, err := mgr.List(ctx, params)
+	if err != nil {
+		return nil, "task_list_failed", err.Error()
+	}
+	return page, "", ""
+}
+
+func (d *Dispatcher) taskGet(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	mgr, code, message := d.requireTasks()
+	if code != "" {
+		return nil, code, message
+	}
+	var params protocol.TaskGetParams
+	if code, message := decodeTaskParams(cmd, &params); code != "" {
+		return nil, code, message
+	}
+	if params.ID == "" {
+		return nil, "bad_params", "id is required"
+	}
+	report, err := mgr.Get(ctx, params.ID)
+	if err != nil {
+		return nil, "task_get_failed", err.Error()
+	}
+	return report, "", ""
+}
+
+func (d *Dispatcher) taskTransition(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	mgr, code, message := d.requireTasks()
+	if code != "" {
+		return nil, code, message
+	}
+	var params protocol.TaskTransitionParams
+	if code, message := decodeTaskParams(cmd, &params); code != "" {
+		return nil, code, message
+	}
+	if params.ID == "" || params.Action == "" {
+		return nil, "bad_params", "id and action are required"
+	}
+	task, err := mgr.Transition(ctx, params)
+	if err != nil {
+		return nil, "task_transition_failed", err.Error()
+	}
+	return task, "", ""
+}
+
+func (d *Dispatcher) tasksCommand(ctx context.Context, cmd protocol.Command) (any, string, string) {
+	mgr, code, message := d.requireTasks()
+	if code != "" {
+		return nil, code, message
+	}
+	var params protocol.TasksParams
+	if code, message := decodeTaskParams(cmd, &params); code != "" {
+		return nil, code, message
+	}
+	status, err := mgr.Command(ctx, params)
+	if err != nil {
+		return nil, "tasks_failed", err.Error()
+	}
+	return status, "", ""
+}
+
+func (d *Dispatcher) checkProjectLock() (string, string) {
+	if d.deps.Tasks == nil {
+		return "", ""
+	}
+	root := d.deps.Agent.Root()
+	if d.deps.Tasks.IsProjectLocked(root) {
+		return "busy", fmt.Sprintf("project %s is locked by a queued task: use the tasks board to answer or cancel it", root)
+	}
+	return "", ""
+}
+
+// abort stops the running turn. When the manager is running a task in this
+// project, force off instead so the stop button leaves the task in its status
+// and keeps its lock instead of advancing or finishing it.
+func (d *Dispatcher) abort(ctx context.Context) (any, string, string) {
+	if d.deps.Tasks != nil {
+		forced, err := d.deps.Tasks.ForceStopProject(ctx, d.deps.Agent.Root())
+		if err != nil {
+			return nil, "tasks_failed", err.Error()
+		}
+		if forced {
+			return nil, "", ""
+		}
+	}
+	d.deps.Agent.Abort()
+	return nil, "", ""
 }

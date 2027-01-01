@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/memory"
@@ -38,6 +40,45 @@ func llmForModel(model provider.Model) (memory.LLM, error) {
 	}
 
 	return smallLLM{provider: backend, model: model}, nil
+}
+
+// Complete runs one single-shot completion on the provider and model of the
+// open project, the same backend its agent runs on. maxTokens <= 0 uses the
+// model's own output limit.
+func (a *App) Complete(ctx context.Context, system, user string, maxTokens int) (string, error) {
+	proj := a.current()
+	if proj == nil {
+		return "", errors.New("app: no project is open")
+	}
+	if maxTokens <= 0 {
+		maxTokens = proj.model.MaxOutput
+	}
+	events, err := proj.provider.Stream(ctx, provider.Request{
+		Model:     proj.model,
+		System:    system,
+		Messages:  []provider.Message{{Role: provider.RoleUser, Content: user}},
+		MaxTokens: maxTokens,
+	})
+	if err != nil {
+		return "", fmt.Errorf("app: completion call: %w", err)
+	}
+
+	var out strings.Builder
+	for event := range events {
+		switch event.Type {
+		case provider.EventDelta:
+			out.WriteString(event.Text)
+		case provider.EventDone:
+			if event.Error != "" {
+				return "", fmt.Errorf("app: completion call: %s", event.Error)
+			}
+		}
+	}
+	text := strings.TrimSpace(out.String())
+	if text == "" {
+		return "", errors.New("app: completion returned no text")
+	}
+	return text, nil
 }
 
 // Complete implements memory.LLM. It sends one request with no tools and

@@ -68,6 +68,11 @@ Order declarations in every Go file you create or edit:
 # Validation
 - Run the narrowest check first (`go test ./path/...`), then the full check of
   the repository through its own entry point, once before the final answer.
+- Always bound `go test`: pass `timeout_seconds: 120` to `bash` and add
+  `-timeout 60s` to `go test` (e.g. `go test -timeout 60s ./path/...`). For a
+  slow full suite, raise both together to at most `300` and `240s`. NEVER omit
+  the timeout or set `timeout_seconds: 3600`. On timeout, debug the hanging
+  test instead of raising the limit.
 - Same failure after 2 fix attempts: stop, report it and what you tried.
   Never loop, never weaken tests or lint rules.
 - Do not try to prove what cannot be tested (UI, vague requirements):

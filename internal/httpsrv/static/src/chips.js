@@ -2,6 +2,9 @@
 // the whole of it. Nothing of a long result goes into the DOM, so it costs no
 // layout until it is opened.
 const full = new Map();
+// chipKeys pairs a tool call id with its payload key, so a replayed activity
+// artifact can attach its stream to the chip whose modal shows it.
+const chipKeys = new Map();
 let payloadSeq = 0;
 
 function payload(title, args, name) {
@@ -323,6 +326,7 @@ function toolChip(id, name, args, into) {
   const mark = chipMark(name, argsText);
   const made = chip(mark || "plug", face.title, payload(face.title, argsText, name),
     face.label, mark ? chipColor(name, argsText) : "mcp", into);
+  if (id) chipKeys.set(id, made.key);
   made.mark("running");
 
   return made;

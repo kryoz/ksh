@@ -486,13 +486,19 @@ func TestPageShipsHistoryPaging(t *testing.T) {
 	pg := page(t, server.URL)
 
 	wants := []string{
+		"const HISTORY_WINDOW = 50;",
+		"const INITIAL_WINDOW = 200;",
 		"function showMore(",
 		"function loadMoreHistory(",
-		"function drawMessages(messages, into)",
+		"function loadAllEarlier(",
+		"load all earlier",
+		"function drawMessages(messages, into, artifacts)",
 		"if (loadingMore || historyTop <= 0) return;",
 		"if (gen !== historyGen) return;",
 		"command(\"get_messages\", { offset: offset, limit: HISTORY_WINDOW })",
 		"toolChip(call.id, call.name, call.args, strip(into))",
+		"drawMessages(messages, built, page.artifacts);",
+		"replay(page.messages || [], page.offset, page.artifacts);",
 		"box.insertBefore(built, moreRow ? moreRow.nextSibling : box.firstChild);",
 		"box.scrollTop = top + (box.scrollHeight - height);",
 	}
@@ -526,6 +532,47 @@ func TestPageShipsTheStickyTail(t *testing.T) {
 		"if (pin) box.scrollTop = box.scrollHeight;",
 		"  // The prompt is the reader's own act: it pulls the page to the tail from any height.\n  scrollDown();",
 		"  // The echo is the reader's own act: it pulls the page to the tail from any height.\n  scrollDown();",
+	}
+	for _, want := range wants {
+		if !strings.Contains(pg, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+}
+
+// TestPageShipsSingleChildScroll guards against a nested scrollbar in a
+// subagent block: the child box grows with the run and leaves scrolling to the
+// transcript, and a reloaded session redraws its saved notes and activity.
+func TestPageShipsSingleChildScroll(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	pg := page(t, server.URL)
+
+	start := strings.Index(pg, ".sub {\n")
+	if start < 0 {
+		t.Fatal("the page is missing the .sub rule")
+	}
+	end := strings.Index(pg[start:], "}")
+	if end < 0 {
+		t.Fatal("the .sub rule is not closed")
+	}
+	rule := pg[start : start+end]
+	if strings.Contains(rule, "max-height") || strings.Contains(rule, "overflow") {
+		t.Fatalf("the child box must not own a scrollbar: %s", rule)
+	}
+
+	wants := []string{
+		"function drawAdvisorNote(note, severity, info, into)",
+		"function drawArtifact(art, into)",
+		"const byAfter = new Map();",
+		`flush(m.entry_id || "");`,
+		`const stream = String(art.data.stream || "");`,
+		`subFeed(box, stream.endsWith("\n") ? stream : stream + "\n");`,
+		"if (data) data.live = stream;",
+		"chipKeys.set(id, made.key);",
+		"chipKeys.clear();",
+		"drawAdvisorNote(data.note, data.severity, { text: () => data.note });",
 	}
 	for _, want := range wants {
 		if !strings.Contains(pg, want) {
@@ -622,7 +669,7 @@ func TestPageAddressesItsProject(t *testing.T) {
 
 	wants := []string{
 		`const projectParam = new URLSearchParams(location.search).get("project") || "";`,
-		"let projectRoot = projectParam;",
+		`let projectRoot = projectParam.startsWith("/") ? projectParam : "";`,
 		"if (projectRoot) body.project = projectRoot;",
 		`if (projectRoot) url += "&project=" + encodeURIComponent(projectRoot);`,
 		"function keepProjectInUrl(",
@@ -650,6 +697,7 @@ func TestPageShipsTheSettingsSheet(t *testing.T) {
 		`<select id="modelSelect" aria-label="model">`,
 		`<select id="effortSelect" aria-label="reasoning effort">`,
 		`<button id="modelSave"`,
+		`header .prompt-pick #style, header #model #modelSave { width: 28px; height: 28px; }`,
 		`id="style" class="icon"`,
 		`id="langPick"`,
 		"function fillModelSelect(",
@@ -702,6 +750,9 @@ func TestPageShipsTheLiveRunMarks(t *testing.T) {
 		"setInterval(tickSlow, 1000);",
 		"runningSince()",
 		`if (ev.kind === "turn") return;`,
+		"function subNote(box, text, live) {",
+		"box.running.forEach(",
+		".sub .note.live { animation: chipBreath",
 		// The working mark is a line of the stream the page builds and rides at the
 		// tail: the transcript is emptied when a session opens, and a node of the
 		// markup would be emptied with it.
@@ -760,158 +811,6 @@ func TestPageShipsTheSubagentCtx(t *testing.T) {
 	call := strings.Index(page, `if (ev.kind === "call")`)
 	if ctx < 0 || call < 0 || ctx > call {
 		t.Fatal("the ctx line of a child run must be read before the calls are drawn")
-	}
-}
-
-// TestPageShipsTheSheet guards the chrome of the page: the sheet is a list of
-// variables a theme replaces, and the controls of the footer and of the modal are
-// drawn marks, not the browser's own widgets.
-func TestPageShipsTheSheet(t *testing.T) {
-	t.Parallel()
-
-	server, _ := newServer(t, httpsrv.Options{Token: testToken})
-	page := page(t, server.URL)
-
-	wants := []string{
-		`html[data-theme="light"] {`,
-		`localStorage.getItem("ksh.theme")`,
-		"function cycleTheme(",
-		`<button id="attach"`,
-		`<button id="modalClose" title="close"`,
-		`icon("close")`,
-		`function showAttachCount(`,
-		// The model is picked in the header block id="model": the select carries the
-		// catalog of the open project and the mark beside it stores the pick as the
-		// default of the global catalog.
-		"function fillModelSelect(",
-		`$("modelSave").appendChild(icon("check"));`,
-		`command("set_model", { model: $("modelSelect").value, save: true })`,
-		`if (currentModel) select.value = currentModel;`,
-		// A mark of the modal head that carries no glyph reads as a label, so the
-		// control that empties the session family is drawn like every other mark.
-		`$("sessionsDeleteAll").appendChild(icon("trash"));`,
-		// The layout of the reading page: the text stops at the measure and centres,
-		// a narrow window stacks its rails, the draft box shows focus.
-		"#transcript > * { max-width: var(--measure); margin-inline: auto; }",
-		// A chip that carries a label takes the free width of the line: the row of a
-		// run is justified, not a line of loose pills.
-		".chip.labeled { flex: 1 1 auto; }",
-		".chip.labeled .label { flex: 1 1 auto; max-width: none; }",
-		"@media (max-width: 720px) {",
-		"height: 100vh; height: 100dvh;",
-		"#input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-color: var(--accent); }",
-		// The plan strip of a narrow window: the handle is a real button carrying the
-		// aria state, the list hides behind it, and the strip sits over the transcript.
-		`<button id="planToggle" type="button" aria-expanded="false" aria-controls="todo"`,
-		"#dock.open #todo {",
-		"order: -1; flex: 0 0 auto; min-width: 0; padding: 0;",
-		"function paintPlanStrip(",
-		// The header of a wide window is a rail on the left: the page is a grid of
-		// rail and stream, and the header groups unfold from one bar into groups.
-		`grid-template-areas: "nav rail main" "nav rail sfoot" "nav rail foot";`,
-		`#splitRail { grid-area: rail; margin: 0; }`,
-		`splitter("splitRail", "rail");`,
-		`key: "ksh.rail-width"`,
-		"header .brand, header .tools, header .readout { display: flex; }",
-		`<div class="readout">`,
-		// The session block of the rail is two lines: the bordered project field takes
-		// the first one, the three session marks sit under it.
-		"#projects { flex: 1 1 auto; max-width: 100%; min-width: 0; }",
-		"header .brand-marks { display: flex; gap: 6px; }",
-		// The session block stands off the tools under it by more than the rail gap.
-		"margin: 8px 0 16px;",
-		// A meta line is a note of the page: it rides the same column as the blocks
-		// and pays for the rule a block carries, so its text starts on their level.
-		".block.meta { color: var(--dim); font: 12px/1.5 var(--mono); background: none; border: none; padding: 0 10px 0 13px; }",
-		// The rail starts the project at its edge and puts the agent's own marks -
-		// the request and the sheet - on a line under the sheets of the window.
-		"header .brand .dot { display: none; }",
-		// The model pick shrinks inside the rail instead of sticking past it:
-		// a long model id clips in the field and the tooltip carries it whole.
-		"#model select { flex: 1 1 auto; min-width: 0; max-width: none; font: 12px/1.5 var(--mono); padding: 2px 6px; text-overflow: ellipsis; }",
-		"header #model { width: 100%; }",
-		`select.title = select.value || "";`,
-		// The header groups are clamped to the rail: a flex item sized by its
-		// content (a long model id, a project name) must not push past the
-		// rail edge, the way the project field used to.
-		"flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; max-width: 100%;",
-		"header .brand-title { display: flex; align-items: center; min-width: 0; max-width: 100%; }",
-		"header .tools-main, header .tools-aux { display: flex; gap: 6px; }",
-		`<span class="tools-aux">`,
-		// Both voices of the transcript wash by a gradient, each in its own hue.
-		".block.assistant { border-left-color: var(--ok); --tint: linear-gradient(90deg, var(--wash-answer), var(--wash-answer-soft)); }",
-	}
-	for _, want := range wants {
-		if !strings.Contains(page, want) {
-			t.Fatalf("the page is missing %q", want)
-		}
-	}
-
-	// The first line of the rail is the session: the project title and the three
-	// marks that act on the session share the brand group, in the order the rail
-	// reads them - where it runs, a new one, the list, a second window.
-	brand := strings.Index(page, `<div class="brand">`)
-	if brand < 0 {
-		t.Fatal("the rail has no session block")
-	}
-	title := strings.Index(page, `<button id="projects">`)
-	fresh := strings.Index(page, `<button id="new"`)
-	list := strings.Index(page, `<button id="sessions"`)
-	window := strings.Index(page, `<button id="tab"`)
-	brandEnd := brand + strings.Index(page[brand:], "</div>")
-	if title < brand || fresh < title || list < fresh || window < list || window > brandEnd {
-		t.Fatal("the project title and the session marks must share the brand line, in order")
-	}
-
-	// The tools are two lines as well: the sheets the window opens, and the marks
-	// that look at the work - the changed files, the request and the theme - under
-	// them.
-	aux := strings.Index(page, `<span class="tools-aux">`)
-	if aux < 0 {
-		t.Fatal("the tools have no second line")
-	}
-	changed := strings.Index(page, `<button id="changedBtn"`)
-	bug := strings.Index(page, `<button id="inspector"`)
-	sheetMark := strings.Index(page, `<button id="theme"`)
-	auxEnd := aux + strings.Index(page[aux:], "</span>")
-	if changed < aux || bug < changed || sheetMark < bug || sheetMark > auxEnd {
-		t.Fatal("the changed files, the request inspector and the theme must share the second tools line, in order")
-	}
-
-	// The three marks of the draft ride the footer to the right of the box they
-	// act on, and the header carries no rtk button: the optimizer is a slash
-	// command. The model is picked in the header block id="model", so the status
-	// line names the project and the run, not the model a second time.
-	input := strings.Index(page, `<textarea id="input"`)
-	attach := strings.Index(page, `<button id="attach"`)
-	stop := strings.Index(page, `<button id="abort"`)
-	if input < 0 || attach < input || stop < attach {
-		t.Fatal("the footer buttons must sit to the right of the input box, in order")
-	}
-	if strings.Contains(page, `<button id="rtk">`) {
-		t.Fatal("rtk is a slash command, not a button of the header")
-	}
-	// The model leads the readout on its own line, above the rates and the
-	// context share: the status line names the run, the model block names the model.
-	model := strings.Index(page, `<div id="model">`)
-	ctx := strings.Index(page, `<span class="state" id="ctx"`)
-	if model < 0 || ctx < 0 || model > ctx {
-		t.Fatal("the model must ride its own readout line above the context share")
-	}
-	if strings.Contains(page, "s.model,") {
-		t.Fatal("the model belongs to its own readout line, not to the status line")
-	}
-	// A voice of the transcript is a left rule and a wash, not a framed card: the
-	// box around every block is the noise this sheet dropped, and a rule that
-	// brings it back is the bug this guard closes.
-	if strings.Contains(page, ".block { --tint: var(--panel)") {
-		t.Fatal("a transcript block must not frame itself in a box: a voice is a left rule and a wash")
-	}
-	// A note of the page rides the reading column like the blocks it sits between:
-	// a rule that hands it the edge of the window is the misalignment this guard
-	// closes.
-	if strings.Contains(page, ".block.meta { max-width: none") {
-		t.Fatal("a meta line rides the reading column, not the edge of the window")
 	}
 }
 
@@ -1200,6 +1099,11 @@ func TestPageShipsTheWindowGuard(t *testing.T) {
 		`url.searchParams.set("new", "1");`,
 		"function startNewWindow(",
 		"if (newWindowParam) startNewWindow();",
+		// A move to the tracker stays inside the app, so it bypasses the leave
+		// question the browser asks when a window closes over a running turn.
+		"function openBoard(event)",
+		`$("tasksLink").onclick = openBoard;`,
+		"link.onclick = openBoard;",
 	}
 	for _, want := range wants {
 		if !strings.Contains(pg, want) {
@@ -1208,11 +1112,11 @@ func TestPageShipsTheWindowGuard(t *testing.T) {
 	}
 
 	// The leave guard speaks only while a turn runs: a window whose agent rests
-	// closes without a question.
+	// closes without a question, and a move to the tracker stays in the app.
 	guard := strings.Index(pg, `window.addEventListener("beforeunload"`)
-	idle := strings.Index(pg, "if (!running) return;")
+	idle := strings.Index(pg, "if (!running || leavingForBoard) return;")
 	if guard < 0 || idle < guard {
-		t.Fatal("the leave guard must return while the agent is idle")
+		t.Fatal("the leave guard must return while the agent is idle or moving to the tracker")
 	}
 
 	// The disc is painted from the sheet of the running theme, so the tab and the
@@ -1439,5 +1343,112 @@ func firstEvent(t *testing.T, body io.Reader, want string, window time.Duration)
 		return data
 	case <-time.After(window):
 		return ""
+	}
+}
+
+// TestPageShipsTheSettingsPanel guards the gear button and the declarative
+// settings modal: the dialog is built from get_config and writes through
+// set_config, with no second table of config keys in the page.
+func TestPageShipsTheSettingsPanel(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	wants := []string{
+		`<button id="settingsBtn" class="icon" title="Settings" aria-label="Settings"><span class="row-label">Settings</span></button>`,
+		`$("settingsBtn").appendChild(icon("gear"));`,
+		`$("settingsBtn").onclick = () => showSettings();`,
+		`function showSettings()`,
+		`function buildSettingsForm(body, data)`,
+		`command("get_config", params)`,
+		`command("set_config", { scope: data.scope, changes })`,
+		`cfg-scope`,
+		`cfg-reset`,
+		`loadSettings(body, item.key)`,
+		`.cfg-form {`,
+		`section.live ? "live" : "restart"`,
+		`command("advisor", { action: "toggle" })`,
+		`paintAdvisor(r.data)`,
+		`control.value = value == null ? "" : String(value);`,
+		`if (control.value === "") return NaN;`,
+		`save.disabled = false;`,
+		`mark.disabled = false;`,
+	}
+	for _, want := range wants {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"advisor-form", "showAdvisor"} {
+		if strings.Contains(page, unwanted) {
+			t.Fatal("the page still carries " + unwanted + " outside the settings panel")
+		}
+	}
+}
+
+// TestPageShipsTheRailCollapse guards the toggle at the foot of the rail: it
+// takes the whole column width, and a folded rail wears the three-bars mark.
+func TestPageShipsTheRailCollapse(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	foot := `  <button id="railToggle" class="icon" title="collapse the project rail" aria-label="collapse the project rail"></button>` + "\n</header>"
+	if !strings.Contains(page, foot) {
+		t.Fatal("the rail toggle is not the last control of the left column")
+	}
+	for _, want := range []string{
+		`#railToggle { width: 100%; height: 30px; margin-top: auto; }`,
+		`menu: "M4 6h16M4 12h16M4 18h16",`,
+		`gear: "M12 15`,
+		`toggle.replaceChildren(icon(off ? "menu" : "panel"));`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+}
+
+// TestPageShipsTheRailAndComposerShape guards the one shape of the rail, the
+// dock and the composer: the rail is a column of named sections whose labels
+// fold away on a narrow bar, the folded rail hides every group of the column,
+// the dock leads with the tracker and task card above a ruled plan group, and
+// the composer is one box with the marks in a row under the draft.
+func TestPageShipsTheRailAndComposerShape(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	for _, want := range []string{
+		`<section class="rail-group" aria-label="Session">`,
+		`<section class="rail-group" aria-label="Tools">`,
+		`<section class="rail-group" aria-label="Speciality">`,
+		`<label class="prompt-label" for="langPick">Speciality</label>`,
+		`<div id="stream">`,
+		`<div class="dock-foot">`,
+		`<button id="theme" class="icon" title="theme" aria-label="theme"></button>`,
+		`grid-template-areas: "nav rail main";`,
+		`header .rail-label, header .row-label, header .row-state { display: none; }`,
+		`header .prompt-label {`,
+		`header button.icon[hidden] { display: none; }`,
+		`#dock .dock-head + .dock-plan {`,
+		`#dock .task-widget[hidden] { display: none; }`,
+		`body.rail-off header .rail-group, body.rail-off header .readout { display: none; }`,
+		`<div class="composer">`,
+		`<div class="composer-bar">`,
+		`.composer:focus-within { border-color: var(--accent);`,
+		`footer { display: flex; flex: 0 0 auto; padding: 10px 12px; padding-left: calc(12px + var(--sbw) / 2); padding-right: calc(12px + var(--sbw) / 2); background: var(--bg); }`,
+		`#transcript { flex: 1; overflow-y: auto; padding: 12px; overflow-anchor: none; scrollbar-gutter: stable; scrollbar-gutter: stable both-edges; }`,
+		`function syncScrollbarGutter() {`,
+		`document.documentElement.style.setProperty("--sbw", width + "px");`,
+		`#splitFoot::after { background: transparent; }`,
+		`#send, #abort { margin-left: auto; }`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
 	}
 }

@@ -9,4 +9,6 @@
   } catch (e) {
     document.documentElement.dataset.theme = "dark";
   }
+  document.documentElement.classList.toggle("board-view",
+    new URLSearchParams(location.search).get("view") === "tasks");
 })();

@@ -78,6 +78,17 @@ func (m *memoryService) OnCompaction(ctx context.Context, transcript, summary st
 	return m.svc.OnCompaction(ctx, llm, transcript, summary)
 }
 
+// OnResearch captures one proposal from a finished research report into the
+// inbox. A project without memory, or without a model to write the note,
+// captures nothing.
+func (m *memoryService) OnResearch(ctx context.Context, goal, scope, report string) error {
+	if m == nil || m.llm == nil {
+		return nil
+	}
+
+	return m.svc.OnResearch(ctx, m.llm, goal, scope, report)
+}
+
 // OnSessionEnd reports what the session injected and starts the consolidator
 // when the inbox holds enough records without an advice yet. The run goes to
 // a goroutine of its own: the session being opened must not wait for a small

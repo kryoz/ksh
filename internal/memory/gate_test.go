@@ -146,6 +146,14 @@ func TestGateRefusesOneFieldAtATime(t *testing.T) {
 			wantRule:  RuleLanguage,
 			wantField: "claim",
 		},
+		{
+			name: "accidental CJK in the claim",
+			breakIt: func(p *Proposal) {
+				p.Claim = "Миграции 中文 неизменяемы."
+			},
+			wantRule:  RuleCJK,
+			wantField: "claim",
+		},
 	}
 
 	for _, test := range tests {

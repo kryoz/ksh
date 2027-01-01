@@ -32,8 +32,8 @@ const (
 	previewRunes = 80
 )
 
-// Report is the pre-flight analytics of one request. The TUI, the CLI and the
-// web client render it as is, nothing is recomputed on their side.
+// Report is the pre-flight analytics of one request. The CLI and the web
+// client render it as is, nothing is recomputed on their side.
 type Report struct {
 	// RequestID is left empty by Analyze: only the core knows the request
 	// identity, so it fills this field before sending the report event.
@@ -299,8 +299,8 @@ func toolTokens(tool provider.ToolSpec, factor float64) int {
 	return prompt.ScaleTokens(prompt.EstimateTokens(tool.Name+tool.Description+string(tool.Parameters)), factor)
 }
 
-// preview renders the first previewRunes runes of content on one line so a TUI
-// row stays readable; a truncated preview ends with an ASCII ellipsis.
+// preview renders the first previewRunes runes of content on one line so a
+// single row stays readable; a truncated preview ends with an ASCII ellipsis.
 func preview(text string) string {
 	oneLine := strings.Join(strings.Fields(text), " ")
 	runes := []rune(oneLine)

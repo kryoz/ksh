@@ -188,6 +188,10 @@ func (r *rotator) ListSessions() ([]session.Summary, error) {
 	return session.List(r.dbPath(), r.activeHandle())
 }
 
+func (r *rotator) ListSessionsPage(offset, limit int) ([]session.Summary, int, error) {
+	return session.ListPage(r.dbPath(), r.activeHandle(), offset, limit)
+}
+
 func (r *rotator) ResumeSession(path string) (string, error) {
 	canonical, err := session.Resolve(r.dbPath(), path)
 	if err != nil {

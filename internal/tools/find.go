@@ -89,7 +89,11 @@ func (t *Find) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 		return errorResult(err.Error()), nil
 	}
 
-	searchPath := t.root
+	root, err := ResolvePath(t.root, "")
+	if err != nil {
+		return errorResult(err.Error()), nil
+	}
+	searchPath := root
 	if input.Path != "" {
 		resolved, err := ResolvePath(t.root, input.Path)
 		if err != nil {
@@ -121,7 +125,7 @@ func (t *Find) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 	}
 
 	for index, path := range paths {
-		paths[index] = displayPath(t.root, path)
+		paths[index] = displayPath(root, path)
 	}
 
 	if len(paths) == 0 {

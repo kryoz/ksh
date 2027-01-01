@@ -36,9 +36,13 @@ const (
 	outcomeRateLimited  = "rate_limited"
 )
 
-// channelImport is the write channel of a wiki import: a human-started run
-// outside a session, bounded by its own per-run cap.
-const channelImport = "import"
+// Channels of automatic captures and bulk imports: they always wait for a
+// human in the inbox, even when the project writes proposals directly.
+const (
+	channelImport     = "import"
+	channelCompaction = "compaction"
+	channelResearch   = "research"
+)
 
 type Service struct {
 	cfg   Config
@@ -764,9 +768,10 @@ func (s *Service) propose(ctx context.Context, channel string, p Proposal) (stri
 	}
 
 	tier := TierInbox
-	if s.cfg.Write.Mode == WriteDirect && channel != channelImport {
-		// An import is a bulk run over model drafts: even a direct project
-		// reviews it in the inbox.
+	// Automatic captures and a bulk import wait for a human even in direct
+	// mode: the research report and the folded transcript are not the human's
+	// own decision to write a note.
+	if s.cfg.Write.Mode == WriteDirect && !inboxChannel(channel) {
 		tier = TierNotes
 	}
 	if err := s.store.Put(tier, record); err != nil {
@@ -1481,4 +1486,13 @@ func sameRecord(a, b Record) bool {
 	}
 
 	return true
+}
+
+func inboxChannel(channel string) bool {
+	switch channel {
+	case channelImport, channelCompaction, channelResearch:
+		return true
+	}
+
+	return false
 }

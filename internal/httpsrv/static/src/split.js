@@ -109,7 +109,21 @@ function splitter(id, name) {
   el.setAttribute("aria-valuenow", storedSize(name));
 }
 
+// syncScrollbarGutter measures the total gutter reserved by the transcript
+// and hands it to the footer as --sbw, so the composer stays centered on the
+// same axis as the transcript blocks. The gutter is reserved by
+// scrollbar-gutter: stable both-edges whether or not a scrollbar is showing,
+// so the difference is twice the scrollbar width of this browser, zero on an
+// overlay scrollbar, and never a hardcoded guess.
+function syncScrollbarGutter() {
+  const el = transcript();
+  const width = el.offsetWidth - el.clientWidth;
+  if (width >= 0) document.documentElement.style.setProperty("--sbw", width + "px");
+}
+syncScrollbarGutter();
+
 // A window can shrink under a stored rail, so a resize pulls every rail back inside.
 window.addEventListener("resize", () => {
   Object.keys(SPLIT).forEach((name) => setSize(name, sizes[name]));
+  syncScrollbarGutter();
 });

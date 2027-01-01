@@ -7,13 +7,31 @@
 
 Слияние везде одно и то же: `~/.ksh/config.json`, затем `.ksh/config.json` —
 проектный дополняет глобальный и перекрывает его по одноимённым ключам.
+Кнопка Settings (шестерня) в веб-клиенте открывает панель из `get_config` /
+`set_config` с переключателем области: «Глобальные умолчания»
+(`~/.ksh/config.json`) и «Этот проект» (`.ksh/config.json`). Панель охватывает
+все настраиваемые ключи `config.json`, кроме выбора языка, стиля, модели,
+усилия и темы из левой колонки; кнопка advisor включает и выключает ревьюер,
+а его настройки лежат в той же панели. Каждое поле показывает значение выбранной
+области, унаследованное значение и дефолт; кнопка Reset удаляет ключ из выбранной
+области, возвращая наследование. В области проекта `research`, `todoist`,
+`advisor` и `permissions` применяются сразу, остальные ключи вступают в силу в
+новой сессии или при переключении проекта; глобальные правки всегда вступают в
+силу только в новой сессии или при переключении проекта и не меняют состояние
+открытого проекта, кроме секции `tasks`: её ключи применяются к работающему
+менеджеру сразу, а в области проекта показаны `readOnly`. Ключи с секретами,
+путями, эндпоинтами и командами серверов
+(`web.apiKey`, `mcp.servers`, `lsp.servers`, `rtk.binary`, `memory.root`,
+`embeddings.endpoint`, `skills.dirs` и подобные) в панели не редактируются -
+только прямо в файле. Ключ с активным переопределением из переменной окружения
+показан как `readOnly` в обеих областях: сначала снимите переопределение.
 
 ## Секции `config.json`
 
 | Секция / ключ | Где читается | Что задаёт | Дефолт |
 |---|---|---|---|
 | `models.json` (`default`, `models[]`) | `internal/config` -> `internal/provider` | каталог и эндпоинты; `provider: fake` — офлайн-прогон; `default` пишет `/model <id> --default` в глобальный файл | записи `id`, `provider`, `baseURL`, `apiKey` (окружение `$NAME`, литерал или `!команда`), `apiKeyEnv`, `contextWindow`, `maxOutput` |
-| `models[].name` | списки моделей (web, TUI, ACP) | подпись модели в списках; без неё показывается `id`; переключение и `default` работают по `id` | пусто — показывается `id` |
+| `models[].name` | списки моделей (web, ACP) | подпись модели в списках; без неё показывается `id`; переключение и `default` работают по `id` | пусто — показывается `id` |
 | `models[].vision` | `internal/provider`, `tools/read` | `true` — единственное, по чему модель видит изображения | `false` |
 | `models[].reasoning` | `internal/provider` | `true`/`false` — явно включить или выключить рассуждение; `false` гасит усилие и поля рассуждения на проводе, даже если задан `reasoningEffort` | ключа нет — решает `reasoningEffort` и эндпоинт |
 | `models[].reasoningEffort` | `internal/provider` | усилие рассуждения модели; словарь `provider.Efforts` | пусто — решает эндпоинт |
@@ -26,19 +44,18 @@
 | `web` | `internal/web` | `enabled`, `provider`, `baseURL`, `apiKey`, лимиты выдачи и страницы | включено; бэкенда нет, пока не задан `baseURL` |
 | `rtk` | `internal/rtk`, `tools/bash` | `enabled`, `binary`, `mode`, компакция вывода, `showRewriteNotices` | включено; `read` остаётся точным, lossy-компакция чтения — по запросу |
 | `blackhole` | `internal/blackhole`, `tools/recall` | `enabled`, `recallMaxChars`, `indexEnabled` (FTS5-индекс recall; выключен — поиск в памяти, как раньше) | включено |
-| `research` | `internal/child`, `tools/research` | `enabled`, `budgetRequests`, `reportMaxChars`, `prefixSupportMs` | выключено |
-| `todoist` | `internal/child`, `tools/todo` (`run`) | те же ключи для роли-исполнителя | включено |
+| `research` | `internal/child`, `tools/research` | `enabled`, `mode`, `model` (id из `models.json`; пусто — модель родителя), `reasoningEffort` (перекрывает усилие каталога или родителя), `timeoutMs` (стеновый предел одного прогона, `0` снимает), `reportMaxChars`, `prefixSupportMs` | выключено; `timeoutMs`: 600000 (10 мин) |
+| `todoist` | `internal/child`, `tools/todo` (`run`) | те же ключи для роли-исполнителя | включено; `timeoutMs`: 1200000 (20 мин) |
 | `permissions` | `internal/transport`, `internal/acp` | `allowAll` — все gated-инструменты без вопроса | выключено; `allow_all` в модалке пишет `allowAll: true` в проектный `.ksh/config.json`, проектный перекрывает глобальный |
 | `advisor` | `internal/advisor`, `tools/advise` | `enabled`, `model`, `reviewMode` (`turn`/`agent-end`), `reviewInterval` (по умолчанию `5`), `continueSeverity` (`blocker` по умолчанию), `immuneTurns`, `maxNotesPerUpdate`, `budgetRequests`, `reasoningEffort` (усилие только для advisor-модели, перекрывает запись каталога) | выключено; кнопка в tools-main и `/advisor on\|off` пишут `enabled` в проектный `config.json`; только веб-клиент, ACP не отдаёт |
 | `mcp` | `internal/mcp`, `internal/app` | `enabled`, серверы (`command`, `args`, `env`, `gate`, `tools`), `timeouts`, `maxResultBytes` | включено; сервер стартует, только когда объявлен и его `gate` прошёл |
 | `memory` | `internal/memory`, `tools/memory_search`, `tools/memory_get`, `tools/memory_propose` | `enabled`, `root`, `recall.mode`, `recall.budgetTokens`, `recall.maxHits`, `recall.minScore`, `recall.sessionBudgetTokens`, `recall.staticFullMaxTokens`, `recall.timeoutMs`, `gate.claimMaxChars`, `gate.requireExistingSourcePath`, `gate.minCyrillicShare`, `write.mode`, `write.maxProposalsPerSession`, `write.maxCaptureOnCompaction`, `write.maxImportPerRun`, `write.updateMinScore`, `consolidate.model`, `consolidate.triggerInboxSize`, `consolidate.timeoutMs`, `embeddings.enabled`, `embeddings.endpoint`, `embeddings.model`, `embeddings.timeoutMs`, `embeddings.batch`, `metrics.enabled`, `metrics.listen`, `metrics.textfilePath`, `metrics.projectLabel`, `metrics.gaugeRefreshSec` | включено; каталог `.ksh/memory` создаётся при первом запуске, `enabled: false` выключает память и её инструменты |
 | `skills` | `internal/skills`, `internal/app` | `enabled`, `dirs` (дополнительные корни навыков); каталог `SKILL.md` входит в заметку слоя `tooling` один раз на сессию | включено; корни `.ksh/skills` проекта и `~/.ksh/skills` установки |
-| `editor.command` | `internal/app` (редактор `ctrl+g`) | внешний редактор, строка читается как команда с флагами | `nano` |
-
+| `tasks` | `internal/config`, `internal/taskmgr` | `enabled`, `maxWorkers` (>= 1), `pauseReservationMs` (>= 0); только глобальный `~/.ksh/config.json`, применяется сразу | выключено; `maxWorkers`: 2, `pauseReservationMs`: 900000 (15 мин) |
 ## Файлы окружения
 
 Читает `internal/config/env.go`: `internal/app` (`buildProject` при старте и при
-переключении проекта) и `cmd/ksh` (клиенту нужны `VISUAL`/`EDITOR`).
+переключении проекта).
 
 | Файл | Что задаёт |
 |---|---|
@@ -66,7 +83,6 @@
 | `KSH_ADVISOR_ENABLED`, `KSH_ADVISOR_MODEL` | фоновый ревьюер advisor |
 | `KSH_MCP_ENABLED` | MCP-серверы проекта |
 | `KSH_SKILLS_ENABLED` | каталог навыков проекта и заметка о них |
-| `VISUAL`, `EDITOR` | редактор, когда его не задала секция `editor` |
 
 ## Файлы промпта
 

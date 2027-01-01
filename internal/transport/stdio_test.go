@@ -43,10 +43,23 @@ func TestServeCommandsAdvertisesSlashCommands(t *testing.T) {
 	if len(data.Slash) == 0 {
 		t.Fatal("slash commands = none, want the table every client lists")
 	}
-	for _, want := range []string{protocol.CmdListFiles, protocol.CmdGetMessages} {
+	for _, want := range []string{
+		protocol.CmdListFiles, protocol.CmdGetMessages, protocol.CmdSetStyle,
+		protocol.CmdCompact, protocol.CmdAdvisor,
+		protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject,
+	} {
 		if !slices.Contains(data.Commands, want) {
 			t.Fatalf("commands = %v, want %s advertised", data.Commands, want)
 		}
+	}
+	var hasProjectSlash bool
+	for _, slash := range data.Slash {
+		if slash.Name == "project" {
+			hasProjectSlash = true
+		}
+	}
+	if !hasProjectSlash {
+		t.Fatalf("slash table = %+v, want /project listed", data.Slash)
 	}
 }
 
@@ -372,25 +385,6 @@ func TestServeDoctorUnsupported(t *testing.T) {
 	}
 }
 
-// TestServeAdvertisesSetStyle pins the protocol surface: a command clients
-// can send is the one get_commands lists.
-func TestServeAdvertisesSetStyle(t *testing.T) {
-	t.Parallel()
-
-	clientIn, records, _ := startServer(t, nil)
-	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
-	for ev := range records {
-		if ev.Response == nil {
-			continue
-		}
-		if !strings.Contains(string(ev.Response.Data), protocol.CmdSetStyle) {
-			t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, protocol.CmdSetStyle)
-		}
-
-		break
-	}
-}
-
 // TestServeCompactUnsupported covers the command on a server with no compaction
 // wired in: the refusal is a protocol error, not a silent no-op.
 func TestServeCompactUnsupported(t *testing.T) {
@@ -405,26 +399,6 @@ func TestServeCompactUnsupported(t *testing.T) {
 		}
 		if ev.Response.Success || ev.Response.Error == nil || ev.Response.Error.Code != "unsupported" {
 			t.Fatalf("compact response = %+v, want an unsupported refusal", ev.Response)
-		}
-
-		break
-	}
-}
-
-// TestServeAdvertisesCompact pins the protocol surface: a command clients can
-// send is the one get_commands lists.
-func TestServeAdvertisesCompact(t *testing.T) {
-	t.Parallel()
-
-	clientIn, records, _ := startServer(t, nil)
-
-	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
-	for ev := range records {
-		if ev.Response == nil {
-			continue
-		}
-		if !strings.Contains(string(ev.Response.Data), protocol.CmdCompact) {
-			t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, protocol.CmdCompact)
 		}
 
 		break
@@ -669,6 +643,26 @@ func TestServeListAndResumeSessions(t *testing.T) {
 		t.Fatalf("newest session = %+v, want %s marked active", newest, fresh)
 	}
 
+	send(t, clientIn, `{"id":"6","type":"list_sessions","params":{"offset":0,"limit":1}}`)
+	paged := awaitResponse(t, records, "6")
+	var page struct {
+		Sessions []session.Summary `json:"sessions"`
+		Total    int               `json:"total"`
+		Offset   int               `json:"offset"`
+	}
+	if paged == nil || !paged.Success || json.Unmarshal(paged.Data, &page) != nil || len(page.Sessions) != 1 || page.Sessions[0].Path != fresh || page.Total != 2 || page.Offset != 0 {
+		t.Fatalf("paged list_sessions = %+v, want the newest alone with total 2", paged)
+	}
+	send(t, clientIn, `{"id":"7","type":"list_sessions","params":{"offset":1,"limit":1}}`)
+	paged = awaitResponse(t, records, "7")
+	if paged == nil || !paged.Success || json.Unmarshal(paged.Data, &page) != nil || len(page.Sessions) != 1 || page.Sessions[0].Path != first || page.Total != 2 || page.Offset != 1 {
+		t.Fatalf("paged list_sessions at offset 1 = %+v, want the first session alone", paged)
+	}
+	send(t, clientIn, `{"id":"8","type":"list_sessions","params":{"limit":-1}}`)
+	if bad := awaitResponse(t, records, "8"); bad == nil || bad.Success || bad.Error == nil || bad.Error.Code != "bad_params" {
+		t.Fatalf("list_sessions with negative limit = %+v, want bad_params", bad)
+	}
+
 	send(t, clientIn, fmt.Sprintf(`{"id":"3","type":"resume_session","params":{"path":%q}}`, first))
 	resumed := awaitResponse(t, records, "3")
 	if resumed == nil || !resumed.Success || !strings.Contains(string(resumed.Data), first) {
@@ -772,6 +766,11 @@ func (r *rotator) NewSession() (string, error) {
 // the test project database, so a test can pick one for resume_session.
 func (r *rotator) ListSessions() ([]session.Summary, error) {
 	return session.List(r.dbPath(), r.activeHandle())
+}
+
+// ListSessionsPage implements transport.SessionRotator.
+func (r *rotator) ListSessionsPage(offset, limit int) ([]session.Summary, int, error) {
+	return session.ListPage(r.dbPath(), r.activeHandle(), offset, limit)
 }
 
 // ResumeSession implements transport.SessionRotator: it moves the agent to an

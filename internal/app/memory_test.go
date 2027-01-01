@@ -182,6 +182,52 @@ func TestAppMemoryReviewServesTheBrowserAndTheState(t *testing.T) {
 	}
 }
 
+// TestAppMemoryReviewPagination pins the page window of the list actions,
+// the same offset/limit/total contract as list_sessions: a page returns at
+// most Limit items, Total keeps every match. Without a Limit the whole list
+// comes back, as before.
+func TestAppMemoryReviewPagination(t *testing.T) {
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	writeMemory(t, root)
+	writeSourcedRecord(t, root)
+	writeProposal(t, root)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	first := reviewOf(t, application, protocol.MemoryReviewParams{Action: "search", Limit: 1, Offset: 0})
+	if first.Total != 2 || first.Count != 1 || len(first.Items) != 1 {
+		t.Fatalf("first page = %+v, want 1 of 2", first)
+	}
+	second := reviewOf(t, application, protocol.MemoryReviewParams{Action: "search", Limit: 1, Offset: 1})
+	if second.Total != 2 || second.Count != 1 {
+		t.Fatalf("second page = %+v, want the last one", second)
+	}
+	if second.Items[0].ID == first.Items[0].ID {
+		t.Fatalf("pages overlap on %s", first.Items[0].ID)
+	}
+	past := reviewOf(t, application, protocol.MemoryReviewParams{Action: "search", Limit: 1, Offset: 5})
+	if past.Total != 2 || past.Count != 0 || len(past.Items) != 0 {
+		t.Fatalf("past-the-end page = %+v, want empty", past)
+	}
+	whole := reviewOf(t, application, protocol.MemoryReviewParams{Action: "search"})
+	if whole.Total != 2 || whole.Count != 2 {
+		t.Fatalf("unpaginated search = %+v, want the whole list", whole)
+	}
+	inbox := reviewOf(t, application, protocol.MemoryReviewParams{Action: "inbox", Limit: 1})
+	if inbox.Total != 1 || inbox.Count != 1 {
+		t.Fatalf("inbox page = %+v, want the single proposal", inbox)
+	}
+	if _, err := application.Review(context.Background(), protocol.MemoryReviewParams{Action: "search", Limit: -1}); err == nil {
+		t.Fatal("negative limit returned no error")
+	}
+}
+
 // reviewOf runs one review action and decodes its report.
 func reviewOf(t *testing.T, application *app.App, params protocol.MemoryReviewParams) protocol.MemoryReviewReport {
 	t.Helper()

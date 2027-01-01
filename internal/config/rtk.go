@@ -172,7 +172,7 @@ func mergeRTKOutput(into rtk.Compaction, file RTKOutputFile) rtk.Compaction {
 // applyRTKEnv overlays the documented environment overrides.
 func applyRTKEnv(into rtk.Config) rtk.Config {
 	if value := strings.TrimSpace(os.Getenv(EnvRTKEnabled)); value != "" {
-		into.Enabled = truthy(value)
+		into.Enabled = Truthy(value)
 	}
 	if mode := strings.TrimSpace(os.Getenv(EnvRTKMode)); mode != "" {
 		into.Mode = mode
@@ -184,7 +184,9 @@ func applyRTKEnv(into rtk.Config) rtk.Config {
 	return into
 }
 
-func truthy(value string) bool {
+// Truthy reports whether a string environment value enables a switch: only
+// "0", "false", "no" and "off" mean off, so the config loaders share one rule.
+func Truthy(value string) bool {
 	switch strings.ToLower(value) {
 	case "0", "false", "no", "off":
 		return false

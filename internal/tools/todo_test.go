@@ -362,6 +362,12 @@ func TestTodoOps(t *testing.T) {
 			args:        `{"op":"view"}`,
 			wantContent: "Overall: 1/2 done, 0 open, 1 dropped.",
 		},
+		{
+			name: "done can still update a legacy task with CJK text",
+			seed: todoSeed(tools.TodoTask{Content: "Изучить 生命周期", Status: tools.TodoInProgress}),
+			args: `{"op":"done","task":"Изучить 生命周期"}`,
+			want: todoSeed(tools.TodoTask{Content: "Изучить 生命周期", Status: tools.TodoCompleted}),
+		},
 	}
 
 	for _, test := range tests {
@@ -639,4 +645,201 @@ func (s *stubTodoist) Run(ctx context.Context, req tools.RunRequest) (tools.RunR
 	}
 
 	return s.report, nil
+}
+
+// TestTodoRunKeepsRunnerWhenDisabledMidCall covers a live settings change
+// turning the todoist off while a run is already under way: the captured runner
+// finishes the call instead of a nil dereference.
+func TestTodoRunKeepsRunnerWhenDisabledMidCall(t *testing.T) {
+	t.Parallel()
+
+	store := tools.NewTodoStore()
+	store.Restore(todoSeed(tools.TodoTask{Content: "a", Status: tools.TodoPending}))
+	tool := tools.NewTodo(store)
+	tool.WithRunner(&unwireOnRun{tool: tool})
+
+	result, err := tool.Execute(context.Background(), json.RawMessage(`{"op":"run","task":"a"}`), func(string) {})
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if result.IsError || !strings.Contains(result.Content, "done") {
+		t.Fatalf("Execute() = %+v, want the child report", result)
+	}
+}
+
+type unwireOnRun struct {
+	tool *tools.Todo
+}
+
+func (u *unwireOnRun) Run(ctx context.Context, req tools.RunRequest) (tools.RunReport, error) {
+	u.tool.WithRunner(nil)
+	return tools.RunReport{Role: "todoist", Mode: "fresh", Requests: 1, Report: "done"}, nil
+}
+
+// TestTodoCharacterValidation pins the rule for new todo text: CJK scripts,
+// symbols and control runes are refused on init and append, while ordinary
+// ASCII punctuation in task labels still works.
+func TestTodoCharacterValidation(t *testing.T) {
+	t.Parallel()
+
+	seed := todoSeed(tools.TodoTask{Content: "read config", Status: tools.TodoInProgress})
+	tests := []struct {
+		name    string
+		seed    []tools.TodoPhase
+		args    string
+		wantErr string
+		want    []tools.TodoPhase
+	}{
+		{
+			name:    "init rejects Han in a task",
+			args:    `{"op":"init","items":["Изучить \u751f\u547d\u5468\u671f переходов"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects Hiragana in a task",
+			args:    `{"op":"init","items":["\u304b\u306a"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects Katakana in a task",
+			args:    `{"op":"init","items":["\u30ab\u30ca"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects Hangul in a task",
+			args:    `{"op":"init","items":["\ud55c\uae00"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects fullwidth Latin",
+			args:    `{"op":"init","items":["\uff21"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects CJK punctuation",
+			args:    `{"op":"init","items":["a\u3001b"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects fullwidth punctuation",
+			args:    `{"op":"init","items":["a\uff01"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects emoji and symbols",
+			args:    `{"op":"init","items":["check \ud83d\ude00"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects arrows and typographic dashes",
+			args:    `{"op":"init","items":["grep \u2192 edit"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects a tab",
+			args:    `{"op":"init","items":["a\tb"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects zero-width format characters",
+			args:    `{"op":"init","items":["a\u200bb"]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects CJK in a phase name",
+			args:    `{"op":"init","list":[{"phase":"\u4efb\u52a1","items":["a"]}]}`,
+			wantErr: "phase",
+			want:    nil,
+		},
+		{
+			name:    "init rejects CJK in a task inside a phase list",
+			args:    `{"op":"init","list":[{"phase":"Tasks","items":["Изучить \u751f\u547d\u5468\u671f"]}]}`,
+			wantErr: "disallowed character",
+			want:    nil,
+		},
+		{
+			name:    "init rejects CJK in the phase of a flat list",
+			args:    `{"op":"init","phase":"\u4efb\u52a1","items":["a"]}`,
+			wantErr: "phase",
+			want:    nil,
+		},
+		{
+			name:    "append rejects CJK in an item",
+			seed:    seed,
+			args:    `{"op":"append","items":["\u751f\u547d\u5468\u671f"]}`,
+			wantErr: "disallowed character",
+			want:    seed,
+		},
+		{
+			name:    "append rejects a special symbol in an item",
+			seed:    seed,
+			args:    `{"op":"append","items":["fix \u2192 edit"]}`,
+			wantErr: "disallowed character",
+			want:    seed,
+		},
+		{
+			name:    "append rejects CJK in a new phase name",
+			seed:    seed,
+			args:    `{"op":"append","phase":"\u4efb\u52a1","items":["a"]}`,
+			wantErr: "phase",
+			want:    seed,
+		},
+		{
+			name: "append still accepts an existing legacy phase with CJK",
+			seed: []tools.TodoPhase{{
+				Name:  "任务",
+				Tasks: []tools.TodoTask{{Content: "read config", Status: tools.TodoInProgress}},
+			}},
+			args: `{"op":"append","items":["add test"]}`,
+			want: []tools.TodoPhase{{
+				Name: "任务",
+				Tasks: []tools.TodoTask{
+					{Content: "read config", Status: tools.TodoInProgress},
+					{Content: "add test", Status: tools.TodoPending},
+				},
+			}},
+		},
+		{
+			name: "init accepts Cyrillic, Latin, digits and plain ASCII punctuation",
+			args: `{"op":"init","items":["Проверить ?view=tasks, PR #137 и ${VAR} (>=20%)"]}`,
+			want: todoSeed(tools.TodoTask{Content: "Проверить ?view=tasks, PR #137 и ${VAR} (>=20%)", Status: tools.TodoInProgress}),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := tools.NewTodoStore()
+			store.Restore(test.seed)
+			tool := tools.NewTodo(store)
+
+			result, err := tool.Execute(context.Background(), json.RawMessage(test.args), func(string) {})
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			failed := test.wantErr != ""
+			if result.IsError != failed {
+				t.Fatalf("IsError = %v, want %v (content: %s)", result.IsError, failed, result.Content)
+			}
+			if failed && !strings.Contains(result.Content, test.wantErr) {
+				t.Fatalf("error content %q, want it to contain %q", result.Content, test.wantErr)
+			}
+			got := store.Snapshot()
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("Snapshot() = %+v, want %+v", got, test.want)
+			}
+		})
+	}
 }

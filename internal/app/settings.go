@@ -35,6 +35,8 @@ func (a *App) Style() (string, []string) {
 // under the conversation. A turn in flight keeps the prompt it started with:
 // the swap is queued and lands when the run ends.
 func (a *App) SetStyle(name string) (json.RawMessage, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
 	style := strings.ToLower(strings.TrimSpace(name))
 	if !prompt.ValidStyle(style) {
 		return nil, fmt.Errorf("unknown change style %q: known styles: %s",
@@ -97,6 +99,8 @@ func styleLabel(style string) string {
 // keeps the prompt it started with: the swap is queued and lands when the run ends,
 // so the choice is never lost to a busy agent.
 func (a *App) SetLang(name string) (json.RawMessage, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
 	language := strings.ToLower(strings.TrimSpace(name))
 	if language == "none" {
 		language = ""
@@ -173,6 +177,8 @@ func langSwapNote(now bool) string {
 // with reasoning switched off refuses a non-empty effort: the switch wins over the
 // level, so accepting it would announce a setting the wire never sends.
 func (a *App) SetEffort(effort string) (json.RawMessage, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
 	if !provider.ValidEffort(effort) {
 		return nil, fmt.Errorf("unknown reasoning effort %q: known efforts: %s",
 			effort, strings.Join(provider.Efforts(), ", "))

@@ -11,8 +11,8 @@ import (
 	"github.com/kryoz/ksh/internal/provider"
 )
 
-// TestQuotaSupported pins the provider gate: only the Z.AI GLM endpoints have
-// a quota endpoint the harness knows.
+// TestQuotaSupported pins the provider gate: a provider answers /usage only
+// when the harness knows how to read its quota.
 func TestQuotaSupported(t *testing.T) {
 	t.Parallel()
 
@@ -21,6 +21,7 @@ func TestQuotaSupported(t *testing.T) {
 		want     bool
 	}{
 		{provider: "zai", want: true},
+		{provider: "openai-codex", want: true},
 		{provider: "openai", want: false},
 		{provider: "fake", want: false},
 		{provider: "", want: false},

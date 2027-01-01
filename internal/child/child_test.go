@@ -3,10 +3,14 @@ package child_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kryoz/ksh/internal/anchor"
 	"github.com/kryoz/ksh/internal/child"
@@ -329,39 +333,230 @@ func TestWriteRefusesToExecute(t *testing.T) {
 	}
 }
 
-// TestBudgetStopsTheRun pins the budget: the run stops on its limit and hands
-// back what it collected, marked as partial.
-func TestBudgetStopsTheRun(t *testing.T) {
+// TestTimeoutStopsTheRun pins the wall-clock bound: a run parked in its first
+// model call stops at its deadline and hands back what it collected, marked as
+// timed out rather than cancelled by the parent.
+func TestTimeoutStopsTheRun(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeFile(t, root, "a.txt", "one\n")
-
-	call := provider.ToolCall{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}
-	turns := []([]provider.Event){
-		provider.ToolTurn("reading", call, provider.Usage{PromptTokens: 10}),
-		provider.ToolTurn("reading again", call, provider.Usage{PromptTokens: 10}),
-		provider.ToolTurn("and again", call, provider.Usage{PromptTokens: 10}),
-	}
-	parent, fake := newParent(t, root, turns)
+	blocking := &blockingProvider{}
+	parent := newParentWithProvider(t, root, blocking)
 
 	cfg := testConfig()
-	cfg.BudgetRequests = 1
+	cfg.TimeoutMs = 500
 	runner := child.New(parent, child.ResearchRole(), cfg, testOptions(root, parent), nil)
 
 	result, err := runner.Run(context.Background(), "goal", "", "")
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
+	if !result.TimedOut {
+		t.Fatal("TimedOut = false, want the run to report its deadline")
+	}
+	if result.Cancelled {
+		t.Fatal("Cancelled = true, want a deadline rather than a parent abort")
+	}
+	if result.Requests > 1 {
+		t.Fatalf("Requests = %d, want at most one before the deadline", result.Requests)
+	}
+	if calls := blocking.calls.Load(); int(calls) != result.Requests || calls > 1 {
+		t.Fatalf("provider calls = %d, Requests = %d, want equal and at most one", calls, result.Requests)
+	}
+}
 
-	if !result.BudgetExhausted {
-		t.Fatal("BudgetExhausted = false, want the run to report a spent budget")
+// TestFirstMessageDeclaresTimeLimit pins the notice the child receives before
+// it starts: the wall-clock limit is in its first user message, never in the
+// shared system prompt, and disappears when the deadline is switched off.
+func TestFirstMessageDeclaresTimeLimit(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		timeout  int
+		wantNote string
+	}{
+		{name: "default deadline", timeout: 600000, wantNote: "TIME LIMIT\nThis run has a wall-clock limit of 10m0s."},
+		{name: "no deadline", timeout: 0},
 	}
-	if result.Requests != 1 {
-		t.Fatalf("Requests = %d, want 1", result.Requests)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			turns := []([]provider.Event){
+				provider.TextTurn("done", provider.Usage{}),
+			}
+			parent, fake := newParent(t, root, turns)
+			cfg := testConfig()
+			cfg.TimeoutMs = tc.timeout
+			runner := child.New(parent, child.TodoistRole(), cfg, testOptions(root, parent), nil)
+
+			if _, err := runner.Run(context.Background(), "goal", "", ""); err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			calls := fake.Calls()
+			if len(calls) != 1 {
+				t.Fatalf("provider calls = %d, want 1", len(calls))
+			}
+			first := calls[0].Messages[0].Content
+			if tc.wantNote == "" {
+				if strings.Contains(first, "TIME LIMIT") {
+					t.Fatalf("first message = %q, want no time limit notice", first)
+				}
+				return
+			}
+			if !strings.Contains(first, tc.wantNote) {
+				t.Fatalf("first message = %q, want it to contain %q", first, tc.wantNote)
+			}
+			if strings.Contains(calls[0].System, "TIME LIMIT") {
+				t.Fatal("the notice must stay out of the shared system prompt")
+			}
+		})
 	}
-	if len(fake.Calls()) != 1 {
-		t.Fatalf("provider calls = %d, want the run to stop at its budget", len(fake.Calls()))
+}
+
+// TestSoftDeadlineSteersWrapUp pins the graceful stop: before the hard deadline
+// the child gets a wrap-up steer in its history and can answer with a final
+// report instead of being cut off mid-work.
+func TestSoftDeadlineSteersWrapUp(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+	wrapUp := &wrapUpProvider{hold: 1600 * time.Millisecond}
+	parent := newParentWithProvider(t, root, wrapUp)
+
+	cfg := testConfig()
+	cfg.TimeoutMs = 2000
+	runner := child.New(parent, child.ResearchRole(), cfg, testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "goal", "", "")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.TimedOut {
+		t.Fatal("TimedOut = true, want the child to finish on the wrap-up note")
+	}
+	if !result.WrappedUp {
+		t.Fatal("WrappedUp = false, want the run to report its graceful stop")
+	}
+	if !strings.Contains(result.Report, "FINAL REPORT") {
+		t.Fatalf("Report = %q, want the final report written after the wrap-up note", result.Report)
+	}
+	if calls := wrapUp.callsCount(); calls != 2 {
+		t.Fatalf("provider calls = %d, want the work turn and the wrap-up turn", calls)
+	}
+}
+
+// TestRunModelAndEffort pins the role's model and thinking level on the wire:
+// the configured provider receives the request, the probe checks the role's
+// model, the activity reports its context window, and the effort override wins
+// over both the catalog and the parent's model.
+func TestRunModelAndEffort(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		roleModel   provider.Model
+		roleEffort  string
+		parentModel provider.Model
+		wantModel   string
+		wantEffort  string
+		wantWindow  int
+		wantCalls   int
+	}{
+		{
+			name:        "separate model with its own effort",
+			roleModel:   provider.Model{ID: "small", Provider: "openai", ContextWindow: 2048, ReasoningEffort: "low"},
+			roleEffort:  "high",
+			parentModel: provider.Model{ID: "test-model", Provider: "openai", ContextWindow: 4096, ReasoningEffort: "low"},
+			wantModel:   "small",
+			wantEffort:  "high",
+			wantWindow:  2048,
+			wantCalls:   1,
+		},
+		{
+			name:        "effort override on the parent's model",
+			roleEffort:  "medium",
+			parentModel: provider.Model{ID: "test-model", Provider: "openai", ContextWindow: 4096, ReasoningEffort: "low"},
+			wantModel:   "test-model",
+			wantEffort:  "medium",
+			wantWindow:  4096,
+			wantCalls:   0,
+		},
+		{
+			name:        "no override inherits the parent's model and effort",
+			parentModel: provider.Model{ID: "test-model", Provider: "openai", ContextWindow: 4096, ReasoningEffort: "low"},
+			wantModel:   "test-model",
+			wantEffort:  "low",
+			wantWindow:  4096,
+			wantCalls:   0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			writeFile(t, root, "a.txt", "one\n")
+			turns := []([]provider.Event){
+				provider.TextTurn("FINDINGS\na.txt:1", provider.Usage{PromptTokens: 10}),
+			}
+			parent, parentFake := newParent(t, root, turns)
+			if tc.parentModel.ID != "" {
+				parent.SetModel(tc.parentModel)
+			}
+
+			childFake := provider.NewFake(turns...)
+			opts := testOptions(root, parent)
+			if tc.roleModel.ID != "" {
+				opts.Model = tc.roleModel
+				opts.Provider = childFake
+			}
+			cfg := testConfig()
+			cfg.ReasoningEffort = tc.roleEffort
+
+			var probed provider.Model
+			probe := func(_ context.Context, model provider.Model) (provider.PrefixSupport, error) {
+				probed = model
+				return provider.PrefixSupport{}, nil
+			}
+			var window int
+			opts.Analyze = func(plan prompt.Plan) (json.RawMessage, string) {
+				window = plan.Model.ContextWindow
+				return nil, "ok"
+			}
+			runner := child.New(parent, child.TodoistRole(), cfg, opts, probe)
+
+			result, err := runner.Run(context.Background(), "goal", "", "")
+			if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			if result.Model != tc.wantModel || result.Effort != tc.wantEffort {
+				t.Fatalf("result model/effort = %q/%q, want %q/%q", result.Model, result.Effort, tc.wantModel, tc.wantEffort)
+			}
+
+			calls := parentFake.Calls()
+			if tc.wantCalls == 1 {
+				calls = childFake.Calls()
+			}
+			if len(calls) != 1 {
+				t.Fatalf("provider calls = %d, want 1", len(calls))
+			}
+			if calls[0].Model.ID != tc.wantModel || calls[0].Model.EffectiveEffort() != tc.wantEffort {
+				t.Fatalf("wire model = %+v, want %q/%q", calls[0].Model, tc.wantModel, tc.wantEffort)
+			}
+			if probed.ID != tc.wantModel {
+				t.Fatalf("probed model = %q, want %q", probed.ID, tc.wantModel)
+			}
+
+			if window != tc.wantWindow {
+				t.Fatalf("activity context window = %d, want %d", window, tc.wantWindow)
+			}
+		})
 	}
 }
 
@@ -402,7 +597,6 @@ func TestRunCancelsWithTheParent(t *testing.T) {
 	// whatever the machine speed is.
 	<-gate
 	cancel()
-	<-done
 	<-done
 
 	if !cancelled {
@@ -595,6 +789,13 @@ func (memorySourceStub) Used(string) {}
 
 func newParent(t *testing.T, root string, turns []([]provider.Event)) (*core.Agent, *provider.Fake) {
 	t.Helper()
+	fake := provider.NewFake(turns...)
+
+	return newParentWithProvider(t, root, fake), fake
+}
+
+func newParentWithProvider(t *testing.T, root string, backend provider.Provider) *core.Agent {
+	t.Helper()
 
 	writeFile(t, root, "SYSTEM.md", "project system prompt")
 
@@ -622,15 +823,14 @@ func newParent(t *testing.T, root string, turns []([]provider.Event)) (*core.Age
 		tools.NewMemorySearch(memorySourceStub{}),
 		tools.NewMemoryGet(memorySourceStub{}),
 	)
-	fake := provider.NewFake(turns...)
 
 	return core.New(core.Config{
 		Model:    model,
-		Provider: fake,
+		Provider: backend,
 		Session:  sess,
 		Tools:    registry,
 		Compiler: compiler,
-	}), fake
+	})
 }
 
 // parentSystem compiles the system prompt the parent sends, which is what the
@@ -742,5 +942,163 @@ func writeFile(t *testing.T, dir, name, text string) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
+	}
+}
+
+// blockingProvider parks a stream on ctx so a deadline ends the run without
+// relying on a test-side receive from a gate.
+type blockingProvider struct {
+	calls atomic.Int32
+}
+
+func (p *blockingProvider) ID() string { return "fake" }
+
+func (p *blockingProvider) Stream(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
+	p.calls.Add(1)
+	out := make(chan provider.Event, 1)
+	go func() {
+		defer close(out)
+		<-ctx.Done()
+		out <- provider.Event{Type: provider.EventDone, FinishReason: "aborted"}
+	}()
+
+	return out, nil
+}
+
+// wrapUpProvider holds its first work turn past the soft deadline, then ends
+// on the wrap-up steer without starting further work.
+type wrapUpProvider struct {
+	mu    sync.Mutex
+	hold  time.Duration
+	calls []provider.Request
+}
+
+func (p *wrapUpProvider) ID() string { return "fake" }
+
+func (p *wrapUpProvider) callsCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.calls)
+}
+
+func (p *wrapUpProvider) Stream(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
+	p.mu.Lock()
+	n := len(p.calls)
+	p.calls = append(p.calls, req)
+	p.mu.Unlock()
+
+	if n > 0 {
+		return bufferedEvents(provider.TextTurn("FINAL REPORT\nwhat I managed", provider.Usage{PromptTokens: 5})), nil
+	}
+
+	// The first work turn finishes just after the soft deadline, so the wrap-up
+	// steer is queued before the next turn boundary drains it.
+	out := make(chan provider.Event, 4)
+	go func() {
+		defer close(out)
+		timer := time.NewTimer(p.hold)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		call := provider.ToolCall{ID: "c1", Name: "read", Args: json.RawMessage(`{"path":"a.txt"}`)}
+		for _, ev := range provider.ToolTurn("reading", call, provider.Usage{}) {
+			out <- ev
+		}
+	}()
+
+	return out, nil
+}
+
+func bufferedEvents(turn []provider.Event) <-chan provider.Event {
+	out := make(chan provider.Event, len(turn)+1)
+	for _, ev := range turn {
+		out <- ev
+	}
+	close(out)
+	return out
+}
+
+// failingWrapUpProvider holds its first work turn past the soft deadline, then
+// fails the call that follows the wrap-up note.
+type failingWrapUpProvider struct {
+	wrapUpProvider
+}
+
+func (p *failingWrapUpProvider) Stream(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
+	if p.callsCount() > 0 {
+		return nil, errors.New("model unavailable")
+	}
+
+	return p.wrapUpProvider.Stream(ctx, req)
+}
+
+// TestWrapUpNeedsAnAnswer pins the graceful-stop flag: a wrap-up note drained
+// before a failed call is not a report, so WrappedUp stays false.
+func TestWrapUpNeedsAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, "a.txt", "one\n")
+	failing := &failingWrapUpProvider{wrapUpProvider: wrapUpProvider{hold: 1600 * time.Millisecond}}
+	parent := newParentWithProvider(t, root, failing)
+
+	cfg := testConfig()
+	cfg.TimeoutMs = 2000
+	runner := child.New(parent, child.ResearchRole(), cfg, testOptions(root, parent), nil)
+
+	result, err := runner.Run(context.Background(), "goal", "", "")
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.WrappedUp {
+		t.Fatal("WrappedUp = true, want false without an answer after the wrap-up note")
+	}
+	if result.TimedOut || result.Cancelled {
+		t.Fatalf("TimedOut/Cancelled = %v/%v, want neither", result.TimedOut, result.Cancelled)
+	}
+}
+
+func TestConfigNormalizedBounds(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		in          child.Config
+		wantTimeout int
+		wantModel   string
+	}{
+		{
+			name:        "negative timeout falls back to the built-in deadline",
+			in:          child.Config{TimeoutMs: -1, Model: " small "},
+			wantTimeout: 600000,
+			wantModel:   "small",
+		},
+		{
+			name:        "explicit zero keeps the deadline off",
+			in:          child.Config{TimeoutMs: 0},
+			wantTimeout: 0,
+		},
+		{
+			name:        "large timeout is clamped",
+			in:          child.Config{TimeoutMs: 99999999},
+			wantTimeout: 3600000,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := tc.in.Normalized()
+			if got.TimeoutMs != tc.wantTimeout {
+				t.Fatalf("timeoutMs = %d, want %d", got.TimeoutMs, tc.wantTimeout)
+			}
+			if got.Model != tc.wantModel {
+				t.Fatalf("model = %q, want %q", got.Model, tc.wantModel)
+			}
+		})
 	}
 }

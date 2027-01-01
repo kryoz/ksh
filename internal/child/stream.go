@@ -2,7 +2,10 @@ package child
 
 import (
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kryoz/ksh/internal/analysis"
 	"github.com/kryoz/ksh/internal/protocol"
@@ -23,15 +26,21 @@ const (
 	// not its log, and the cut is announced.
 	activityMaxChars = 200000
 	activityDone     = "activity truncated"
+	// progressInterval bounds the silence of a child that is generating a model
+	// answer or waiting on a tool: a client sees work even with no events.
+	progressInterval = 2 * time.Second
 )
 
 // stream turns the events of a child run into activity lines for the parent.
 // It is stateful: assistant text arrives as deltas and leaves as one event at
 // the end of the message, and the byte budget is counted over the whole run.
 type stream struct {
-	emit  func(string)
-	spent int
-	text  strings.Builder
+	emit   func(string)
+	spent  int
+	text   strings.Builder
+	phase  string
+	bytes  int
+	lastAt time.Time
 }
 
 // newStream returns a stream writing to emit. A nil emit drops every line, so
@@ -50,9 +59,15 @@ func (s *stream) head(role, mode string) {
 func (s *stream) event(ev protocol.Event) {
 	switch ev.Type {
 	case protocol.EventTurnStart:
+		s.phase = "thinking"
+		s.bytes = 0
 		s.line(protocol.ChildActivity{Kind: protocol.ActivityTurn})
 	case protocol.EventTextDelta:
 		s.collect(ev.Data)
+	case protocol.EventThinkingDelta:
+		s.thinking(ev.Data)
+	case protocol.EventToolCallDelta:
+		s.arguments(ev.Data)
 	case protocol.EventMessageEnd:
 		s.flush()
 	case protocol.EventToolStart:
@@ -72,12 +87,36 @@ func (s *stream) collect(data []byte) {
 		return
 	}
 	s.text.WriteString(payload.Text)
+	s.phase = "writing"
+	s.bytes += len(payload.Text)
+}
+
+// thinking counts reasoning the model streams before it writes or calls a tool.
+func (s *stream) thinking(data []byte) {
+	var payload protocol.ThinkingDeltaData
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return
+	}
+	s.phase = "thinking"
+	s.bytes += len(payload.Thinking)
+}
+
+// arguments counts the call arguments the model is writing.
+func (s *stream) arguments(data []byte) {
+	var payload protocol.ToolCallDeltaData
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return
+	}
+	s.phase = "arguments"
+	s.bytes = payload.Bytes
 }
 
 // flush writes the collected assistant text as one event.
 func (s *stream) flush() {
 	text := s.text.String()
 	s.text.Reset()
+	s.phase = ""
+	s.bytes = 0
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -95,6 +134,8 @@ func (s *stream) call(data []byte) {
 	if name == "" {
 		name = "tool"
 	}
+	s.phase = "running " + name
+	s.bytes = 0
 	s.line(protocol.ChildActivity{
 		Kind:   protocol.ActivityCall,
 		CallID: payload.ID,
@@ -110,6 +151,8 @@ func (s *stream) result(data []byte) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return
 	}
+	s.phase = "thinking"
+	s.bytes = 0
 	s.line(protocol.ChildActivity{
 		Kind:    protocol.ActivityResult,
 		CallID:  payload.ID,
@@ -120,9 +163,9 @@ func (s *stream) result(data []byte) {
 	})
 }
 
-// metrics reports the request metric of a child turn: the child shares the model
-// of the parent, so its share of the window is the number a client shows while the
-// run works. A request the analyzer priced without a window is no metric to show.
+// metrics reports the request metric of a child turn against the window of the
+// child's own model. A request the analyzer priced without a window is no metric
+// to show.
 func (s *stream) metrics(data []byte) {
 	var payload protocol.RequestReportData
 	if err := json.Unmarshal(data, &payload); err != nil {
@@ -165,7 +208,24 @@ func (s *stream) line(activity protocol.ChildActivity) {
 		return
 	}
 	s.spent += len(line)
+	s.lastAt = time.Now()
 	s.emit(line)
+}
+
+// progress writes one throttled note about what the child is waiting on, so a
+// client sees movement while the model generates a long answer in silence.
+func (s *stream) progress(now time.Time) {
+	if s.emit == nil || s.spent >= activityMaxChars || s.phase == "" {
+		return
+	}
+	if now.Sub(s.lastAt) < progressInterval {
+		return
+	}
+	text := s.phase
+	if s.bytes > 0 {
+		text += " " + progressSize(s.bytes)
+	}
+	s.line(protocol.ChildActivity{Kind: protocol.ActivityNote, Text: text})
 }
 
 // note writes a harness word about the stream itself. It rides the budget
@@ -189,4 +249,13 @@ func clipText(text string, n int) string {
 	}
 
 	return string(runes[:n]) + "..."
+}
+
+// progressSize is the byte volume a progress note shows.
+func progressSize(n int) string {
+	if n >= 1024 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	}
+
+	return strconv.Itoa(n) + " B"
 }

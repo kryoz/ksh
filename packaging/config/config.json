@@ -124,7 +124,7 @@
   "research": {
     "enabled": true,
     "mode": "fresh",
-    "budgetRequests": 64,
+    "timeoutMs": 600000,
     "reportMaxChars": 65000
   },
   "advisor": {

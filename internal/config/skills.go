@@ -63,7 +63,7 @@ func LoadSkills(paths ...string) (skills.Config, error) {
 	}
 
 	if value := strings.TrimSpace(os.Getenv(EnvSkillsEnabled)); value != "" {
-		merged.Enabled = truthy(value)
+		merged.Enabled = Truthy(value)
 	}
 
 	return merged, nil

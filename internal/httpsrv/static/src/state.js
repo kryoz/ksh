@@ -3,12 +3,33 @@ let slash = [];
 // running is the agent's state, kept for the controls that must not act during
 // a turn: switching a session mid-turn is refused by the server.
 let running = false;
+// sessionPath is the session this window shows, so a session_change that a task
+// or code review triggered on the server replaces the transcript. sessionGen
+// drops get_state answers that were in flight before a switch.
+let sessionPath = "";
+let sessionGen = 0;
 // sessions is the list the picker last showed, so "/resume <number>" resolves
 // against the rows the user saw and not against a list that has moved.
 let sessions = [];
-// HISTORY_WINDOW is how many messages of a session go on screen: the tail is
-// what a reader arrived for, and a session with images is a snapshot of megabytes.
-const HISTORY_WINDOW = 200;
+// SESSION_PAGE is how many sessions one list_sessions request loads: the
+// picker opens on the newest page and loads the next one on demand, so a
+// family of a hundred sessions does not describe itself all at once.
+const SESSION_PAGE = 30;
+let sessionsTotal = 0;
+let sessionsLoadingMore = false;
+let sessionListGen = 0;
+let sessionsMoreBtn = null;
+// HISTORY_WINDOW is the page size for walking up the history: the tail of a
+// long session is loaded in chunks of this size, and a session with images is
+// a snapshot of megabytes, so the first load does not take the whole history.
+// INITIAL_WINDOW is the largest history loaded whole on open, so a session
+// up to that size still shows its first user request without paging.
+const HISTORY_WINDOW = 50;
+const INITIAL_WINDOW = 200;
+// loadAllEarlier loads at most this many pages per press, so one press never
+// draws a whole long history into the DOM: a 31585-message session would
+// otherwise freeze the tab on hundreds of sequential asks.
+const MAX_LOAD_ALL_PAGES = 10;
 // historyTop is the offset of the first message on screen, so the page above it
 // is one ask away, and loadingMore keeps a walk up the history to one request.
 // historyGen counts the reads: a page still on the way when another session is
@@ -29,11 +50,14 @@ let frame = 0;
 // reasoning chip closes as soon as anything else lands after it.
 let stripEl = null;
 let thinkChip = null;
-function command(type, params, id) {
+function command(type, params, id, projectOverride) {
   const body = { id: id || "w" + (++seq), type };
   // Every command names the project this window works on: one server runs many
-  // projects, and the answer a window reads must be that project's.
-  if (projectRoot) body.project = projectRoot;
+  // projects, and the answer a window reads must be that project's. A caller
+  // naming a project of its own (the task form asking for another project's
+  // model catalog) overrides the window's.
+  if (projectOverride) body.project = projectOverride;
+  else if (projectRoot) body.project = projectRoot;
   if (params !== undefined) body.params = params;
   return fetch("/command", {
     method: "POST",
@@ -41,8 +65,6 @@ function command(type, params, id) {
     body: JSON.stringify(body),
   }).then((r) => r.json());
 }
-
-// atEdge is the reader standing on the last line of a box: within a line of
 // it, so a small addition does not read as a page the reader left.
 function atEdge(box) {
   return box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -64,18 +86,30 @@ function append(node, text) {
 }
 
 function meta(text, cls) {
-  // The page follows the tail only while the reader stands on it: a line that
-  // lands while they read above does not move the page.
-  const stick = atBottom();
+  // The board has its own notice strip; the project client follows the tail.
+  const stick = !boardMode && atBottom();
   const node = document.createElement("div");
   node.className = "block meta" + (cls ? " " + cls : "");
   node.textContent = text;
-  breakStrip();
-  transcript().appendChild(node);
+  if (!boardMode) breakStrip();
+  const box = boardMode ? $("boardNotices") : transcript();
+  box.appendChild(node);
+  // Bound the notes, not the conversation: a history over 40 blocks would
+  // lose its load-more line and its first request to the first note after a
+  // replay, so only meta children go, and the load-more row stays.
+  let metas = 0;
+  for (const child of box.childNodes) {
+    if (child.classList && child.classList.contains("meta")) metas++;
+  }
+  while (metas > 40) {
+    const victim = [...box.childNodes].find((child) => child !== moreRow && child.classList && child.classList.contains("meta"));
+    if (!victim) break;
+    box.removeChild(victim);
+    metas--;
+  }
   if (stick) scrollDown();
   return node;
 }
-
 // block opens a transcript block of one role. The head of a block the reader
 // names carries the time of the message and the mark that copies its text; a
 // block that only frames work, a child run, passes no info and keeps the plain

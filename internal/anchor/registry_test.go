@@ -518,27 +518,6 @@ func TestReadTextGates(t *testing.T) {
 	}
 }
 
-func TestServeAnchorsMakesLinesEditable(t *testing.T) {
-	path := newFile(t, "one\ntwo\nthree\n")
-	registry := NewRegistry()
-
-	rows, err := registry.Serve(path, 3, 3)
-	if err != nil {
-		t.Fatalf("Serve: %v", err)
-	}
-	anchor, ok := AnchorOf(rows[0])
-	if !ok {
-		t.Fatalf("served row %q carries no anchor", rows[0])
-	}
-
-	if _, err := registry.Replace(path, anchor, anchor, "THREE\n"); err != nil {
-		t.Fatalf("Replace of a served line: %v", err)
-	}
-	if got := readBack(t, path); got != "one\ntwo\nTHREE\n" {
-		t.Fatalf("content = %q", got)
-	}
-}
-
 func TestServedAnchorsSurviveReRead(t *testing.T) {
 	path := newFile(t, "one\ntwo\n")
 	registry := NewRegistry()
@@ -743,5 +722,27 @@ func TestRangeStaleRefusalNamesTheUnshownTail(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), fmt.Sprintf("%d stale line(s) beyond line %d", 9, MaxRangeStaleLines+1)) {
 		t.Fatalf("error = %v, want the unshown-tail note", err)
+	}
+}
+
+func TestFileViewMakesHitLinesEditable(t *testing.T) {
+	t.Parallel()
+
+	path := newFile(t, "one\ntarget\ntwo\n")
+	registry := NewRegistry()
+
+	view, err := registry.FileView(path, []int{2})
+	if err != nil {
+		t.Fatalf("FileView() error = %v", err)
+	}
+	anchor := view.AnchorAt(2)
+	if anchor == "" {
+		t.Fatal("the hit line carries no anchor")
+	}
+	if _, err := registry.Replace(path, anchor, anchor, "found\n"); err != nil {
+		t.Fatalf("Replace() of a search hit error = %v", err)
+	}
+	if got := readBack(t, path); got != "one\nfound\ntwo\n" {
+		t.Fatalf("content = %q, want the hit replaced without a read", got)
 	}
 }

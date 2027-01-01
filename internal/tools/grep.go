@@ -113,7 +113,13 @@ func (t *Grep) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 		return errorResult(err.Error()), nil
 	}
 
-	searchPath := t.root
+	// The anchor registry is keyed by the resolved path, so search must walk
+	// and serve that spelling even when the project root is reached via a symlink.
+	root, err := ResolvePath(t.root, "")
+	if err != nil {
+		return errorResult(err.Error()), nil
+	}
+	searchPath := root
 	if input.Path != "" {
 		resolved, err := ResolvePath(t.root, input.Path)
 		if err != nil {
@@ -147,7 +153,7 @@ func (t *Grep) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 		return errorResult(fmt.Sprintf("grep failed: %v", err)), nil
 	}
 
-	body, matches := t.render(string(out))
+	body, matches := t.render(string(out), root)
 	if matches == 0 {
 		return Result{Content: "No matches found."}, nil
 	}
@@ -162,7 +168,7 @@ type hit struct {
 }
 
 // render groups ripgrep's JSON events by file and prints anchored rows.
-func (t *Grep) render(output string) (string, int) {
+func (t *Grep) render(output, root string) (string, int) {
 	type group struct {
 		path string
 		hits []hit
@@ -198,7 +204,7 @@ func (t *Grep) render(output string) (string, int) {
 
 	var out strings.Builder
 	for _, item := range groups {
-		relative := displayPath(t.root, item.path)
+		relative := displayPath(root, item.path)
 		lines := make([]int, 0, len(item.hits))
 		for _, entry := range item.hits {
 			lines = append(lines, entry.line)

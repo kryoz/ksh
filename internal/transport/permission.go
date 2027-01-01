@@ -145,6 +145,14 @@ func (p *Permissions) Bind(emitter PermissionEmitter) {
 	p.emitter = emitter
 }
 
+// SetAllowAll updates the live approval bypass from the settings panel. The
+// write to config.json has already happened before this is called.
+func (p *Permissions) SetAllowAll(allow bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.allowAll = allow
+}
+
 // Decorate implements app.Options.ToolDecorator: a mutating tool is wrapped,
 // every other tool is returned as it is. The wrapper keeps Name, Description
 // and Schema, so the tool schema of the cached prefix is byte-identical.

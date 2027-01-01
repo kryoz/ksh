@@ -41,7 +41,13 @@ type RunReport struct {
 	Requests         int
 	PromptTokens     int
 	CompletionTokens int
-	BudgetExhausted  bool
+	// Model and Effort name the model and the reasoning effort of the run.
+	Model  string
+	Effort string
+	// TimedOut marks a run that hit its wall-clock deadline.
+	TimedOut bool
+	// WrappedUp marks a run that answered after the harness asked it to stop.
+	WrappedUp bool
 	// Cancelled marks a run the parent aborted: the report is partial, and the
 	// edits a work role made are already in the project.
 	Cancelled bool
@@ -137,10 +143,19 @@ func RenderRun(r RunReport) string {
 		}
 		fmt.Fprintf(&out, "shared prefix boundary: NOT pinned (%s); the prefix was re-read in full\n", reason)
 	}
+	if r.Model != "" {
+		fmt.Fprintf(&out, "model: %s", r.Model)
+		if r.Effort != "" {
+			fmt.Fprintf(&out, " (effort %s)", r.Effort)
+		}
+		out.WriteString("\n")
+	}
 	fmt.Fprintf(&out, "model requests: %d, tokens: %d prompt / %d completion\n",
 		r.Requests, r.PromptTokens, r.CompletionTokens)
-	if r.BudgetExhausted {
-		out.WriteString("budget exhausted: this report is partial, the run stopped on its request budget\n")
+	if r.TimedOut {
+		out.WriteString("time limit reached: this report is partial, the run stopped on its deadline\n")
+	} else if r.WrappedUp {
+		out.WriteString("time limit reached: the run stopped work and reported what it had\n")
 	}
 	if r.Cancelled {
 		out.WriteString("cancelled: the parent aborted this run; the report is partial and any edits the run made are already in the project\n")

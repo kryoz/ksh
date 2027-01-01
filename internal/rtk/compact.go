@@ -205,13 +205,28 @@ func (o *Optimizer) settled(tool, original, compacted string, applied []string) 
 	}
 
 	marker := "[rtk compacted output: " + strings.Join(applied, ", ") + "]"
-	for _, stage := range applied {
-		if stage != "ansi" {
+	if lossy(applied) {
+		// The uncompacted original stays on disk, so the missing fragment
+		// can be read back instead of re-running the command.
+		if path, ok := storeFull(original); ok {
+			marker += " uncompacted output saved: " + path +
+				" (read it with read offset/limit or grep; do not re-run the command)"
+		} else {
 			marker += " (re-run narrower for the missing part)"
-			break
 		}
 	}
 	return marker + "\n" + compacted
+}
+
+// lossy reports whether any applied stage dropped information an ansi-only
+// strip keeps. Only a lossy compaction needs a way back to the original.
+func lossy(applied []string) bool {
+	for _, stage := range applied {
+		if stage != "ansi" {
+			return true
+		}
+	}
+	return false
 }
 
 func stripStage(text string) (string, bool) {

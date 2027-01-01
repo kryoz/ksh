@@ -12,6 +12,14 @@ const projectParam = new URLSearchParams(location.search).get("project") || "";
 // that opened it is a second pair of eyes on the session being worked on there,
 // and the address of a window is the only thing that tells the two apart.
 const newWindowParam = new URLSearchParams(location.search).get("new") === "1";
+// boardMode switches the same page to the process-wide tasks board: the client
+// project chrome stays in the DOM but is hidden, and only board code runs.
+const boardMode = new URLSearchParams(location.search).get("view") === "tasks";
+// task and session name a task session opened in a new window: the handoff
+// rides the URL, so it survives window.open, which does not inherit the
+// opener's sessionStorage. session is the exact session to resume.
+const taskParam = new URLSearchParams(location.search).get("task") || "";
+const taskSessionParam = new URLSearchParams(location.search).get("session") || "";
 const $ = (id) => document.getElementById(id);
 const transcript = () => $("transcript");
 // Icons are inline SVG: the page ships no font and no glyph, so every mark a
@@ -57,14 +65,18 @@ const ICONS = {
   diff: "M4 7h13M13 3l4 4-4 4M20 17H7M11 13l-4 4 4 4",
   tab: "M9 9h11v11H9zM4 15V4h11",
   plus: "M12 5v14M5 12h14",
+  // Six round dots on the 24x24 icon grid: the canonical mark of a draggable task.
+  grip: "M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01",
   book: "M12 6C9.8 4.6 6.6 4 4 4v13c2.6 0 5.8.6 8 2 2.2-1.4 5.4-2 8-2V4c-2.6 0-5.8.6-8 2zM12 6v13",
   // The skill mark: a graduation cap, knowledge rather than a file, so a
   // picked skill does not read as a plain read.
   cap: "M22 10v6M2 10l10-5 10 5-10 5zM6 12.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-3.5",
   history: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2",
+  reset: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5",
   bug: "M8 8a4 4 0 0 1 4-4h1a4 4 0 0 1 4 4v3a4.5 4.5 0 0 1-9 0zM12 8v9M3.5 10h2.5M18 10h2.5M4 17l2.5-1.5M17.5 15.5L20 17M5.5 4.5L8 6.5M18.5 4.5L16 6.5",
   up: "M12 19V5M5 12l7-7 7 7",
   panel: "M11 9l-3 3 3 3M17 9l-3 3 3 3",
+  menu: "M4 6h16M4 12h16M4 18h16",
   gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z",
 }
 

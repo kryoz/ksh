@@ -18,21 +18,26 @@ import (
 // returns nil, nil: the session works without it. An unknown model is an
 // error the caller warns about, never a failed build.
 func (p *project) startAdvisor(agent *core.Agent, analyzer core.Analyzer) (*advisor.Runtime, error) {
-	cfg := p.advisorConfig
+	return startAdvisorWith(p, agent, analyzer, p.advisorConfig)
+}
+
+// startAdvisorWith builds the advisor runtime for one config, without changing
+// the running watcher. A disabled advisor or an empty model returns nil, nil.
+func startAdvisorWith(proj *project, agent *core.Agent, analyzer core.Analyzer, cfg advisor.Config) (*advisor.Runtime, error) {
 	if !cfg.Enabled || cfg.Model == "" {
 		return nil, nil
 	}
-	model, ok := p.catalog.Get(cfg.Model)
+	model, ok := proj.catalog.Get(cfg.Model)
 	if !ok {
 		return nil, fmt.Errorf("advisor model %q is not in the catalog", cfg.Model)
 	}
 	rt, err := advisor.New(agent, cfg, advisor.Options{
-		Root:       p.root,
-		GlobalDir:  p.globalDir,
-		ProjectDir: p.projectDir,
+		Root:       proj.root,
+		GlobalDir:  proj.globalDir,
+		ProjectDir: proj.projectDir,
 		Analyze:    analyzer,
-		Optimize:   p.optimizer,
-		Env:        p.env,
+		Optimize:   proj.optimizer,
+		Env:        proj.env,
 	}, model)
 	if err != nil {
 		return nil, err
@@ -56,6 +61,9 @@ func (p *project) stopAdvisor(agent *core.Agent) {
 // choice survives a restart the way a language or style choice does; the
 // global config stays the default every project inherits.
 func (a *App) Advisor(action, model string) (json.RawMessage, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
 	proj := a.current()
 	if proj == nil {
 		return nil, fmt.Errorf("app: no project is open")
@@ -160,6 +168,9 @@ func (p *project) advisorStatus() advisor.Status {
 // advisor, stops it when turned off, and stores them in the project config,
 // so a restart picks the same choice.
 func (a *App) SetAdvisor(params protocol.AdvisorParams) (json.RawMessage, error) {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
 	proj := a.current()
 	if proj == nil {
 		return nil, fmt.Errorf("app: no project is open")
@@ -187,6 +198,9 @@ func (a *App) SetAdvisor(params protocol.AdvisorParams) (json.RawMessage, error)
 	cfg.ReasoningEffort = effort
 	if params.ReviewInterval != nil {
 		cfg.ReviewInterval = *params.ReviewInterval
+	}
+	if params.BudgetRequests != nil {
+		cfg.BudgetRequests = *params.BudgetRequests
 	}
 	if params.MaxNotesPerUpdate != nil {
 		cfg.MaxNotesPerUpdate = *params.MaxNotesPerUpdate
@@ -219,6 +233,11 @@ func (a *App) SetAdvisor(params protocol.AdvisorParams) (json.RawMessage, error)
 	}
 	if params.ReviewInterval != nil {
 		if err := config.WriteAdvisorReviewInterval(path, cfg.ReviewInterval); err != nil {
+			return nil, fmt.Errorf("advisor set: %w", err)
+		}
+	}
+	if params.BudgetRequests != nil {
+		if err := config.WriteAdvisorBudgetRequests(path, cfg.BudgetRequests); err != nil {
 			return nil, fmt.Errorf("advisor set: %w", err)
 		}
 	}
@@ -261,6 +280,9 @@ func (a *App) SetAdvisor(params protocol.AdvisorParams) (json.RawMessage, error)
 			if params.ReviewInterval != nil {
 				_ = config.WriteAdvisorReviewInterval(path, prev.ReviewInterval)
 			}
+			if params.BudgetRequests != nil {
+				_ = config.WriteAdvisorBudgetRequests(path, prev.BudgetRequests)
+			}
 			if params.MaxNotesPerUpdate != nil {
 				_ = config.WriteAdvisorMaxNotesPerUpdate(path, prev.MaxNotesPerUpdate)
 			}
@@ -294,4 +316,14 @@ func (a *App) AdvisorState() (enabled bool, model, effort, state string, reviewI
 	}
 	st := proj.advisorStatus()
 	return st.Enabled, st.Model, st.ReasoningEffort, st.State, st.ReviewInterval, st.MaxNotesPerUpdate, st.ImmuneTurns, st.ContinueSeverity, st.ReviewMode
+}
+
+// AdvisorRuntime returns the running advisor watcher, or nil when the advisor
+// is off. Task waits on it before a status transition.
+func (a *App) AdvisorRuntime() *advisor.Runtime {
+	proj := a.current()
+	if proj == nil {
+		return nil
+	}
+	return proj.advisor
 }

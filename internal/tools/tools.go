@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"sync"
 
 	"github.com/kryoz/ksh/internal/provider"
 )
@@ -38,8 +39,10 @@ type Result struct {
 	Path string
 }
 
-// Registry holds the active tools in a stable order.
+// Registry holds the active tools in a stable order. The mutex lets a settings
+// change add or remove a feature tool while a turn reads the schema.
 type Registry struct {
+	mu     sync.RWMutex
 	byName map[string]Tool
 	names  []string
 }
@@ -62,19 +65,40 @@ func NewRegistry(items ...Tool) *Registry {
 // Add inserts a tool into the registry, keeping the canonical order. Adding a
 // name that is already present replaces its implementation.
 func (r *Registry) Add(item Tool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	if _, exists := r.byName[item.Name()]; exists {
 		r.byName[item.Name()] = item
-
 		return
 	}
-
 	r.byName[item.Name()] = item
 	r.names = append(r.names, item.Name())
 	sort.Strings(r.names)
 }
 
+// Remove drops one tool by name. Removing an absent name does nothing.
+func (r *Registry) Remove(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if _, ok := r.byName[name]; !ok {
+		return
+	}
+	delete(r.byName, name)
+	for i, existing := range r.names {
+		if existing == name {
+			r.names = append(r.names[:i], r.names[i+1:]...)
+			return
+		}
+	}
+}
+
 // Names returns tool names in canonical order.
 func (r *Registry) Names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
 	out := make([]string, len(r.names))
 	copy(out, r.names)
 	return out
@@ -82,12 +106,18 @@ func (r *Registry) Names() []string {
 
 // Get returns a tool by name.
 func (r *Registry) Get(name string) (Tool, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
 	tool, ok := r.byName[name]
 	return tool, ok
 }
 
 // Specs returns provider-facing tool specs in canonical order.
 func (r *Registry) Specs() []provider.ToolSpec {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
 	specs := make([]provider.ToolSpec, 0, len(r.names))
 	for _, name := range r.names {
 		tool := r.byName[name]

@@ -24,9 +24,10 @@ func TestAdviseExecute(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var gotNote, gotSeverity string
-			tool := NewAdvise(func(_ context.Context, note, severity string) string {
-				gotNote, gotSeverity = note, severity
+			var gotSeverity string
+			tool := NewAdvise(func(_ context.Context, _, severity string) string {
+				gotSeverity = severity
+
 				return "noted:" + severity
 			})
 			res, err := tool.Execute(context.Background(), json.RawMessage(tc.args), nil)
@@ -37,6 +38,7 @@ func TestAdviseExecute(t *testing.T) {
 				if !res.IsError {
 					t.Fatalf("Execute(%s) = %+v, want error result", tc.args, res)
 				}
+
 				return
 			}
 			if res.IsError || res.Content != tc.want {
@@ -45,7 +47,6 @@ func TestAdviseExecute(t *testing.T) {
 			if gotSeverity != tc.want[len("noted:"):] {
 				t.Fatalf("sink severity = %q, want %q", gotSeverity, tc.want[len("noted:"):])
 			}
-			_ = gotNote
 		})
 	}
 }

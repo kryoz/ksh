@@ -1,10 +1,15 @@
 // projectRoot is the directory this window works on. It starts from the URL the
 // page was opened with, the state carries the name, and the project picker moves
 // the window to another directory.
-let projectRoot = projectParam;
+// A relative ?project= would resolve against the server working directory,
+// so only an absolute path is taken as the root.
+let projectRoot = projectParam.startsWith("/") ? projectParam : "";
 // currentModel is the model the agent runs on, kept so a rebuilt list of models
 // keeps pointing at it instead of falling back to the first of the catalog.
 let currentModel = "";
+// currentEffort is the reasoning effort the agent runs on, kept beside
+// currentModel so a rebuilt effort list keeps pointing at it.
+let currentEffort = "";
 
 // showProject names the project in the header and in the window title: a browser
 // keeps one tab per project window, and the title is how they tell each other
@@ -103,6 +108,37 @@ function rideTail() {
   const box = transcript();
   if (box.lastChild !== spinLine) box.appendChild(spinLine);
 }
+
+// advisorWaitLine is the wait of a settled task turn on the advisor review: the
+// main agent is already idle, so the spinner of the run is gone and the task
+// would read as finished while the status change is still held. It is built
+// once; the state survives a history replay, which clears the transcript and
+// detaches the line, so replay() puts it back through restoreAdvisorWaiting.
+let advisorWaitLine = null;
+let advisorWaiting = false;
+function setAdvisorWaiting(on) {
+  advisorWaiting = !!on;
+  if (!on) {
+    if (advisorWaitLine) advisorWaitLine.hidden = true;
+    return;
+  }
+  showWaitLine();
+}
+function showWaitLine() {
+  if (!advisorWaitLine) {
+    advisorWaitLine = document.createElement("div");
+    advisorWaitLine.className = "advisor-wait";
+    advisorWaitLine.setAttribute("role", "status");
+    advisorWaitLine.textContent = "advisor: waiting for review before the status change...";
+  }
+  advisorWaitLine.hidden = false;
+  const box = transcript();
+  if (box.lastChild !== advisorWaitLine) box.appendChild(advisorWaitLine);
+  if (atBottom()) scrollDown();
+}
+function restoreAdvisorWaiting() {
+  if (advisorWaiting && advisorWaitLine) showWaitLine();
+}
 let unseenTimer = null;
 
 // paintFavicon puts the state of the agent on the disc of the tab. The mark is an
@@ -149,14 +185,28 @@ function clearUnseen() {
 }
 
 function refreshState() {
+  const gen = sessionGen;
   command("get_state").then((r) => {
     if (!r.success) return;
     const s = r.data;
+    // A window opened without ?project= still needs the root to address its commands.
+    // s.project is only the directory name for display; the full root is project_root.
+    if (!projectRoot && s.project_root) projectRoot = s.project_root;
+    const path = s.session_path || "";
+    if (gen === sessionGen && path) {
+      if (sessionPath && path !== sessionPath) {
+        startSession("session: " + path, path);
+        return;
+      }
+      sessionPath = path;
+    }
     running = !!s.running;
     // The model of the state read is the model the agent runs on: the model
     // pick of the readout is marked from it.
     currentModel = s.model || currentModel;
     paintModelSelect();
+    currentEffort = s.effort || "";
+    paintEffortSelect();
     setSpinning(s.running);
     // The composer carries one run mark: send while the agent rests, stop while
     // it works, so the button on the screen is the action the state allows.
@@ -171,6 +221,7 @@ function refreshState() {
       s.follow_up ? "queue " + s.follow_up : "",
       s.usage ? "tok " + (s.usage.prompt_tokens || 0) + "/" + (s.usage.completion_tokens || 0) : "",
     ].filter(Boolean).join("  |  ");
+    refreshTaskWidget();
   });
 }
 
@@ -183,6 +234,15 @@ function paintModelSelect() {
     select.value = currentModel;
     select.title = currentModel;
   }
+}
+
+// paintEffortSelect marks the reasoning effort the agent runs on in the effort
+// pick of the readout, the way paintModelSelect marks the model: a task that
+// sets its own effort on start reaches the open window through model_change
+// and the state poll, not through a rail rebuild.
+function paintEffortSelect() {
+  const select = $("effortSelect");
+  if (select) select.value = currentEffort;
 }
 
 function loadCommands() {

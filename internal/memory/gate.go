@@ -153,6 +153,7 @@ func (g *RuleGate) Check(p Proposal) []Violation {
 	out = append(out, g.checkAttempt(p)...)
 	out = append(out, g.checkSecrets(p)...)
 	out = append(out, g.checkLanguage(p)...)
+	out = append(out, g.checkCJK(p)...)
 	out = append(out, g.checkSessionRef(p)...)
 
 	return out
@@ -391,6 +392,28 @@ func (g *RuleGate) checkLanguage(p Proposal) []Violation {
 	return out
 }
 
+// checkCJK refuses a record with accidental CJK in its prose. A Russian note
+// with a stray CJK run is unreadable to the next search, and code spans are
+// exempt because an identifier can name anything.
+func (g *RuleGate) checkCJK(p Proposal) []Violation {
+	var out []Violation
+	for _, field := range []struct{ name, value string }{
+		{"claim", p.Claim},
+		{"why", p.Why},
+		{"impact", p.Impact},
+	} {
+		if hasCJKOutsideCode(field.value) {
+			out = append(out, Violation{
+				Field:   field.name,
+				Rule:    RuleCJK,
+				Message: msgCJK(field.name),
+			})
+		}
+	}
+
+	return out
+}
+
 // entryIDPattern is the shape of a session entry id: the clock and the random
 // suffix newID writes. A session_ref naming anything else is not an entry.
 var entryIDPattern = regexp.MustCompile(`^[0-9]+-[0-9a-f]+$`)
@@ -508,6 +531,31 @@ func letterShare(text string) (cyrillic, latin int) {
 	}
 
 	return cyrillic, latin
+}
+
+// hasCJKOutsideCode reports whether a text carries CJK letters or punctuation
+// outside `...` spans, where identifiers and paths may use any script.
+func hasCJKOutsideCode(text string) bool {
+	for _, span := range codeSpans(text) {
+		for _, r := range span {
+			if isCJK(r) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// isCJK reports whether a rune belongs to one of the CJK scripts or to their
+// ideographic and fullwidth punctuation.
+func isCJK(r rune) bool {
+	if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
+		unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+		return true
+	}
+
+	return r >= 0x3001 && r <= 0x303F || r >= 0xFF01 && r <= 0xFF60
 }
 
 // codeSpans returns the text outside every `...` span.

@@ -3,6 +3,7 @@ package child
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,6 +15,16 @@ import (
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/session"
 	"github.com/kryoz/ksh/internal/tools"
+)
+
+const (
+	// minWrapUpTimeout is the shortest deadline that leaves room for a wrap-up
+	// turn; shorter runs stop on the hard deadline alone.
+	minWrapUpTimeout = 400
+	// wrapUpNote is queued as a user message at the soft deadline.
+	wrapUpNote = "TIME LIMIT: stop working now. Do not start new tool calls or edits. " +
+		"Write your final report from what you already have: state what is done, " +
+		"what is unfinished, and the main findings or changes so far."
 )
 
 // Options are the parts a child run needs that the parent does not hand over by
@@ -35,6 +46,10 @@ type Options struct {
 	// Optimize compacts the tool results of the run the way the parent's
 	// results are compacted. Nil leaves every result as the tool wrote it.
 	Optimize core.Optimizer
+	// Model replaces the parent's model for this role when its ID is not empty.
+	Model provider.Model
+	// Provider is the backend of Model. Nil uses provider.For(Model).
+	Provider provider.Provider
 }
 
 // RunOption tunes one run.
@@ -58,18 +73,27 @@ type Result struct {
 	// OwnContext says the run read its own system prompt: there was no shared
 	// prefix to pin, and the report says so instead of reporting a missed pin.
 	OwnContext bool
+	// Model and Effort name the model and the reasoning effort of the run.
+	Model  string
+	Effort string
 	// Requests counts the model calls the run made.
 	Requests int
 	// Tokens are the prompt and completion tokens the run spent.
 	PromptTokens     int
 	CompletionTokens int
-	// BudgetExhausted marks a run that stopped on its budget, not on an answer.
-	BudgetExhausted bool
+	// TimedOut marks a run that hit its wall-clock deadline, not an answer.
+	TimedOut bool
+	// WrappedUp marks a run that answered after the harness asked it to stop:
+	// the report may be partial, but it was written before the hard deadline.
+	WrappedUp bool
 	// Cancelled marks a run the parent's context ended: the report is partial
 	// and the edits a work role made are already in the project.
 	Cancelled bool
 	// Report is the child's final message, cut to the configured limit.
 	Report string
+	// ReportProduced says the child wrote a final message; a placeholder report
+	// for a silent run carries no findings to capture.
+	ReportProduced bool
 	// SessionPath is the handle of the child session in the project database.
 	SessionPath string
 }
@@ -114,6 +138,39 @@ func (r *Runner) Config() Config {
 	return r.cfg
 }
 
+// backend resolves the model and the provider backend of one run. A role with
+// its own model pays for its own provider; the rest track the parent's model,
+// which can switch mid-session. The effort override applies to either choice.
+func (r *Runner) backend() (provider.Model, provider.Provider, error) {
+	model := r.parent.Model()
+	backend := r.parent.Provider()
+	if r.opts.Model.ID != "" {
+		model = r.opts.Model
+		backend = r.opts.Provider
+		if backend == nil {
+			var err error
+			backend, err = provider.For(model)
+			if err != nil {
+				return provider.Model{}, nil, fmt.Errorf("%s model %q: %w", r.role.Name, model.ID, err)
+			}
+		}
+	}
+	if r.cfg.ReasoningEffort != "" {
+		model.ReasoningEffort = r.cfg.ReasoningEffort
+	}
+
+	return model, backend, nil
+}
+
+// wrapUpDelay returns when to ask the child for its final report, leaving a
+// quarter of the deadline for the wrap-up turn.
+func (r *Runner) wrapUpDelay() time.Duration {
+	if r.cfg.TimeoutMs < minWrapUpTimeout {
+		return 0
+	}
+	return time.Duration(r.cfg.TimeoutMs-r.cfg.TimeoutMs/4) * time.Millisecond
+}
+
 // Run starts one child run and returns its report. Cancelling ctx kills the
 // child run: a parent that aborts does not leave a child burning requests.
 func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...RunOption) (Result, error) {
@@ -129,7 +186,11 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 		return Result{}, fmt.Errorf("%s mode %q is not implemented: the child runs on an empty history", r.role.Name, ModeClone)
 	}
 
-	support := r.prefixSupport(ctx)
+	model, backend, err := r.backend()
+	if err != nil {
+		return Result{}, err
+	}
+	support := r.prefixSupport(ctx, model)
 	role, err := r.role.Head(r.opts.GlobalDir, r.opts.ProjectDir)
 	if err != nil {
 		return Result{}, fmt.Errorf("reading the %s role: %w", r.role.Name, err)
@@ -146,6 +207,7 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 	// text and pays for that prompt: it is smaller than the parent's, and the run
 	// is not asked to obey instructions written for a coding agent.
 	promptOpts := parentCompiler.ChildOptions()
+	promptOpts.Model = model
 	if r.role.OwnContext {
 		promptOpts.RoleSystem = role
 	}
@@ -153,7 +215,7 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 	// The anchor registry lives for one run: the right to edit a file does not
 	// outlive the run that earned it, so a later run cannot undo an earlier one.
 	anchors := anchor.NewRegistry()
-	registry := r.childRegistry(anchors)
+	registry := r.childRegistry(anchors, model)
 	parentSession := r.parent.Session()
 	if parentSession == nil {
 		return Result{}, fmt.Errorf("the parent agent has no session to attach the %s run to", r.role.Name)
@@ -164,10 +226,10 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 	}
 	defer func() { _ = sess.Close() }()
 
-	budget := &core.Budget{Limit: r.cfg.BudgetRequests}
+	requests := &core.Budget{}
 	agent := core.New(core.Config{
-		Model:          r.parent.Model(),
-		Provider:       r.parent.Provider(),
+		Model:          model,
+		Provider:       backend,
 		Session:        sess,
 		Tools:          registry,
 		Compiler:       compiler,
@@ -176,34 +238,55 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 		Optimize:       r.opts.Optimize,
 		PrefixMessages: prefixBoundary(),
 		Prefix:         r.pin(support),
+		Budget:         requests,
 	})
 
-	runCtx, stopBudget := core.WithBudget(ctx, budget)
-	defer stopBudget()
+	runCtx := ctx
+	if r.cfg.TimeoutMs > 0 {
+		var stop context.CancelFunc
+		runCtx, stop = context.WithTimeout(ctx, time.Duration(r.cfg.TimeoutMs)*time.Millisecond)
+		defer stop()
+	}
+	var stopWrapUp func() bool
+	if soft := r.wrapUpDelay(); soft > 0 {
+		timer := time.AfterFunc(soft, func() { agent.Steer(wrapUpNote) })
+		stopWrapUp = timer.Stop
+		defer timer.Stop()
+	}
 	activity.head(r.role.Name, r.cfg.Mode)
 	settled := drain(agent.Events(), activity)
 
 	if err := agent.Prompt(runCtx, first); err != nil {
 		return Result{}, fmt.Errorf("starting %s run: %w", r.role.Name, err)
 	}
-	r.wait(ctx, agent, settled)
-	// A run the parent's context ended leaves its report and its edits behind:
+	r.wait(runCtx, agent, settled)
+	if stopWrapUp != nil {
+		stopWrapUp()
+	}
+	// A run that ended before its answer leaves its report and its edits behind:
 	// the parent has to read that the run stopped short, not that it answered.
 	cancelled := ctx.Err() != nil
+	timedOut := !cancelled && errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	wrappedUp := !cancelled && !timedOut && answeredAfterNote(agent.Messages(), wrapUpNote)
 
 	usage := agent.State().Usage
+	final := lastAssistant(agent.Messages())
 	result := Result{
 		Role:             r.role.Name,
 		Mode:             r.cfg.Mode,
 		PrefixPinned:     support.Supported,
 		PrefixReason:     support.Reason,
 		OwnContext:       r.role.OwnContext,
-		Requests:         budget.Used(),
+		Model:            model.ID,
+		Effort:           model.EffectiveEffort(),
+		Requests:         requests.Used(),
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,
-		BudgetExhausted:  budget.Exhausted(),
+		TimedOut:         timedOut,
+		WrappedUp:        wrappedUp,
 		Cancelled:        cancelled,
-		Report:           truncate(lastAssistant(agent.Messages()), r.cfg.ReportMaxChars),
+		Report:           truncate(final, r.cfg.ReportMaxChars),
+		ReportProduced:   final != "",
 		SessionPath:      sess.Handle(),
 	}
 	if result.Report == "" {
@@ -217,14 +300,13 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 // is bounded by its own timeout, and a check that did not happen is reported as
 // words, never as a confirmed pin. A role that owns its context has no boundary
 // to pin: asking would report a miss the run never had.
-func (r *Runner) prefixSupport(ctx context.Context) provider.PrefixSupport {
+func (r *Runner) prefixSupport(ctx context.Context, model provider.Model) provider.PrefixSupport {
 	if r.role.OwnContext {
 		return provider.PrefixSupport{
 			Reason: "the " + r.role.Name + " role runs on its own context: the parent's prefix is not shared",
 		}
 	}
 
-	model := r.parent.Model()
 	if model.Provider == "fake" {
 		return provider.PrefixSupport{Reason: "the fake provider has no prefix cache to pin"}
 	}
@@ -267,6 +349,12 @@ func (r *Runner) firstMessage(role, goal, scope, report string) string {
 	if text := strings.TrimSpace(report); text != "" {
 		parts = append(parts, "REPORT FORM\n"+text)
 	}
+	if r.cfg.TimeoutMs > 0 {
+		parts = append(parts, "TIME LIMIT\n"+
+			fmt.Sprintf("This run has a wall-clock limit of %s. Keep your work in compact steps "+
+				"and be ready to report what you have when the harness tells you to stop.",
+				time.Duration(r.cfg.TimeoutMs)*time.Millisecond))
+	}
 
 	return strings.Join(parts, "\n\n")
 }
@@ -277,12 +365,12 @@ func (r *Runner) firstMessage(role, goal, scope, report string) string {
 // it voids the cache. A role that owns its context is offered only the tools it
 // may run: its schema is its own, so a stub the model must not call is noise it
 // pays for on every request.
-func (r *Runner) childRegistry(anchors *anchor.Registry) *tools.Registry {
+func (r *Runner) childRegistry(anchors *anchor.Registry, model provider.Model) *tools.Registry {
 	parent := r.parent.Tools()
 	items := make([]tools.Tool, 0, len(parent.Names()))
 
 	for _, spec := range parent.Specs() {
-		if tool, ok := r.childTool(spec.Name, anchors); ok {
+		if tool, ok := r.childTool(spec.Name, anchors, model); ok {
 			items = append(items, tool)
 
 			continue
@@ -301,7 +389,7 @@ func (r *Runner) childRegistry(anchors *anchor.Registry) *tools.Registry {
 // child read cannot serve an edit the parent has the right to make.
 // Everything else is stateless between runs and keeps the parent's instance,
 // which is also the one that carries the backends the harness may not have.
-func (r *Runner) childTool(name string, anchors *anchor.Registry) (tools.Tool, bool) {
+func (r *Runner) childTool(name string, anchors *anchor.Registry, model provider.Model) (tools.Tool, bool) {
 	if !r.role.Allows(name) {
 		return nil, false
 	}
@@ -312,10 +400,9 @@ func (r *Runner) childTool(name string, anchors *anchor.Registry) (tools.Tool, b
 
 	switch name {
 	case "read":
-		// The child reads images with the parent's capability: the run shares the
-		// parent's model, so the same vision flag decides.
+		// The child reads images with the capability of the model it runs on.
 		return tools.NewRead(r.opts.Root, anchors).
-			WithVision(func() bool { return provider.SupportsVision(r.parent.Model()) }), true
+			WithVision(func() bool { return provider.SupportsVision(model) }), true
 	case "grep":
 		return tools.NewGrep(r.opts.Root, "", anchors), true
 	case "edit":
@@ -385,12 +472,22 @@ func drain(events <-chan protocol.Event, activity *stream) chan struct{} {
 	settled := make(chan struct{})
 
 	go func() {
-		for event := range events {
-			activity.event(event)
-			if event.Type == protocol.EventAgentSettled {
-				close(settled)
+		ticker := time.NewTicker(progressInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case event, ok := <-events:
+				if !ok {
+					return
+				}
+				activity.event(event)
+				if event.Type == protocol.EventAgentSettled {
+					close(settled)
 
-				return
+					return
+				}
+			case <-ticker.C:
+				activity.progress(time.Now())
 			}
 		}
 	}()
@@ -409,6 +506,27 @@ func lastAssistant(messages []provider.Message) string {
 	}
 
 	return ""
+}
+
+// answeredAfterNote reports whether a harness note was followed by a model
+// answer: a note drained just before a failed call is not a report.
+func answeredAfterNote(messages []provider.Message, note string) bool {
+	noteAt := -1
+	for i, msg := range messages {
+		if msg.Role == provider.RoleUser && strings.Contains(msg.Content, note) {
+			noteAt = i
+		}
+	}
+	if noteAt < 0 {
+		return false
+	}
+	for _, msg := range messages[noteAt+1:] {
+		if msg.Role == provider.RoleAssistant && strings.TrimSpace(msg.Content) != "" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // truncate cuts a report to the configured character budget. The cut walks

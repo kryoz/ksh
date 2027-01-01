@@ -22,17 +22,18 @@ function showAttachCount() {
 // The footer carries the three marks of the draft: the send glyph, the stop
 // glyph and the attachment clip, drawn like every other icon of the page.
 // The rail toggle folds the left column away on a wide window: the choice is
-// kept like the sizes of the rails, and the button stays at the edge to bring
-// the column back. On a narrow window the header is a bar and never folds.
-$("railToggle").appendChild(icon("panel"));
+// kept like the sizes of the rails, and the button stays at the foot of the
+// column to bring it back. On a narrow window the header is a bar and never folds.
 function railOff() {
   try { return localStorage.getItem("ksh.rail") === "off"; } catch (e) { return false; }
 }
 function applyRail() {
   const off = railOff() && !NARROW.matches;
   document.body.classList.toggle("rail-off", off);
-  $("railToggle").title = off ? "show the project rail" : "collapse the project rail";
-  $("railToggle").setAttribute("aria-label", $("railToggle").title);
+  const toggle = $("railToggle");
+  toggle.title = off ? "show the project rail" : "collapse the project rail";
+  toggle.setAttribute("aria-label", toggle.title);
+  toggle.replaceChildren(icon(off ? "menu" : "panel"));
 }
 $("railToggle").onclick = () => {
   try { localStorage.setItem("ksh.rail", railOff() ? "on" : "off"); } catch (e) { /* nothing to keep the choice in */ }
@@ -60,10 +61,29 @@ $("memoryBtn").appendChild(icon("brain"));
 // The skills of the project are a mark too: the book is the mark a skill carries
 // on its chip and on its card.
 $("skillsBtn").appendChild(icon("book"));
-// The advisor is a second pair of eyes on the main agent: the eye mark toggles
-// it, and the choice is saved to the project config, so it survives a restart.
+// The list mark names the Task pipeline link at the head of the rail.
+$("tasksLink").prepend(icon("list"));
+// The gear opens the settings panel: every project setting the rail does not
+// carry, from the two child roles to the restart-only feature sections.
+$("settingsBtn").appendChild(icon("gear"));
+$("settingsBtn").onclick = () => showSettings();
+// The advisor mark toggles the watcher on and off; the gear opens the settings
+// panel with the model and every other advisor key.
 $("advisorBtn").appendChild(icon("eye"));
-$("advisorBtn").onclick = showAdvisor;
+$("advisorBtn").onclick = () => {
+  const mark = $("advisorBtn");
+  if (mark.disabled) return;
+  mark.disabled = true;
+  command("advisor", { action: "toggle" }).then((r) => {
+    mark.disabled = false;
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    paintAdvisor(r.data);
+    meta("advisor: " + (r.data && r.data.enabled ? "on" : "off"));
+  }, () => {
+    mark.disabled = false;
+    meta("advisor: request failed", "error");
+  });
+};
 // The changed-files mark is the diff of the working tree against HEAD, and
 // its bubble counts what differs.
 $("changedBtn").appendChild(icon("diff"));
@@ -149,4 +169,4 @@ paintPlanStrip();
 // the wide layout only, so a bar window never loses its header.
 NARROW.addEventListener("change", applyRail);
 applyRail();
-refreshRail();
+if (!boardMode) refreshRail();

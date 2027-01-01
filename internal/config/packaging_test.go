@@ -61,9 +61,9 @@ func TestPackagingStarterConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadResearch() error = %v", err)
 	}
-	if !researchCfg.Enabled || researchCfg.BudgetRequests != 64 || researchCfg.ReportMaxChars != 65000 {
-		t.Fatalf("research = enabled %v budget %d reportMaxChars %d, want enabled, 64 and 65000",
-			researchCfg.Enabled, researchCfg.BudgetRequests, researchCfg.ReportMaxChars)
+	if !researchCfg.Enabled || researchCfg.TimeoutMs != 600000 || researchCfg.ReportMaxChars != 65000 {
+		t.Fatalf("research = enabled %v timeoutMs %d reportMaxChars %d, want enabled, 600000 and 65000",
+			researchCfg.Enabled, researchCfg.TimeoutMs, researchCfg.ReportMaxChars)
 	}
 
 	advisorCfg, err := config.LoadAdvisor(cfgPath)

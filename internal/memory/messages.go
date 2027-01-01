@@ -22,6 +22,7 @@ const (
 	RuleOutcomeRequired   = "outcome_required"
 	RuleSecret            = "secret"
 	RuleLanguage          = "language"
+	RuleCJK               = "cjk"
 	RuleSessionRef        = "session_ref"
 )
 
@@ -112,6 +113,12 @@ func msgSecret(field, kind string) string {
 func msgLanguage(field string, share float64) string {
 	return fmt.Sprintf("Поле %s написано не по-русски: доля кириллицы ниже %.0f%%. "+
 		"Идентификаторы, пути и имена пакетов латиницей допустимы, текст записи нет.", field, share*100)
+}
+
+// msgCJK refuses a field that carries accidental CJK letters.
+func msgCJK(field string) string {
+	return fmt.Sprintf("Поле %s содержит случайные китайские, японские или корейские символы вне код-спанов. "+
+		"Память пишется по-русски: уберите их и повторите запись.", field)
 }
 
 // msgSourceOutsideRoot refuses a source that is not a file of the project.

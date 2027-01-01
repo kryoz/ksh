@@ -6,9 +6,8 @@ import (
 )
 
 // Budget is a counter of model calls shared with a run that must stop on its
-// own: a research child gets one, and the code that built it reads the count
-// back to say how much of the budget the run spent. The counter is atomic
-// because the run increments it on its own goroutine.
+// own: the code that built it reads the count back to say how much work the run
+// spent. The counter is atomic because the run increments it on its own goroutine.
 type Budget struct {
 	// Limit bounds the model calls, 0 means unlimited.
 	Limit int

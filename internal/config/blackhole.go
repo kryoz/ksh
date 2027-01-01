@@ -73,7 +73,7 @@ func LoadBlackhole(paths ...string) (blackhole.Config, error) {
 	}
 
 	if value := strings.TrimSpace(os.Getenv(EnvBlackholeEnabled)); value != "" {
-		merged.Enabled = truthy(value)
+		merged.Enabled = Truthy(value)
 	}
 	if value := strings.TrimSpace(os.Getenv(EnvBlackholeRecallChar)); value != "" {
 		if chars, convErr := strconv.Atoi(value); convErr == nil && chars > 0 {
@@ -81,7 +81,7 @@ func LoadBlackhole(paths ...string) (blackhole.Config, error) {
 		}
 	}
 	if value := strings.TrimSpace(os.Getenv(EnvBlackholeIndexEnabled)); value != "" {
-		merged.IndexEnabled = truthy(value)
+		merged.IndexEnabled = Truthy(value)
 	}
 
 	return merged.Normalized(), nil

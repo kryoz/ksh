@@ -1,5 +1,5 @@
 // Package app wires configuration, session, provider and agent into one
-// runnable object shared by the serve, print and tui modes.
+// runnable object shared by the serve and print modes.
 package app
 
 import (
@@ -47,6 +47,14 @@ type Options struct {
 	// an ACP editor hands its own servers over, and they are merged over the
 	// configuration of the project, a client entry winning a name collision.
 	ExtraMCP []MCPServerOverride
+	// TaskControl supplies the handler of the built-in `task` tool. It is a
+	// closure over the process-wide task manager, which is built after the app
+	// registry exists.
+	TaskControl func() tools.TaskController
+	// Provider overrides model-derived provider selection in tests.
+	Provider provider.Provider
+	// TaskConfigApply receives live changes of global tasks.* settings.
+	TaskConfigApply func(config.TasksConfig)
 }
 
 // MCPServerOverride is one client-named MCP server in the words the app
@@ -74,6 +82,9 @@ type App struct {
 	mu   sync.Mutex
 	proj *project
 
+	// configMu serializes the read-modify-write of project config.json across
+	// the commands that save settings, so two saves never clobber each other.
+	configMu sync.Mutex
 	// analyzer is the pre-flight hook the child runners of every project share.
 	analyzer core.Analyzer
 
@@ -488,6 +499,13 @@ func (a *App) ListFiles(ctx context.Context, path string) ([]string, error) {
 // marking the one the agent writes to. It backs the list_sessions command.
 func (a *App) ListSessions() ([]session.Summary, error) {
 	return session.List(a.sessionDB(), a.activeHandle())
+}
+
+// ListSessionsPage describes one page of the main sessions, newest first, and
+// reports how many main sessions there are in total. It backs the paged
+// list_sessions requests of the web picker.
+func (a *App) ListSessionsPage(offset, limit int) ([]session.Summary, int, error) {
+	return session.ListPage(a.sessionDB(), a.activeHandle(), offset, limit)
 }
 
 // DeleteSession removes one main session of this project and returns its handle.

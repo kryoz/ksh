@@ -431,7 +431,7 @@ func (s *Service) OnCompaction(ctx context.Context, llm LLM, transcript, summary
 
 		proposal := captureProposal(item, OriginAgent)
 
-		violations, err := s.Propose(ctx, "compaction", proposal)
+		violations, err := s.Propose(ctx, channelCompaction, proposal)
 		if err != nil {
 			return err
 		}

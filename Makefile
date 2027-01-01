@@ -12,8 +12,9 @@ generate:
 	go generate ./...
 
 # The dist archive the installer unpacks: one binary per platform install.sh knows by
-# uname, the starter config from packaging/config, the docs install.sh points the
-# reader at, and the checksum manifest install.sh verifies the binary against.
+# uname, the starter config from packaging/config, the global skills from
+# packaging/skills, the docs install.sh points the reader at, and the checksum
+# manifest install.sh verifies the binary against.
 DIST_PLATFORMS = linux/amd64 darwin/arm64
 DIST_TAG = linux-amd64-darwin-arm64
 VER = $(shell git describe --always --dirty 2>/dev/null || echo dev)
@@ -35,6 +36,7 @@ dist:
 	for f in models.json config.json .env.example; do \
 		install -m 0644 packaging/config/$$f $$stage/config/$$f; \
 	done; \
+	cp -R packaging/skills $$stage/skills; \
 	dirty=clean; git diff --quiet HEAD -- || dirty="uncommitted changes (the -dirty suffix)"; \
 	printf 'ksh %s %s\nbuilt: %s\ngo: %s\ncommand: CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go build -trimpath -ldflags "-s -w" -o bin/<os>-<arch>/ksh ./cmd/ksh\nsource: commit %s with %s\n' \
 		"$(VER)" "$(DIST_TAG)" "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$(go version | awk '{print $$3}')" \
@@ -50,6 +52,7 @@ lint:
 
 test:
 	go test ./...
+	sh test/installer_test.sh
 
 vet:
 	go vet ./...

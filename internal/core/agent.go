@@ -175,7 +175,9 @@ type State struct {
 	Effort string `json:"effort"`
 	// Project is the name of the project directory the agent runs on: the last
 	// element of its root, which is what a client shows in a status line.
+	// ProjectRoot is the full root a client addresses commands with.
 	Project     string         `json:"project"`
+	ProjectRoot string         `json:"project_root"`
 	SessionPath string         `json:"session_path"`
 	Running     bool           `json:"running"`
 	Steer       int            `json:"steer"`
@@ -229,6 +231,9 @@ type Agent struct {
 	// turnMemory is the project memory block of the prompt in flight, read once
 	// when the prompt arrived. The run goroutine owns it, so it needs no lock.
 	turnMemory string
+	// announcedSession is the handle last reported to clients, so a rotated
+	// session tells the open window to replace its transcript once.
+	announcedSession string
 	// turnSeq names the prompts of this agent, so a client can tell one turn of
 	// the memory from another.
 	turnSeq int
@@ -236,9 +241,14 @@ type Agent struct {
 
 // New returns an agent bound to the given session.
 func New(cfg Config) *Agent {
+	announced := ""
+	if cfg.Session != nil {
+		announced = cfg.Session.Handle()
+	}
 	return &Agent{
-		cfg:    cfg,
-		events: make(chan protocol.Event, eventBuffer),
+		cfg:              cfg,
+		announcedSession: announced,
+		events:           make(chan protocol.Event, eventBuffer),
 	}
 }
 
@@ -253,8 +263,9 @@ func (a *Agent) State() State {
 	defer a.mu.Unlock()
 	return State{
 		Model:       a.cfg.Model.ID,
-		Effort:      a.cfg.Model.ReasoningEffort,
 		Project:     projectName(a.cfg.Compiler),
+		ProjectRoot: projectRoot(a.cfg.Compiler),
+		Effort:      a.cfg.Model.ReasoningEffort,
 		SessionPath: a.cfg.Session.Handle(),
 		Running:     a.running,
 		Steer:       len(a.steers),
@@ -471,11 +482,19 @@ func (a *Agent) Model() provider.Model {
 	return a.cfg.Model
 }
 
+// SetProvider swaps the backend of the running model. A model switch that
+// crosses a provider class (openai-compatible to openai-codex, fake) has to
+// rebuild it, or the requests keep going through the old wire protocol.
+func (a *Agent) SetProvider(p provider.Provider) {
+	a.mu.Lock()
+	a.cfg.Provider = p
+	a.mu.Unlock()
+}
+
 // Provider returns the backend the agent calls.
 func (a *Agent) Provider() provider.Provider {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-
 	return a.cfg.Provider
 }
 
@@ -483,6 +502,11 @@ func (a *Agent) Provider() provider.Provider {
 // session stamp from it, so the shared prefix stays byte-identical.
 func (a *Agent) Compiler() *prompt.Compiler {
 	return a.cfg.Compiler
+}
+
+// Root returns the canonical project root the agent was built for.
+func (a *Agent) Root() string {
+	return a.cfg.Compiler.Root()
 }
 
 // Session returns the session the agent writes to.
@@ -647,6 +671,14 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 	if a.cfg.Reminders != nil {
 		a.cfg.Reminders.ResetCycle()
 	}
+	// A session rotated outside the client (a task or code review) leaves an
+	// open window drawing chips into the old conversation until it reloads.
+	if sess := a.session(); sess != nil {
+		if handle := sess.Handle(); handle != a.announcedSession {
+			a.announcedSession = handle
+			a.emit(protocol.EventSessionChange, protocol.SessionChangeData{SessionPath: handle})
+		}
+	}
 	// The project memory is read once per prompt, before its first request: the
 	// block is reference data for the whole turn, and reading it again after
 	// every tool result would cost a search per call and could answer a later
@@ -706,9 +738,14 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 			// run with nothing on screen but this line.
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: done.Error})
 		}
-		if err := a.appendMessage(assistant); err != nil {
+		assistantEntry, err := a.appendMessageEntry(assistant)
+		if err != nil {
 			a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
 			break
+		}
+		after := ""
+		if assistantEntry != nil {
+			after = assistantEntry.ID
 		}
 		stop := stopReason(calls)
 		reason, cut := cutTurn(done)
@@ -730,7 +767,7 @@ func (a *Agent) runOnce(ctx context.Context, initial queued) bool {
 				stop = "error"
 			}
 		} else if len(calls) > 0 {
-			a.executeTools(ctx, calls)
+			a.executeTools(ctx, calls, after)
 		}
 
 		a.addUsage(usage)
@@ -1010,7 +1047,7 @@ func (a *Agent) reportToolCallProgress(progress map[string]*toolCallProgress, ca
 	})
 }
 
-func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall) {
+func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall, after string) {
 	for i, call := range calls {
 		if ctx.Err() != nil {
 			// Every call the model asked for gets a result, aborted ones too:
@@ -1021,7 +1058,7 @@ func (a *Agent) executeTools(ctx context.Context, calls []provider.ToolCall) {
 		}
 		a.emit(protocol.EventToolStart, protocol.ToolStartData{ID: call.ID, Name: call.Name, Args: call.Args})
 
-		result := a.runTool(ctx, call)
+		result := a.runTool(ctx, call, after)
 		a.observe(call.Name, result)
 		if err := a.appendMessage(provider.Message{
 			Role:       provider.RoleTool,
@@ -1079,16 +1116,31 @@ func (a *Agent) answerUnrun(calls []provider.ToolCall, reason string) {
 	}
 }
 
-func (a *Agent) runTool(ctx context.Context, call provider.ToolCall) tools.Result {
+func (a *Agent) runTool(ctx context.Context, call provider.ToolCall, after string) tools.Result {
 	tool, ok := a.cfg.Tools.Get(call.Name)
 	if !ok {
 		return tools.Result{Content: fmt.Sprintf("unknown tool %q", call.Name), IsError: true}
 	}
 
+	// A child run's activity is a visual artifact of the turn, not a message for
+	// the model. Keep its lines so a reloaded session draws the same child block.
+	var activity strings.Builder
+	isChild := false
 	emit := func(chunk string) {
+		if !isChild {
+			if ev, ok := protocol.ParseChildActivity(chunk); ok && ev.Kind == protocol.ActivityHead {
+				isChild = true
+			}
+		}
+		if isChild {
+			activity.WriteString(chunk)
+		}
 		a.emit(protocol.EventToolUpdate, protocol.ToolUpdateData{ID: call.ID, Text: chunk})
 	}
 	result, err := tool.Execute(ctx, call.Args, emit)
+	if isChild && activity.Len() > 0 {
+		a.recordActivity(after, call.ID, activity.String())
+	}
 	if err != nil {
 		return tools.Result{Content: fmt.Sprintf("tool %s failed: %v", call.Name, err), IsError: true}
 	}
@@ -1183,10 +1235,41 @@ func (a *Agent) budget(ctx context.Context) *Budget {
 }
 
 func (a *Agent) appendMessage(msg provider.Message) error {
-	if _, err := a.session().AppendMessage(msg); err != nil {
-		return fmt.Errorf("appending session message: %w", err)
+	_, err := a.appendMessageEntry(msg)
+	return err
+}
+
+// appendMessageEntry returns the entry so the caller can anchor an artifact to
+// the message a tool call belongs to.
+func (a *Agent) appendMessageEntry(msg provider.Message) (*session.Entry, error) {
+	sess := a.session()
+	if sess == nil {
+		return nil, fmt.Errorf("appending session message: no active session")
 	}
-	return nil
+	entry, err := sess.AppendMessage(msg)
+	if err != nil {
+		return nil, fmt.Errorf("appending session message: %w", err)
+	}
+	return entry, nil
+}
+
+// recordActivity stores one child run's activity beside the history, so a
+// reloaded session can draw the block the live run showed.
+func (a *Agent) recordActivity(after, callID, stream string) {
+	sess := a.session()
+	if sess == nil {
+		return
+	}
+	if after == "" {
+		after = sess.LastMessageID()
+	}
+	data, err := json.Marshal(protocol.ActivityArtifactData{CallID: callID, Stream: stream})
+	if err != nil {
+		return
+	}
+	if _, err := sess.AppendArtifact(protocol.ArtifactActivity, after, data); err != nil {
+		a.emit(protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
+	}
 }
 
 func (a *Agent) drainSteers() {
@@ -1367,13 +1450,17 @@ func isMutation(name string, result tools.Result) bool {
 // last element of the root the prompt compiler was built for. A project switch
 // swaps the compiler, so the name follows the switch with no state of its own.
 func projectName(compiler *prompt.Compiler) string {
-	if compiler == nil {
-		return ""
-	}
-	root := compiler.Root()
+	root := projectRoot(compiler)
 	if root == "" {
 		return ""
 	}
-
 	return filepath.Base(root)
+}
+
+// projectRoot is the full directory the prompt compiler was built for.
+func projectRoot(compiler *prompt.Compiler) string {
+	if compiler == nil {
+		return ""
+	}
+	return compiler.Root()
 }

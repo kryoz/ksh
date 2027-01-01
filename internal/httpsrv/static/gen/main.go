@@ -53,10 +53,13 @@ var script = []string{
 	"history.js",
 	"projects.js",
 	"menu.js",
+	"settings.js",
 	"split.js",
 	"theme.js",
 	"wire.js",
 	"events.js",
+	"tasks.js",
+	"taskwidget.js",
 }
 
 // main writes the page: go run ./static/gen from internal/httpsrv, or go run . from

@@ -85,45 +85,63 @@ func Latest(dbPath string) (handle string, found bool, err error) {
 // because a broken history is still a history the user may want to see and
 // delete.
 func List(dbPath, activeHandle string) ([]Summary, error) {
+	summaries, _, err := ListPage(dbPath, activeHandle, 0, 0)
+	return summaries, err
+}
+
+// ListPage describes one page of the main sessions of a project database,
+// newest first. Offset skips that many of the newest sessions and limit caps
+// the page; a limit of zero asks for every session from the offset, which is
+// what callers that walk the whole family use. Total counts every main
+// session, not just the page, so a picker can tell how much is left to load.
+// Only the page's sessions have their histories read, so a long family does
+// not pay to describe sessions the reader never opens.
+func ListPage(dbPath, activeHandle string, offset, limit int) ([]Summary, int, error) {
+	if offset < 0 || limit < 0 {
+		return nil, 0, fmt.Errorf("listing sessions: offset and limit must not be negative")
+	}
 	if _, err := os.Stat(dbPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return nil, 0, nil
 		}
-
-		return nil, fmt.Errorf("reading session database: %w", err)
+		return nil, 0, fmt.Errorf("reading session database: %w", err)
 	}
 	db, err := openSQL(dbPath)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = db.Close() }()
 
+	// The rows are sorted in Go by parsed time, not by the stored text: a
+	// fraction-less stamp sorts above a fractional one of the same second
+	// lexicographically, which is the wrong way round. The slice is cut
+	// before histories are read, so only the page pays for loadDB.
+	rows, err := db.Query(`SELECT id, updated_at, legacy_name FROM sessions WHERE kind = ?`, KindMain)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing sessions: %w", err)
+	}
 	type row struct {
 		id         string
 		legacyName string
 		updatedAt  time.Time
-	}
-	rows, err := db.Query(`SELECT id, updated_at, legacy_name FROM sessions WHERE kind = ?`, KindMain)
-	if err != nil {
-		return nil, fmt.Errorf("listing sessions: %w", err)
 	}
 	var items []row
 	for rows.Next() {
 		var id, updated, legacyName string
 		if err := rows.Scan(&id, &updated, &legacyName); err != nil {
 			_ = rows.Close()
-			return nil, fmt.Errorf("reading session row: %w", err)
+			return nil, 0, fmt.Errorf("reading session row: %w", err)
 		}
 		at, err := time.Parse(time.RFC3339Nano, updated)
 		if err != nil {
 			_ = rows.Close()
-			return nil, fmt.Errorf("parsing session activity time %q: %w", updated, err)
+			return nil, 0, fmt.Errorf("parsing session activity time %q: %w", updated, err)
 		}
 		items = append(items, row{id: id, legacyName: legacyName, updatedAt: at})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return nil, err
+		return nil, 0, err
 	}
 	_ = rows.Close()
 
@@ -131,9 +149,17 @@ func List(dbPath, activeHandle string) ([]Summary, error) {
 		if !items[i].updatedAt.Equal(items[j].updatedAt) {
 			return items[i].updatedAt.After(items[j].updatedAt)
 		}
-
 		return items[i].id > items[j].id
 	})
+	total := len(items)
+	if offset > total {
+		offset = total
+	}
+	end := total
+	if limit > 0 && limit < end-offset {
+		end = offset + limit
+	}
+	items = items[offset:end]
 
 	summaries := make([]Summary, 0, len(items))
 	for _, item := range items {
@@ -153,8 +179,7 @@ func List(dbPath, activeHandle string) ([]Summary, error) {
 		}
 		summaries = append(summaries, summary)
 	}
-
-	return summaries, nil
+	return summaries, total, nil
 }
 
 // Resolve turns a session reference a client named into the canonical handle of

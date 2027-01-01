@@ -17,8 +17,10 @@ function submit() {
     if (images.length) params.images = images;
     imageTags(userBlock(draft), images);
     command("prompt", params).then((r) => {
-      if (!r.success) meta(r.error.code + ": " + r.error.message, "error");
-      refreshState();
+      if (!r.success) {
+        meta(r.error.code + ": " + r.error.message, "error");
+        if (r.error.code === "busy") showTaskLockNote("", r.error.message);
+      }
     });
   });
 }

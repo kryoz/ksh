@@ -346,7 +346,56 @@ func (s *Session) AppendMessage(msg provider.Message) (*Entry, error) {
 	return s.Append(EntryMessage, msg)
 }
 
-// Branch returns the active branch from root to current, oldest first.
+// AppendArtifact stores a replayable visual block beside the conversation. It
+// is harness state, not a message: the model never reads it back.
+func (s *Session) AppendArtifact(kind, after string, data json.RawMessage) (*Entry, error) {
+	if kind != provider.ArtifactAdvisor && kind != provider.ArtifactActivity {
+		return nil, fmt.Errorf("appending artifact: unknown kind %q", kind)
+	}
+	if !json.Valid(data) {
+		return nil, errors.New("appending artifact: data is not valid JSON")
+	}
+	return s.Append(EntryCustom, provider.Artifact{Kind: kind, After: after, Data: data})
+}
+
+// Artifacts returns the artifacts of the active branch in append order.
+func (s *Session) Artifacts() []provider.Artifact {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var out []provider.Artifact
+	for _, entry := range s.branch() {
+		if entry.Type != EntryCustom {
+			continue
+		}
+		var art provider.Artifact
+		if err := json.Unmarshal(entry.Payload, &art); err != nil || len(art.Data) == 0 ||
+			(art.Kind != provider.ArtifactAdvisor && art.Kind != provider.ArtifactActivity) {
+			continue
+		}
+		ts := entry.TS
+		art.TS = &ts
+		out = append(out, art)
+	}
+
+	return out
+}
+
+// LastMessageID returns the entry id of the nearest message on the active
+// branch, which anchors an artifact written between messages.
+func (s *Session) LastMessageID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for node := s.current; node != nil; node = s.byID[node.Parent] {
+		if node.Type == EntryMessage {
+			return node.ID
+		}
+	}
+
+	return ""
+}
+
 func (s *Session) Branch() []*Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -27,6 +27,8 @@ func editFixture(t *testing.T, content string) (string, *anchor.Registry, map[st
 
 	return root, registry, map[string]tools.Tool{
 		"read":             tools.NewRead(root, registry),
+		"grep":             tools.NewGrep(root, "", registry),
+		"find":             tools.NewFind(root, ""),
 		"edit":             tools.NewReplace(root, registry),
 		"replace_match":    tools.NewReplaceMatch(root, registry),
 		"insert":           tools.NewInsert(root, registry),
@@ -256,9 +258,11 @@ func TestEditToolsInsertAndUndo(t *testing.T) {
 	if got := content(t, root); got != "one\nmiddle\ntwo\n" {
 		t.Fatalf("content = %q", got)
 	}
-
 	// The insert served the changed region, so its anchors are usable again.
 	latest := anchorsOf(t, toolset["read"])
+	if len(latest) != 3 {
+		t.Fatalf("read after insert served %d anchors, want 3", len(latest))
+	}
 	undone := call(t, toolset["undo_last_change"], `{"path":"code.go"}`)
 	if undone.IsError {
 		t.Fatalf("undo failed: %s", undone.Content)
@@ -266,7 +270,6 @@ func TestEditToolsInsertAndUndo(t *testing.T) {
 	if got := content(t, root); got != "one\ntwo\n" {
 		t.Fatalf("after undo content = %q", got)
 	}
-	_ = latest
 
 	none := call(t, toolset["undo_last_change"], `{"path":"code.go"}`)
 	if !none.IsError || !strings.Contains(none.Content, "E_UNDO_NONE") {
@@ -504,5 +507,175 @@ func TestWriteLimitsTheEchoedRows(t *testing.T) {
 	}
 	if string(raw) != content {
 		t.Fatalf("content was cut by the echo limit")
+	}
+}
+
+func TestFindListsFilesByGlob(t *testing.T) {
+	t.Parallel()
+
+	root, _, toolset := editFixture(t, "package main\n")
+	if err := os.MkdirAll(filepath.Join(root, "notes"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	for _, path := range []string{"README.md", "notes/a.md", "notes/b.txt"} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte("seed\n"), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s) error = %v", path, err)
+		}
+	}
+
+	cases := []struct {
+		name    string
+		args    string
+		want    []string
+		wantErr bool
+	}{
+		{
+			name: "pattern without a slash matches any depth",
+			args: `{"pattern":"*.md"}`,
+			want: []string{"README.md", "notes/a.md"},
+		},
+		{
+			name: "path narrows the search",
+			args: `{"pattern":"*.md","path":"notes"}`,
+			want: []string{"notes/a.md"},
+		},
+		{
+			name: "limit truncates and says so",
+			args: `{"pattern":"*.md","limit":1}`,
+			want: []string{"README.md", "(1 more results not listed"},
+		},
+		{
+			name: "no matches is a plain answer",
+			args: `{"pattern":"*.rs"}`,
+			want: []string{"No matching files."},
+		},
+		{
+			name:    "a missing pattern is refused",
+			args:    `{}`,
+			wantErr: true,
+		},
+		{
+			name:    "a path outside the root is refused",
+			args:    `{"pattern":"*.md","path":"../outside"}`,
+			wantErr: true,
+		},
+		{
+			name:    "malformed arguments are refused",
+			args:    `{`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := call(t, toolset["find"], tc.args)
+			if tc.wantErr {
+				if !result.IsError {
+					t.Fatalf("Execute(%s) = %q, want an error result", tc.args, result.Content)
+				}
+
+				return
+			}
+			if result.IsError {
+				t.Fatalf("Execute(%s) error = %q", tc.args, result.Content)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(result.Content, want) {
+					t.Fatalf("Execute(%s) = %q, want %q", tc.args, result.Content, want)
+				}
+			}
+		})
+	}
+}
+
+func TestGrepHitsAreEditableWithoutRead(t *testing.T) {
+	t.Parallel()
+
+	root, _, toolset := editFixture(t, "one\ntarget\ntwo\n")
+
+	hits := call(t, toolset["grep"], `{"pattern":"target"}`)
+	if hits.IsError {
+		t.Fatalf("grep failed: %s", hits.Content)
+	}
+	if !strings.Contains(hits.Content, "=== code.go ===\n") {
+		t.Fatalf("grep header = %q, want a path relative to the project root", hits.Content)
+	}
+	var anchorRef string
+	for _, row := range strings.Split(hits.Content, "\n") {
+		if strings.Contains(row, "target") {
+			if ref, ok := anchor.AnchorOf(row); ok {
+				anchorRef = ref
+
+				break
+			}
+		}
+	}
+	if anchorRef == "" {
+		t.Fatalf("no anchor found in grep output %q", hits.Content)
+	}
+
+	edited := call(t, toolset["edit"], quoteArgs(map[string]any{
+		"path":        "code.go",
+		"remove_from": anchorRef,
+		"remove_to":   anchorRef,
+		"text":        "found\n",
+	}))
+	if edited.IsError {
+		t.Fatalf("editing a grep hit failed: %s", edited.Content)
+	}
+	if got := content(t, root); got != "one\nfound\ntwo\n" {
+		t.Fatalf("content = %q, want the hit replaced without a read", got)
+	}
+}
+
+func TestGrepPathArgKeepsRootRelativeHeadersAndServableHits(t *testing.T) {
+	t.Parallel()
+
+	root, _, toolset := editFixture(t, "package main\n")
+	if err := os.MkdirAll(filepath.Join(root, "notes"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	path := filepath.Join(root, "notes", "a.md")
+	if err := os.WriteFile(path, []byte("first\ntarget\nlast\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	hits := call(t, toolset["grep"], `{"pattern":"target","path":"notes"}`)
+	if hits.IsError {
+		t.Fatalf("grep failed: %s", hits.Content)
+	}
+	if !strings.Contains(hits.Content, "=== notes/a.md ===\n") {
+		t.Fatalf("grep output = %q, want the header relative to the project root", hits.Content)
+	}
+	var anchorRef string
+	for _, row := range strings.Split(hits.Content, "\n") {
+		if strings.Contains(row, "target") {
+			if ref, ok := anchor.AnchorOf(row); ok {
+				anchorRef = ref
+
+				break
+			}
+		}
+	}
+	if anchorRef == "" {
+		t.Fatalf("no anchor found in grep output %q", hits.Content)
+	}
+	edited := call(t, toolset["edit"], quoteArgs(map[string]any{
+		"path":        "notes/a.md",
+		"remove_from": anchorRef,
+		"remove_to":   anchorRef,
+		"text":        "hit\n",
+	}))
+	if edited.IsError {
+		t.Fatalf("editing a grep hit failed: %s", edited.Content)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if string(raw) != "first\nhit\nlast\n" {
+		t.Fatalf("content = %q, want the hit replaced", string(raw))
 	}
 }

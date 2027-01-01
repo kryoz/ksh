@@ -720,7 +720,7 @@ func TestOptimizerNote(t *testing.T) {
 	}{
 		{
 			name:     "default config tells to re-run narrower",
-			contains: []string{"re-run narrower", "[rtk compacted output"},
+			contains: []string{"re-run narrower", "[rtk compacted output", "uncompacted output saved", "rtk recall"},
 			absent:   []string{"Read output compaction is on"},
 		},
 		{
@@ -769,7 +769,7 @@ func TestOptimizerNote(t *testing.T) {
 }
 
 // TestOptimizerCompactLossyHint pins the marker hint: a lossy stage tells the
-// model to re-run narrower, an ansi-only strip does not.
+// model to read the saved full output, an ansi-only strip does not.
 func TestOptimizerCompactLossyHint(t *testing.T) {
 	t.Parallel()
 	optimizer := New(DefaultConfig())
@@ -781,8 +781,70 @@ func TestOptimizerCompactLossyHint(t *testing.T) {
 
 	long := strings.Repeat("x", DefaultConfig().Compaction.TruncateMaxChars+10)
 	got = optimizer.Compact("bash", json.RawMessage(`{"command":"echo hi"}`), long)
-	if !strings.Contains(got, "[rtk compacted output: truncate] (re-run narrower for the missing part)") {
-		t.Fatalf("truncated compaction = %q, want the narrower hint", firstN(got, 200))
+	if !strings.Contains(got, "[rtk compacted output: truncate] uncompacted output saved: ") {
+		t.Fatalf("truncated compaction = %q, want the uncompacted output saved hint", firstN(got, 200))
+	}
+}
+
+// TestOptimizerCompactStoresFullOutput pins the way back to the uncompacted
+// original: a lossy compaction saves it under a content-addressed path in
+// the marker, and the same output always lands on the same path.
+func TestOptimizerCompactStoresFullOutput(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	optimizer := New(DefaultConfig())
+	long := strings.Repeat("x", DefaultConfig().Compaction.TruncateMaxChars+10)
+
+	got := optimizer.Compact("bash", json.RawMessage(`{"command":"echo hi"}`), long)
+	const markerPrefix = "uncompacted output saved: "
+	at := strings.Index(got, markerPrefix)
+	if at < 0 {
+		t.Fatalf("truncated compaction = %q, want a uncompacted output saved path", firstN(got, 200))
+	}
+	path := strings.Fields(got[at+len(markerPrefix):])[0]
+	if !strings.HasPrefix(path, filepath.Join(tmp, "ksh-rtk", "full")) {
+		t.Fatalf("saved path = %q, want it under the temp full-output dir", path)
+	}
+	if info, err := os.Stat(path); err != nil {
+		t.Fatalf("stat saved full output: %v", err)
+	} else if info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved full output mode = %o, want 0600", info.Mode().Perm())
+	}
+	if info, err := os.Stat(filepath.Dir(path)); err != nil {
+		t.Fatalf("stat full-output dir: %v", err)
+	} else if info.Mode().Perm() != 0o700 {
+		t.Fatalf("full-output dir mode = %o, want 0700", info.Mode().Perm())
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading saved full output: %v", err)
+	}
+	if string(saved) != long {
+		t.Fatalf("saved full output is %d bytes, want the %d-byte original", len(saved), len(long))
+	}
+	again := optimizer.Compact("bash", json.RawMessage(`{"command":"echo hi"}`), long)
+	if !strings.Contains(again, markerPrefix+path) {
+		t.Fatalf("repeated compaction = %q, want the same saved path %q", firstN(again, 200), path)
+	}
+}
+
+// TestOptimizerCompactStoreFailureFallsBack pins the write-error fallback: a
+// TMPDIR that is a regular file makes MkdirAll fail, so the marker keeps the
+// old re-run hint instead of a dangling saved path.
+func TestOptimizerCompactStoreFailureFallsBack(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing TMPDIR blocker: %v", err)
+	}
+	t.Setenv("TMPDIR", blocker)
+	optimizer := New(DefaultConfig())
+	long := strings.Repeat("x", DefaultConfig().Compaction.TruncateMaxChars+10)
+	got := optimizer.Compact("bash", json.RawMessage(`{"command":"echo hi"}`), long)
+	if strings.Contains(got, "uncompacted output saved:") {
+		t.Fatalf("compaction = %q, want no saved path when the write fails", firstN(got, 200))
+	}
+	if !strings.Contains(got, "(re-run narrower for the missing part)") {
+		t.Fatalf("compaction = %q, want the re-run fallback hint", firstN(got, 200))
 	}
 }
 

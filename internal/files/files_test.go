@@ -18,7 +18,7 @@ func TestLoaderListsTheProject(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	for _, path := range []string{"internal/tui/model.go", "docs/DESIGN.md", ".git/config"} {
+	for _, path := range []string{"internal/app/app.go", "docs/DESIGN.md", ".git/config"} {
 		full := filepath.Join(root, path)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", path, err)
@@ -34,7 +34,7 @@ func TestLoaderListsTheProject(t *testing.T) {
 	}
 
 	joined := strings.Join(paths, "\n")
-	if !strings.Contains(joined, "internal/tui/model.go") || !strings.Contains(joined, "docs/DESIGN.md") {
+	if !strings.Contains(joined, "internal/app/app.go") || !strings.Contains(joined, "docs/DESIGN.md") {
 		t.Fatalf("paths = %v, want the project files", paths)
 	}
 	if strings.Contains(joined, ".git") {
@@ -92,7 +92,7 @@ func TestDirListsOneDirectory(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	for _, path := range []string{"internal/tui/model.go", "README.md"} {
+	for _, path := range []string{"internal/app/app.go", "README.md"} {
 		full := filepath.Join(root, path)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", path, err)
@@ -107,7 +107,7 @@ func TestDirListsOneDirectory(t *testing.T) {
 		path string
 		want []string
 	}{
-		{name: "inside the root", path: "internal", want: []string{"internal/tui/"}},
+		{name: "inside the root", path: "internal", want: []string{"internal/app/"}},
 		{name: "the root itself", path: ".", want: []string{"README.md", "internal/"}},
 		{name: "above the root", path: "..", want: []string{filepath.ToSlash(root) + "/"}},
 	}

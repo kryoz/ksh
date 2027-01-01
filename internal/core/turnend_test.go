@@ -2,12 +2,10 @@ package core_test
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
 )
@@ -88,6 +86,4 @@ func TestAbortedFlag(t *testing.T) {
 			t.Fatal("run did not settle after Abort")
 		}
 	}
-	_ = json.RawMessage(nil)
-	_ = core.Budget{}
 }

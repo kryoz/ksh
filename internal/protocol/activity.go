@@ -20,9 +20,8 @@ const (
 	ActivityCall = "call"
 	// ActivityResult is what a tool of the child answered.
 	ActivityResult = "result"
-	// ActivityCtx is the request metric of one child turn: how full the model
-	// window was when the child sent its request. The child shares the model of
-	// the parent, so its share is the number a client shows while the run works.
+	// ActivityCtx is the request metric of one child turn: how full the window
+	// of the child's own model was when the child sent its request.
 	ActivityCtx = "ctx"
 	// ActivityNote is a harness word about the run: the stream's own state.
 	ActivityNote = "note"
@@ -81,7 +80,7 @@ func ParseChildActivity(line string) (ChildActivity, bool) {
 }
 
 // Line is the human shape of one activity line, for a client that prints text:
-// the terminal's progress row and the CI log.
+// progress rows and CI logs.
 func (a ChildActivity) Line() string {
 	switch a.Kind {
 	case ActivityHead:

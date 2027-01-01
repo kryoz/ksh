@@ -155,7 +155,7 @@ func expandArgs(args []string) []string {
 // applyMCPEnv applies the environment override of the feature.
 func applyMCPEnv(cfg mcp.Config) mcp.Config {
 	if value := strings.TrimSpace(os.Getenv(EnvMCPEnabled)); value != "" {
-		cfg.Enabled = truthy(value)
+		cfg.Enabled = Truthy(value)
 	}
 
 	return cfg

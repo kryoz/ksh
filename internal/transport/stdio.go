@@ -1,6 +1,5 @@
 // Package transport serves the ksh protocol over a byte stream. The stdio
-// transport is shared by the TUI client and, with the HTTP one, by the web
-// client: both drive the same Dispatcher over the same Hub.
+// transport and the HTTP one drive the same Dispatcher over the same Hub.
 package transport
 
 import (

@@ -97,7 +97,7 @@ authMethods: []
 | `agent_settled` | конец хода: ответить на открытый `session/prompt` |
 
 Прочие события (`request_report`, `cache_report`, `speed_report`, `queue_update`,
-`model_change`, `project_change`, `memory_inbox`, `log`) в v1 на провод не выводятся.
+`model_change`, `project_change`, `session_change`, `memory_inbox`, `log`) в v1 на провод не выводятся.
 
 Виды инструментов (`kind`) по имени:
 
@@ -269,7 +269,7 @@ Read-only `bash` (whitelist git) не спрашивает, все прочие 
    `session/prompt` отвечает `cancelled`.
 5. `stopReason` верен для обычного завершения, лимита токенов, фильтра и отмены.
 6. Второй промпт во время первого отклоняется с понятной ошибкой.
-7. Существующие транспорты (stdio, HTTP), TUI и веб-клиент не затронуты:
+7. Существующие транспорты (stdio, HTTP) и веб-клиент не затронуты:
    `make lint test` и `gofmt -l .` чисты.
 
 ## 9. Документация

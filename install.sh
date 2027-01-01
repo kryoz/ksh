@@ -13,6 +13,8 @@ CONFIG_DIR="${KSH_CONFIG_DIR:-$HOME/.ksh}"
 WRITE_CONFIG=1
 WROTE_MODELS=0
 PLATFORM="${KSH_PLATFORM:-}"
+CONFIG_SRC=""
+SKILLS_SRC=""
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROG=${0##*/}
@@ -41,16 +43,24 @@ overrides the choice, e.g. KSH_PLATFORM=darwin-arm64.
 
 The script needs no root: it installs one binary and never touches system
 directories. The config it writes into ~/.ksh is written once: a file that already
-exists is kept, never overwritten. On a terminal it asks for the model endpoint
-(URL, port, API key, engine, vision, context window) and stores the key in
-~/.ksh/.env, mode 600.
+exists is kept, never overwritten. On a fresh install with a terminal it asks for
+the model name, endpoint, API key, engine, vision and context window and stores
+the key in ~/.ksh/.env, mode 600.
 The external programs ksh shells out to are installed at the end by 'ksh doctor
 --fix', which runs only the commands needing no administrator shell and prints the
 rest; --no-deps skips that step.
+
 The project memory is on by default, and its semantic search calls an embeddings
 server (TEI by default). The script probes that endpoint and, when it stays
 silent, prints the command that runs one on this machine and the config block
 that points ksh at it; the memory searches by words alone until then.
+The package also ships global skills (SKILL.md directories), installed under
+skills/ in the config directory for all projects; an existing skill is kept,
+never overwritten.
+
+After installation run 'ksh serve' to open the web GUI: the command prints a
+link with an access token. 'ksh serve --http 127.0.0.1:8787' keeps it on this
+machine alone.
 USAGE
 }
 
@@ -158,7 +168,7 @@ extract_package() {
 		command -v curl >/dev/null 2>&1 || die "downloading needs curl"
 		file=$TMP/$(basename "$src")
 		note "fetching $src"
-		curl -fSL --proto '=https' --proto-redir '=https' -o "$file" "$src" ;;
+		curl -fSL --connect-timeout 10 --max-time 120 --proto '=https' --proto-redir '=https' -o "$file" "$src" ;;
 	http://*)
 		die "refusing to fetch over http: use an https address" ;;
 	*)
@@ -242,6 +252,26 @@ copy_config() {
 	return 0
 }
 
+# copy_skills installs the global skills the package ships: one directory per
+# skill under CONFIG_DIR/skills, leaving an existing skill of the same name alone.
+copy_skills() {
+	src=$1
+	[ -d "$src" ] || return 0
+
+	mkdir -p "$CONFIG_DIR/skills" || die "cannot create $CONFIG_DIR/skills"
+	for dir in "$src"/*; do
+		[ -d "$dir" ] || continue
+		[ -f "$dir/SKILL.md" ] || continue
+		name=${dir##*/}
+		if [ -e "$CONFIG_DIR/skills/$name" ] || [ -L "$CONFIG_DIR/skills/$name" ]; then
+			say "kept $CONFIG_DIR/skills/$name"
+		else
+			cp -R "$dir" "$CONFIG_DIR/skills/$name"
+			say "wrote $CONFIG_DIR/skills/$name"
+		fi
+	done
+}
+
 # write_config lays the starter config down: the package's copy when it ships one,
 # the minimal catalog below when ksh is built from this source tree.
 write_config() {
@@ -249,7 +279,9 @@ write_config() {
 		return 0
 	fi
 
-	if copy_config "$PKG_ROOT/config"; then
+	copy_skills "$SKILLS_SRC"
+
+	if [ -n "$CONFIG_SRC" ] && copy_config "$CONFIG_SRC"; then
 		return 0
 	fi
 
@@ -306,9 +338,39 @@ cfg_bool() {
 	awk -v k="$2" 'index($0, "\"" k "\"") > 0 { split($0, a, ":"); gsub(/[^a-z]/, "", a[2]); print a[2]; exit }' "$1"
 }
 
-# url_host and url_port split an endpoint into the two answers the form asks for.
-url_host() { printf '%s\n' "$1" | sed -nE 's#^(https?://[^:/]+).*#\1#p'; }
-url_port() { printf '%s\n' "$1" | sed -nE 's#^https?://[^:/]+:([0-9]+).*#\1#p'; }
+# normalize_url turns the answer of the endpoint prompt into the baseURL the
+# harness posts to: a bare host gets http://, trailing slashes go, and an
+# OpenAI-style origin without a path gets /v1.
+normalize_url() {
+	u=$1
+	case $u in
+	http://* | https://*) ;;
+	*) u="http://$u" ;;
+	esac
+	while :; do
+		case $u in
+		*/) u=${u%/} ;;
+		*) break ;;
+		esac
+	done
+	case $2 in
+	openai | openai-compatible | openai-responses | qwen | llama.cpp | vllm | ollama)
+		authority=${u#*://}
+		if [ "${authority#*/}" = "$authority" ]; then
+			u="$u/v1"
+		fi ;;
+	esac
+	printf '%s\n' "$u"
+}
+
+# other_models prints the entries of the flat catalog after its first model, so
+# an interactive setup can change the default without erasing the other models.
+other_models() {
+	end=$(awk '/^    \{$/ { if (!started) { started=1 } next }
+		started && /^    \},?$/ { print NR; exit }' "$1")
+	[ -n "$end" ] || die "cannot update $1: unexpected catalog layout"
+	tail -n +$((end + 1)) "$1"
+}
 
 # self_package reports whether the directory this script sits in is a package: it
 # carries the binary of this machine, or a flat one. A source tree has neither, and
@@ -342,10 +404,9 @@ ask_secret() {
 	printf '%s\n' "$secret"
 }
 
-# ask_digits, ask_yes_no and ask_engine re-ask an answer the catalog cannot carry:
-# a port that is not a number, a vision flag that is not y/n, an engine the wire
-# does not know. The default of the package is always valid, so an empty answer
-# never loops.
+# ask_digits, ask_yes_no, ask_engine, ask_model_name and ask_url re-ask an answer
+# the catalog cannot carry or that would break the catalog. The default of the
+# package is always valid, so an empty answer never loops.
 ask_digits() {
 	while :; do
 		answer=$(ask "$1" "$2")
@@ -387,6 +448,39 @@ ask_engine() {
 	done
 }
 
+# ask_model_name rejects characters that would break the JSON catalog and ids
+# already present among the models this setup keeps.
+ask_model_name() {
+	while :; do
+		answer=$(ask "model name (sent to the endpoint)" "$1")
+		case $answer in
+		*'"'* | *'\\'*) note "$PROG: a model name cannot contain quotes or backslashes" ;;
+		*)
+			if [ -n "$answer" ] && printf '%s\n' "$OTHER_MODELS" | grep -Fq "\"id\": \"$answer\""; then
+				note "$PROG: $answer is already in this catalog; pick another name"
+				continue
+			fi
+			printf '%s\n' "$answer"
+			return 0 ;;
+		esac
+	done
+}
+
+# ask_url asks for one full base URL: a separate port prompt produced broken
+# addresses whenever the user pasted a URL that already carried a port or path.
+ask_url() {
+	while :; do
+		answer=$(ask "$1 (scheme, port and /v1 when the endpoint needs it)" "$2")
+		case $answer in
+		*'"'* | *'\\'*) note "$PROG: an address cannot contain quotes or backslashes" ;;
+		*)
+			[ -n "$answer" ] || answer=$2
+			printf '%s\n' "$(normalize_url "$answer" "$3")"
+			return 0 ;;
+		esac
+	done
+}
+
 # set_env_key writes one key into the environment file, replacing an old value of
 # the same name. The file holds secrets, so it stays readable by its owner alone.
 set_env_key() {
@@ -400,10 +494,9 @@ set_env_key() {
 	say "wrote $1 into $3"
 }
 
-# ask_connection asks for the model endpoint: the catalog of the package carries
-# the address and the key of whoever built it, and this machine knows its own. An
-# empty answer keeps the value of the package. The catalog is rewritten only when
-# this run created it: a file the user already had is never rewritten.
+# ask_connection configures the default model of the catalog when this run wrote
+# it. A catalog the user already had is kept untouched: asking for an endpoint
+# there would silently discard every answer but the key.
 ask_connection() {
 	if [ "$WRITE_CONFIG" = 0 ] || [ "$ASK" = off ]; then
 		return 0
@@ -412,9 +505,15 @@ ask_connection() {
 		note "no terminal: keeping the connection defaults of the package"
 		return 0
 	fi
-	[ -f "$CONFIG_DIR/models.json" ] || return 0
 
 	catalog=$CONFIG_DIR/models.json
+	[ -f "$catalog" ] || return 0
+	if [ "$WROTE_MODELS" = 0 ]; then
+		note "kept $catalog: edit it to change the model connection (docs/INSTALL.md, section 4)"
+		return 0
+	fi
+
+	OTHER_MODELS=$(other_models "$catalog")
 	id=$(cfg_field "$catalog" id)
 	provider=$(cfg_field "$catalog" provider)
 	url=$(cfg_field "$catalog" baseURL)
@@ -422,12 +521,9 @@ ask_connection() {
 	ctx=$(cfg_num "$catalog" contextWindow)
 	max=$(cfg_num "$catalog" maxOutput)
 	vision=$(cfg_bool "$catalog" vision)
-	host=$(url_host "$url")
-	port=$(url_port "$url")
 	[ -n "$id" ] || id=ksh-model
 	[ -n "$provider" ] || provider=openai-compatible
-	[ -n "$host" ] || host=http://127.0.0.1
-	[ -n "$port" ] || port=8080
+	[ -n "$url" ] || url=http://127.0.0.1:8080/v1
 	[ -n "$keyenv" ] || keyenv=KSH_API_KEY
 	[ -n "$ctx" ] || ctx=32768
 	[ -n "$max" ] || max=4096
@@ -435,37 +531,45 @@ ask_connection() {
 
 	say ""
 	say "model connection: empty answer keeps the value in brackets"
-	host=$(ask "endpoint URL" "$host")
-	port=$(ask_digits "port" "$port")
-	key=$(ask_secret "API key (typed blind, empty keeps the current one)")
+	id=$(ask_model_name "$id")
 	provider=$(ask_engine "engine" "$provider")
+	url=$(ask_url "endpoint base URL" "$url" "$provider")
+	key=$(ask_secret "API key (typed blind, empty keeps the current one)")
 	vision=$(ask_yes_no "vision, the model takes images" "$vision")
 	ctx=$(ask_digits "context window, tokens" "$ctx")
 
 	if [ -n "$key" ]; then
 		set_env_key "$keyenv" "$key" "$CONFIG_DIR/.env"
 	fi
-
-	if [ "$WROTE_MODELS" = 1 ]; then
-		cat > "$catalog" <<JSON
-{
-  "default": "$id",
-  "models": [
-    {
-      "id": "$id",
-      "provider": "$provider",
-      "baseURL": "$host:$port/v1",
-      "apiKeyEnv": "$keyenv",
-      "contextWindow": $ctx,
-      "maxOutput": $max,
-      "vision": $vision
-    }
-  ]
+	write_catalog
 }
-JSON
-		chmod 0644 "$catalog"
-		say "wrote $catalog"
+
+# write_catalog replaces only the first model of the flat catalog, keeping the
+# other entries verbatim so an interactive setup does not erase them.
+write_catalog() {
+	comma=""
+	if printf '%s\n' "$OTHER_MODELS" | grep -q '^    {'; then
+		comma=","
 	fi
+	tmp=$TMP/catalog
+	{
+		printf '{\n'
+		printf '  "default": "%s",\n' "$id"
+		printf '  "models": [\n'
+		printf '    {\n'
+		printf '      "id": "%s",\n' "$id"
+		printf '      "provider": "%s",\n' "$provider"
+		printf '      "baseURL": "%s",\n' "$url"
+		printf '      "apiKeyEnv": "%s",\n' "$keyenv"
+		printf '      "contextWindow": %s,\n' "$ctx"
+		printf '      "maxOutput": %s,\n' "$max"
+		printf '      "vision": %s\n' "$vision"
+		printf '    }%s\n' "$comma"
+		printf '%s\n' "$OTHER_MODELS"
+	} > "$tmp"
+	cat "$tmp" > "$catalog"
+	chmod 0644 "$catalog"
+	say "wrote $catalog"
 }
 
 # mem_field reads one string field of the memory section the way cfg_field reads
@@ -520,7 +624,7 @@ memory_note() {
 	[ -n "$model" ] || model=bge-m3
 
 	if command -v curl >/dev/null 2>&1 &&
-		curl -fsS -m 3 -o /dev/null -X POST -H 'Content-Type: application/json' \
+		curl -fsS --connect-timeout 2 -m 3 -o /dev/null -X POST -H 'Content-Type: application/json' \
 			-d "{\"model\": \"$model\", \"input\": [\"ksh\"]}" \
 			"$endpoint/v1/embeddings" 2>/dev/null; then
 		say ""
@@ -554,8 +658,13 @@ fi
 
 if [ -n "$PKG_ROOT" ]; then
 	BIN=$(pick_binary)
+	CONFIG_SRC="$PKG_ROOT/config"
+	SKILLS_SRC="$PKG_ROOT/skills"
 else
 	BIN=$(build)
+	# A source tree carries the same neutral starter config as the dist archive.
+	CONFIG_SRC="$SCRIPT_DIR/packaging/config"
+	SKILLS_SRC="$SCRIPT_DIR/packaging/skills"
 fi
 
 if ! mkdir -p "$PREFIX" 2>/dev/null || ! touch "$PREFIX/.ksh-write-test" 2>/dev/null; then
@@ -600,3 +709,7 @@ else
 	say "external programs on this machine:"
 	"$PREFIX/ksh" doctor || true
 fi
+
+say ""
+say "next: run '$PREFIX/ksh serve' to open the web GUI (the command prints a link with an access token)"
+say "      'ksh serve --http 127.0.0.1:8787' keeps it on this machine alone"

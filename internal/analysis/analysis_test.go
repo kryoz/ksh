@@ -421,15 +421,12 @@ func TestVerdict(t *testing.T) {
 	warning := basePlan()
 	warning.ToolsTokens = 600
 	warning.PromptTokens = 1700
-	onlyInfo := basePlan()
-
 	cases := []struct {
 		name string
 		plan prompt.Plan
 		want string
 	}{
 		{name: "clean plan is ok", plan: basePlan(), want: analysis.VerdictOK},
-		{name: "info only is ok", plan: onlyInfo, want: analysis.VerdictOK},
 		{name: "warn signal warns", plan: warning, want: analysis.VerdictWarn},
 		{name: "block signal blocks", plan: blocking, want: analysis.VerdictBlock},
 		{name: "block wins over warn", plan: func() prompt.Plan {

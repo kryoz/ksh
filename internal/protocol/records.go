@@ -64,6 +64,17 @@ const (
 	CmdSetStyle = "set_style"
 	// CmdSetEffort sets the reasoning effort of the running model for this session.
 	CmdSetEffort = "set_effort"
+	// ConfigScopeProject and ConfigScopeGlobal name the config.json file the
+	// settings panel reads and writes.
+	ConfigScopeProject = "project"
+	ConfigScopeGlobal  = "global"
+
+	// CmdGetConfig reports the settings panel: the editable sections of
+	// config.json, their effective values, vocabularies and live-apply flags.
+	CmdGetConfig = "get_config"
+	// CmdSetConfig writes validated keys of the global or project config.json
+	// and applies live sections of the open project for the project scope.
+	CmdSetConfig = "set_config"
 	// CmdDoctor reports the external programs the harness calls on this machine
 	// and installs the ones it lacks.
 	CmdDoctor = "doctor"
@@ -135,6 +146,14 @@ const (
 	// EventAdvisorNote carries one note the advisor delivered to the main
 	// agent: the client draws it as a reviewer card, not as a user message.
 	EventAdvisorNote = "advisor_note"
+	// EventAdvisorWaiting reports that a task settled turn is held for the
+	// advisor review before the status change: the main agent is idle, so a
+	// client shows the wait instead of reading it as a finished run.
+	EventAdvisorWaiting = "advisor_waiting"
+	// EventSessionChange reports that the agent moved to another session of the
+	// same project, so a client replaces its transcript before the new turn's
+	// output arrives.
+	EventSessionChange = "session_change"
 )
 
 // ResponseType is the discriminator value of a response record.
@@ -231,12 +250,29 @@ type MessagesParams struct {
 	Limit  int `json:"limit,omitempty"`
 }
 
+// Artifact kinds and the wire alias of the session's replayable visual blocks.
+const (
+	ArtifactAdvisor  = provider.ArtifactAdvisor
+	ArtifactActivity = provider.ArtifactActivity
+)
+
+type Artifact = provider.Artifact
+
+// ActivityArtifactData is the payload of ArtifactActivity: the JSONL activity
+// lines of one child call, as they streamed through tool_update.
+type ActivityArtifactData struct {
+	CallID string `json:"call_id"`
+	Stream string `json:"stream"`
+}
+
 // MessagesPage is the answer to CmdGetMessages. Total is the size of the whole
 // history, so a client that paged the tail knows how much sits above it.
+// Artifacts carries the replayable blocks anchored to the messages of this page.
 type MessagesPage struct {
-	Messages []Message `json:"messages"`
-	Total    int       `json:"total"`
-	Offset   int       `json:"offset"`
+	Messages  []Message  `json:"messages"`
+	Artifacts []Artifact `json:"artifacts,omitempty"`
+	Total     int        `json:"total"`
+	Offset    int        `json:"offset"`
 }
 
 // Message is one entry of a snapshot. The alias keeps the provider type the
@@ -269,6 +305,28 @@ type SetEffortParams struct {
 	Effort string `json:"effort"`
 }
 
+// GetConfigParams is the payload of CmdGetConfig. An empty scope asks for the
+// project scope, which is what clients that predate scopes expect.
+type GetConfigParams struct {
+	Scope string `json:"scope,omitempty"`
+}
+
+// ConfigChange is one key of one section sent to CmdSetConfig. Dotted keys
+// name nested objects of config.json, e.g. "truncate.maxChars" in "rtk".
+// A null value removes the key from the targeted scope's config.json.
+type ConfigChange struct {
+	Section string          `json:"section"`
+	Key     string          `json:"key"`
+	Value   json.RawMessage `json:"value"`
+}
+
+// SetConfigParams is the payload of CmdSetConfig. An empty scope targets the
+// project config.json.
+type SetConfigParams struct {
+	Scope   string         `json:"scope,omitempty"`
+	Changes []ConfigChange `json:"changes"`
+}
+
 // RememberParams is the payload of CmdRemember: the whole argument line, which
 // the app parses. The client sends what the user typed and nothing more.
 type RememberParams struct {
@@ -299,7 +357,12 @@ type MemoryReviewParams struct {
 	Tier string `json:"tier,omitempty"`
 	// Target names the record that replaces RecordID, for the supersede action.
 	Target string `json:"target,omitempty"`
-	// Edits are the fields of a record a human rewrote, keyed by the field name
+	// Limit and Offset page the list actions (inbox, search): Limit 0 means
+	// every match, the way the badge and the supersede picker ask. A positive
+	// Limit is capped server-side; Offset counts matches from the start of the
+	// same ordering a full list would have.
+	Limit  int `json:"limit,omitempty"`
+	Offset int `json:"offset,omitempty"`
 	// the detail action sent. The update action reads them.
 	Edits map[string]string `json:"edits,omitempty"`
 }
@@ -347,6 +410,9 @@ type MemoryReviewReport struct {
 	Count  int                `json:"count"`
 	Oldest string             `json:"oldest,omitempty"`
 	Items  []MemoryReviewItem `json:"items,omitempty"`
+	// Total is every match of a paginated list, Count is the page returned;
+	// without a Limit both are the whole list, as with list_sessions.
+	Total int `json:"total,omitempty"`
 	// Stats is the snapshot of the memory, for the state screen.
 	Stats *MemoryStats `json:"stats,omitempty"`
 }
@@ -383,6 +449,16 @@ type AnalyzeParams struct {
 type RunCommandParams struct {
 	Name string `json:"name"`
 	Args string `json:"args,omitempty"`
+}
+
+// ListSessionsParams is the payload of CmdListSessions. Offset and limit page
+// the newest-first list: a limit of zero asks for every session, which is what
+// callers that walk the whole family use. The server caps limit at
+// maxSessionPage, so a page never describes more sessions than the picker
+// needs.
+type ListSessionsParams struct {
+	Offset int `json:"offset,omitempty"`
+	Limit  int `json:"limit,omitempty"`
 }
 
 // ResumeSessionParams is the payload of CmdResumeSession.
@@ -464,6 +540,7 @@ type AdvisorParams struct {
 	Enabled           bool   `json:"enabled,omitempty"`
 	ReasoningEffort   string `json:"reasoningEffort,omitempty"`
 	ReviewInterval    *int   `json:"reviewInterval,omitempty"`
+	BudgetRequests    *int   `json:"budgetRequests,omitempty"`
 	MaxNotesPerUpdate *int   `json:"maxNotesPerUpdate,omitempty"`
 	ImmuneTurns       *int   `json:"immuneTurns,omitempty"`
 	ContinueSeverity  string `json:"continueSeverity,omitempty"`
@@ -475,6 +552,11 @@ type AdvisorNoteData struct {
 	Severity  string `json:"severity"`
 	Note      string `json:"note"`
 	Delivered string `json:"delivered"`
+}
+
+// AdvisorWaitingData is the payload of EventAdvisorWaiting.
+type AdvisorWaitingData struct {
+	Waiting bool `json:"waiting"`
 }
 
 // SkillsParams is the payload of CmdSkills. An empty name asks for the catalog;
@@ -688,6 +770,12 @@ type LogData struct {
 type ProjectChangeData struct {
 	Project     string `json:"project"`
 	Root        string `json:"root"`
+	SessionPath string `json:"session_path"`
+}
+
+// SessionChangeData is the payload of EventSessionChange: the handle of the
+// session the next turn writes to.
+type SessionChangeData struct {
 	SessionPath string `json:"session_path"`
 }
 

@@ -27,12 +27,14 @@ function subHead(text) {
   return event && event.kind === SUB_HEAD ? event : null;
 }
 
-// subInit equips a box with the state of a run: the chips of its calls, the chip
-// row that is open, the tail of a line the stream has not closed.
+// subInit equips a box with the state of a run: the chips of its calls, the ones
+// still running, the open chip row, its working note and the tail of an open line.
 function subInit(box) {
   box.chips = new Map();
+  box.running = new Map();
   box.row = null;
   box.tail = "";
+  box.note = null;
 
   return box;
 }
@@ -78,13 +80,21 @@ function subPaint(box, ev, live) {
   // the child's own share of the model window belongs to the readout beside it.
   if (ev.kind === "ctx") { if (live) showChildCtx(ev); return; }
   if (ev.kind === "call") {
-    box.chips.set(subCallKey(ev), toolChip(ev.call_id, ev.name, ev.args, subRow(box)));
-
+    const key = subCallKey(ev);
+    const prior = box.running.get(key);
+    if (prior) prior.slow(false);
+    const made = toolChip(ev.call_id, ev.name, ev.args, subRow(box));
+    box.chips.set(key, made);
+    box.running.set(key, made);
+    subNote(box, null);
     return;
   }
   if (ev.kind === "result") {
-    const made = box.chips.get(subCallKey(ev));
+    const key = subCallKey(ev);
+    const made = box.chips.get(key);
     if (!made) return;
+    box.running.delete(key);
+    made.slow(false);
     const content = (ev.is_error ? "error: " : "") + (ev.content || "");
     made.done(content, ev.is_error);
     // The stream clips an answer to its own bound and names the true size: the
@@ -99,7 +109,13 @@ function subPaint(box, ev, live) {
   // open one. Only the text of the child closes the row, the way an answer does
   // in the transcript, and the chips pack tight across turns.
   if (ev.kind === "turn") return;
+  if (ev.kind === "note") {
+    subNote(box, ev.text || "", live);
+
+    return;
+  }
   subRow(box, null);
+  subNote(box, null);
   if (ev.kind === "text") {
     const body = mk("div", "body");
     mdRender(body, ev.text || "");
@@ -108,6 +124,26 @@ function subPaint(box, ev, live) {
     return;
   }
   box.appendChild(subLine(ev.text || "", "note"));
+}
+
+// subNote keeps one line of stream state: the progress notes a child sends while
+// it works replace that line instead of stacking up, and real content clears it.
+function subNote(box, text, live) {
+  if (text === null) {
+    if (box.note) box.note.remove();
+    box.note = null;
+
+    return;
+  }
+  const cls = live ? "note live" : "note";
+  if (box.note && box.note.parentNode === box) {
+    box.note.textContent = text;
+    box.note.className = cls;
+
+    return;
+  }
+  box.note = subLine(text, cls);
+  box.appendChild(box.note);
 }
 
 // subLine is one short word of the run: a note of the stream.

@@ -1,6 +1,9 @@
 package anchor
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestHash32 pins XXH32 against vectors produced by the reference hasher.
 // Anchors depend on these values, so a regression here silently renames every
@@ -52,14 +55,11 @@ func TestCanon(t *testing.T) {
 }
 
 func TestCanonTruncatesAtRuneBoundary(t *testing.T) {
-	long := "x" + string(make([]byte, MaxHashSourceBytes))
+	long := strings.Repeat("x", MaxHashSourceBytes+1)
 	got := Canon(long)
 
-	if len(got) > MaxHashSourceBytes {
-		t.Fatalf("Canon length %d exceeds the %d byte cap", len(got), MaxHashSourceBytes)
-	}
-	if got[len(got)-1] == 'x' {
-		t.Fatal("expected the long run of x to be cut")
+	if got != strings.Repeat("x", MaxHashSourceBytes) {
+		t.Fatalf("Canon length %d does not respect the %d byte cap", len(got), MaxHashSourceBytes)
 	}
 
 	multibyte := "é"

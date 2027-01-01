@@ -70,13 +70,17 @@ function sealRunning() {
 }
 
 // A call that runs long breathes: one ticker watches the open chips, so a slow
-// bash command reads as work in progress the way a forming chip reads as the
-// model writing. The bound is the patience of a reader, not a timeout.
+// bash command reads as work in progress. Child chips breathe on the same clock;
+// the bound is patience, not a timeout.
 const slowRunMs = 5000;
 
 function tickSlow() {
   const now = Date.now();
   cards.forEach((made) => made.slow(made.runningSince() > 0 && now - made.runningSince() >= slowRunMs));
+  transcript().querySelectorAll(".sub").forEach((box) => {
+    if (!box.running) return;
+    box.running.forEach((made) => made.slow(now - made.runningSince() >= slowRunMs));
+  });
 }
 
 // dropForming forgets the forming chips of a transcript that is being replaced.

@@ -103,6 +103,24 @@ type Message struct {
 	EntryID string `json:"entry_id,omitempty"`
 }
 
+// Artifact kinds stored beside a session's messages for replay in a client.
+const (
+	ArtifactAdvisor  = "advisor"
+	ArtifactActivity = "activity"
+)
+
+// Artifact is a visual block of a turn that must survive a reload without
+// entering the model's context: an advisor reviewer note or the activity stream
+// of a child run. After names the entry id of the message it follows, or "" for
+// a note that precedes the first message. Data holds the kind's payload, which
+// clients decode from the protocol record of the same name.
+type Artifact struct {
+	Kind  string          `json:"kind"`
+	After string          `json:"after,omitempty"`
+	TS    *time.Time      `json:"ts,omitempty"`
+	Data  json.RawMessage `json:"data"`
+}
+
 // ToolSpec describes one callable tool. Parameters holds a canonical JSON
 // Schema document: its bytes are part of the cached prompt prefix.
 type ToolSpec struct {

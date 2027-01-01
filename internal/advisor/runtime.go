@@ -2,6 +2,7 @@ package advisor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -78,10 +79,11 @@ type Runtime struct {
 	immuneUntil int
 	cards       []string
 	state       string
+	reviewing   bool
 	lastPrompt  int
+	stop        context.CancelFunc
 	dropped     int
 	prevLen     int
-	stop        context.CancelFunc
 	done        chan struct{}
 	wake        chan struct{}
 	stopped     bool
@@ -244,6 +246,38 @@ func (r *Runtime) Stop() {
 	}
 }
 
+// Busy reports whether a delta is queued or a review is in flight.
+func (r *Runtime) Busy() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.stopped && (len(r.pending) > 0 || r.reviewing)
+}
+
+// WaitIdle waits until no delta is queued and no review is in flight. A queued
+// delta that has not reached ReviewInterval is reviewed anyway, so the final
+// turn of a task is never left unreviewed. It returns false when ctx ends first.
+func (r *Runtime) WaitIdle(ctx context.Context) bool {
+	for {
+		if !r.Busy() {
+			return true
+		}
+		r.mu.Lock()
+		pending := len(r.pending) > 0 && !r.reviewing && !r.stopped
+		r.mu.Unlock()
+		if pending {
+			select {
+			case r.wake <- struct{}{}:
+			default:
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 // Status returns the current snapshot of the advisor.
 func (r *Runtime) Status() Status {
 	r.mu.Lock()
@@ -291,8 +325,12 @@ func (r *Runtime) watch(ctx context.Context) {
 			}
 			delta := r.pending
 			r.pending = nil
+			r.reviewing = true
 			r.mu.Unlock()
 			r.review(ctx, delta)
+			r.mu.Lock()
+			r.reviewing = false
+			r.mu.Unlock()
 		}
 	}
 }
@@ -432,6 +470,19 @@ func (r *Runtime) deliver(ctx context.Context, note, severity string) {
 	default:
 		r.holdCard(rendered)
 		delivered = "card"
+	}
+	// Steer and follow_up notes are appended to the parent as user messages and
+	// replay from there; the other deliveries live only in the event stream, so
+	// store them as artifacts for the web client to redraw on reload.
+	if delivered == "tail" || delivered == "card" {
+		data, err := json.Marshal(protocol.AdvisorNoteData{Severity: severity, Note: note, Delivered: delivered})
+		if err != nil {
+			r.parent.Announce(ctx, protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
+		} else if sess := r.parent.Session(); sess != nil {
+			if _, err := sess.AppendArtifact(protocol.ArtifactAdvisor, sess.LastMessageID(), data); err != nil {
+				r.parent.Announce(ctx, protocol.EventLog, protocol.LogData{Level: "error", Message: err.Error()})
+			}
+		}
 	}
 	r.parent.Announce(ctx, protocol.EventAdvisorNote, protocol.AdvisorNoteData{
 		Severity:  severity,

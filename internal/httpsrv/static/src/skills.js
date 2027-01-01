@@ -28,6 +28,11 @@ function drawSkills(body, data) {
     return;
   }
 
+  const hint = document.createElement("p");
+  hint.className = "skills-hint";
+  hint.textContent = "Кнопка «Использовать» вставляет триггер-фразу скилла в поле ввода: модель читает файл скилла по имени, без подбора по описанию.";
+  body.appendChild(hint);
+
   for (const item of items) body.appendChild(skillCard(item));
   const folded = document.createElement("details");
   folded.className = "skills-report";
@@ -71,6 +76,14 @@ function skillCard(item) {
   path.textContent = item.path;
   card.appendChild(path);
 
+  const use = document.createElement("button");
+  use.type = "button";
+  use.className = "skills-use";
+  use.textContent = "Использовать";
+  use.title = "Вставить триггер-фразу скилла в поле ввода";
+  use.onclick = () => insertSkillTrigger(item.name);
+  card.appendChild(use);
+
   let open = null;
   let inflight = null;
   // One read per card: a close and a fast reopen reuse the answer in flight.
@@ -113,6 +126,38 @@ function skillCard(item) {
   };
 
   return card;
+}
+
+// skillTrigger is the deterministic phrase that names one skill: no model
+// picks it, the name is the catalog name, so the prompt note can treat a named
+// skill as a must-read instead of a match by description.
+function skillTrigger(name) {
+  return 'Use the skill "' + name + '": ';
+}
+
+// insertSkillTrigger puts the trigger of one skill into the draft at the caret,
+// closes the panel and leaves the caret after the phrase for the task itself.
+// A draft that already names the skill is left alone: a second pick of the same
+// skill does not stack the phrase.
+function insertSkillTrigger(name) {
+  const input = $("input");
+  // Only an actual trigger counts as a duplicate: a name quoted in passing
+  // in the draft does not block inserting the trigger for it.
+  if (input.value.includes('Use the skill "' + name + '"')) {
+    $("modal").close();
+    input.focus();
+    return;
+  }
+  const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+  const end = input.selectionEnd == null ? start : input.selectionEnd;
+  let phrase = skillTrigger(name);
+  // A caret right after text would glue the phrase onto it.
+  if (start > 0 && !/\s/.test(input.value.charAt(start - 1))) phrase = " " + phrase;
+  input.value = input.value.slice(0, start) + phrase + input.value.slice(end);
+  const pos = start + phrase.length;
+  $("modal").close();
+  input.focus();
+  input.setSelectionRange(pos, pos);
 }
 
 // plainBlock is pre-formatted text in the dialog: a report the server rendered and

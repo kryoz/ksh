@@ -18,10 +18,10 @@ func TestLoadTodoistDefaults(t *testing.T) {
 		t.Fatalf("config = %+v, want the built-in defaults", cfg)
 	}
 	if cfg == child.DefaultConfig().Normalized() {
-		t.Fatal("todoist defaults = research defaults, want the higher task budget")
+		t.Fatal("todoist defaults = research defaults, want the longer task deadline")
 	}
-	if !cfg.Enabled {
-		t.Fatal("enabled = false, want the work role to ship on: a session with a todo list can delegate")
+	if cfg.TimeoutMs != 1200000 {
+		t.Fatalf("timeoutMs = %d, want the 20-minute default", cfg.TimeoutMs)
 	}
 }
 
@@ -30,7 +30,7 @@ func TestLoadTodoistMergesItsOwnSection(t *testing.T) {
 
 	// The research values must not leak into the todoist section: the roles
 	// are configured side by side in one file.
-	path := writeConfig(t, "both", `{"research":{"enabled":true},"todoist":{"enabled":true,"budgetRequests":9}}`)
+	path := writeConfig(t, "both", `{"research":{"enabled":true,"model":"small"},"todoist":{"enabled":true,"model":"fast","reasoningEffort":"medium","timeoutMs":9000}}`)
 
 	cfg, err := LoadTodoist(path)
 	if err != nil {
@@ -39,8 +39,8 @@ func TestLoadTodoistMergesItsOwnSection(t *testing.T) {
 	if !cfg.Enabled {
 		t.Fatal("enabled = false, want the todoist section to switch the role on")
 	}
-	if cfg.BudgetRequests != 9 {
-		t.Fatalf("budgetRequests = %d, want the todoist override", cfg.BudgetRequests)
+	if cfg.Model != "fast" || cfg.ReasoningEffort != "medium" || cfg.TimeoutMs != 9000 {
+		t.Fatalf("todoist config = %+v, want the todoist model, effort and timeout", cfg)
 	}
 }
 

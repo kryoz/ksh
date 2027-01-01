@@ -278,7 +278,8 @@ func (t *MemoryPropose) Name() string {
 func (t *MemoryPropose) Description() string {
 	return "Offer one record to the project memory. It lands in the inbox and a human decides; " +
 		"you cannot write the notes or the core yourself. " +
-		"Write the title, claim, why and impact in Russian, and the impact must say how a future agent acts differently. " +
+		"Write the title, claim, why and impact in Russian, without CJK characters outside code spans; " +
+		"the impact must say how a future agent acts differently. " +
 		"Never put a token, a key or a password in a record: the Gate refuses it."
 }
 

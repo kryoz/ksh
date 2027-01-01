@@ -254,10 +254,10 @@ func TestFixOneRefusesAdminCommands(t *testing.T) {
 func TestFixOneReportsNoCommand(t *testing.T) {
 	t.Parallel()
 
-	status := Status{Req: Requirement{Name: "nano", Consumer: "the editor", Note: "set editor.command"}}
+	status := Status{Req: Requirement{Name: "git", Consumer: "memory: the commit baseline", Note: "install git manually"}}
 	lines, sudo, installed, failed := fixOne(context.Background(), status, nil)
 
-	if len(lines) != 1 || !strings.Contains(lines[0], "set editor.command") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "install git manually") {
 		t.Errorf("lines = %v, want the note", lines)
 	}
 	if len(sudo) != 0 || installed != 0 || failed != 0 {

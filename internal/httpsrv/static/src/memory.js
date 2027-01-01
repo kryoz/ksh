@@ -12,13 +12,22 @@ const memoryTabs = [
   { id: "state", label: "Состояние" },
 ];
 
+// memoryPageSize is how many records one load brings, the same page size as
+// the session picker: the panel opens on a page and the rest come on
+// "Показать ещё", instead of the whole memory.
+const memoryPageSize = 30;
 let memoryTab = "inbox";
 // memoryPane is the pane of the open memory panel, so an inbox arrival can
 // redraw the list the user is looking at. Null when the panel is closed.
 let memoryPane = null;
+// memoryInboxLoaded is how many inbox proposals the open panel has shown,
+// so a memory_inbox arrival reloads the loaded pages instead of dropping
+// the user back to the first page. Reset when the panel opens.
+let memoryInboxLoaded = 0;
 
 function showMemoryReview() {
   openPanel("Память проекта", (body) => {
+    memoryInboxLoaded = 0;
     body.appendChild(memoryTabBar((id) => {
       memoryTab = id;
       showMemoryReview();
@@ -50,14 +59,34 @@ function drawMemoryTab(pane) {
   if (memoryTab === "archive") return drawMemoryNotes(pane, "archive");
   if (memoryTab === "state") return drawMemoryState(pane);
 
-  command("memory_review", { action: "inbox" }).then((r) => {
-    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
-    drawMemoryInbox(pane, r.data);
-    refreshMemoryBadge();
-  });
+  loadMemoryInbox(pane);
 }
 
-// drawMemoryInbox fills the panel with the proposals and their actions.
+// loadMemoryInbox loads the inbox for the panel: the first page on a fresh
+// open, and on a memory_inbox redraw the pages already shown, fetched in
+// memoryPageSize steps so a feed past the server cap comes back whole.
+function loadMemoryInbox(pane) {
+  const want = memoryInboxLoaded > 0 ? memoryInboxLoaded : memoryPageSize;
+  const items = [];
+  let first = null;
+  const step = (offset) => command("memory_review", {
+    action: "inbox", limit: memoryPageSize, offset: offset,
+  }).then((r) => {
+    if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
+    if (!first) first = r.data;
+    items.push(...(r.data.items || []));
+    if (items.length >= want || items.length >= (r.data.total || items.length)) {
+      drawMemoryInbox(pane, Object.assign({}, first, { items: items }));
+      refreshMemoryBadge();
+      return;
+    }
+    return step(items.length);
+  });
+  step(0);
+}
+
+// drawMemoryInbox fills the panel with the first page of proposals and a
+// "Показать ещё" for the rest: the inbox is paged like the notes browser.
 function drawMemoryInbox(body, data) {
   body.textContent = "";
 
@@ -67,9 +96,40 @@ function drawMemoryInbox(body, data) {
 
   if (!data.items || !data.items.length) return;
 
+  const list = document.createElement("div");
+  body.appendChild(list);
   for (const item of data.items) {
-    body.appendChild(memoryCard(item));
+    list.appendChild(memoryCard(item));
   }
+  memoryInboxLoaded = data.items.length;
+  if (data.items.length < (data.total || data.items.length)) {
+    memoryLoadMore(list, (offset) => command("memory_review", {
+      action: "inbox", limit: memoryPageSize, offset: offset,
+    }), memoryCard, data.items.length, data.total || data.items.length, (loaded) => { memoryInboxLoaded = loaded; });
+  }
+}
+
+// memoryLoadMore adds a "Показать ещё" after a list: it fetches the next page
+// at the number already shown and appends it, like the session picker, and
+// drops itself once the loaded count reaches the total. fetchPage takes the
+// offset; onLoaded, when given, tracks the loaded count for a redraw.
+function memoryLoadMore(list, fetchPage, renderItem, loaded, total, onLoaded) {
+  const button = document.createElement("button");
+  button.className = "memory-more";
+  button.textContent = "Показать ещё";
+  button.onclick = () => {
+    button.disabled = true;
+    fetchPage(loaded).then((r) => {
+      if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); button.disabled = false; return; }
+      const page = r.data.items || [];
+      for (const item of page) list.appendChild(renderItem(item));
+      loaded += page.length;
+      if (r.data.total) total = r.data.total;
+      if (onLoaded) onLoaded(loaded);
+      if (loaded >= total) button.remove(); else button.disabled = false;
+    });
+  };
+  list.after(button);
 }
 // The browser keeps its filters between opens: a screen that forgets the query
 // the user typed is a screen that starts over.
@@ -137,19 +197,25 @@ function drawMemoryNotes(pane, tier) {
   const list = document.createElement("div");
   pane.appendChild(list);
 
-  command("memory_review", {
+  const fetchPage = (offset) => command("memory_review", {
     action: "search",
     tier: tier,
     query: memoryFilter.query,
     type: memoryFilter.type,
     staleOnly: tier === "notes" && memoryFilter.staleOnly,
-  }).then((r) => {
+    limit: memoryPageSize,
+    offset: offset,
+  });
+  fetchPage(0).then((r) => {
     if (!r.success) { meta(r.error.code + ": " + r.error.message, "error"); return; }
-    list.textContent = "";
     const head = document.createElement("p");
     head.textContent = r.data.text;
     list.appendChild(head);
     for (const item of r.data.items || []) list.appendChild(memoryNoteCard(item, tier));
+    if ((r.data.items || []).length < (r.data.total || 0)) {
+      memoryLoadMore(list, fetchPage, (item) => memoryNoteCard(item, tier),
+        (r.data.items || []).length, r.data.total || 0);
+    }
   });
 }
 

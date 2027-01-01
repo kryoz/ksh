@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +40,11 @@ var loopbackHosts = map[string]bool{
 	"localhost": true, "127.0.0.1": true, "::1": true, "[::1]": true, "0.0.0.0": true,
 }
 
+// TaskAttachmentReader serves stored ticket files for download.
+type TaskAttachmentReader interface {
+	Attachment(ctx context.Context, id string) (protocol.TaskAttachmentData, error)
+}
+
 // Options configures one HTTP server.
 type Options struct {
 	// Token authenticates every request. An empty token refuses to start.
@@ -51,6 +58,10 @@ type Options struct {
 	// AnyHost answers a request under any host name, which is what a wildcard
 	// bind needs: the name a client types is not known to the server.
 	AnyHost bool
+	// TaskHub carries manager events for all projects to the ?view=tasks board.
+	TaskHub *transport.Hub
+	// Attachments serves the files attached to tickets.
+	Attachments TaskAttachmentReader
 }
 
 // Server serves commands and events for the projects one process runs.
@@ -90,7 +101,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.HandleFunc("GET /events", s.handleEvents)
 	mux.HandleFunc("POST /command", s.handleCommand)
-
+	mux.HandleFunc("GET /task-attachment", s.handleTaskAttachment)
 	return mux
 }
 
@@ -191,6 +202,69 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(indexPage)
 }
 
+// handleTaskAttachment serves one stored ticket file as a download. The bytes
+// are never rendered inline on the page origin, whatever their MIME type is.
+func (s *Server) handleTaskAttachment(w http.ResponseWriter, r *http.Request) {
+	if !s.guard(w, r) {
+		return
+	}
+	if s.opts.Attachments == nil {
+		http.Error(w, "task attachments are not available", http.StatusBadRequest)
+		return
+	}
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		http.Error(w, "attachment id is required", http.StatusBadRequest)
+		return
+	}
+	file, err := s.opts.Attachments.Attachment(r.Context(), id)
+	if err != nil {
+		http.Error(w, "attachment not found", http.StatusNotFound)
+		return
+	}
+	contentType := strings.TrimSpace(file.MIME)
+	if contentType == "" || strings.ContainsAny(contentType, "\r\n") {
+		contentType = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", attachmentDisposition(file.Name))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(file.Data)))
+	_, _ = w.Write(file.Data)
+}
+
+func attachmentDisposition(name string) string {
+	if name == "" {
+		return mime.FormatMediaType("attachment", map[string]string{"filename": "attachment"})
+	}
+	ascii := strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e || r == '"' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, name)
+	var encoded strings.Builder
+	encoded.WriteString("UTF-8''")
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if isAttachmentAttrChar(c) {
+			encoded.WriteByte(c)
+		} else {
+			fmt.Fprintf(&encoded, "%%%02X", c)
+		}
+	}
+	return mime.FormatMediaType("attachment", map[string]string{
+		"filename":  ascii,
+		"filename*": encoded.String(),
+	})
+}
+
+func isAttachmentAttrChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		strings.IndexByte("!#$&+-.^_`|~", c) >= 0
+}
+
 // handleCommand answers one protocol command and writes its response record.
 // Commands run one per request, so a long one (bash, research) never blocks
 // the client that sent it from sending abort.
@@ -257,6 +331,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	if r.URL.Query().Get("view") == "tasks" {
+		s.handleTaskEvents(w, r, flusher)
+		return
+	}
 
 	// The stream speaks for one project, and the root the router answers on is
 	// the name of it: the spelling a client sent is not a name the server keeps.
@@ -312,6 +390,45 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		if lost := agent.Dropped() + sinks.Dropped(); lost > dropped {
 			dropped = lost
 			say(w, flusher, fmt.Sprintf("the stream dropped %d events: reload to resync", lost))
+		}
+	}
+}
+
+// handleTaskEvents streams task_update and task_delete events of every project to the board.
+// Guards, framing, heartbeat and retry are the same as the project stream.
+func (s *Server) handleTaskEvents(w http.ResponseWriter, r *http.Request, flusher http.Flusher) {
+	if s.opts.TaskHub == nil {
+		http.Error(w, "the tasks board is not available", http.StatusBadRequest)
+		return
+	}
+	tasks := s.opts.TaskHub.Subscribe()
+	defer tasks.Close()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	_, _ = io.WriteString(w, "retry: 3000\n\n")
+	flusher.Flush()
+
+	ticker := time.NewTicker(heartbeat)
+	defer ticker.Stop()
+	dropped := int64(0)
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-tasks.Done():
+			return
+		case <-ticker.C:
+			_, _ = io.WriteString(w, ": ping\n\n")
+			flusher.Flush()
+		case event := <-tasks.Events():
+			writeEvent(w, event)
+			flusher.Flush()
+		}
+		if lost := tasks.Dropped(); lost > dropped {
+			dropped = lost
+			say(w, flusher, fmt.Sprintf("the tasks stream dropped %d events: reload to resync", lost))
 		}
 	}
 }

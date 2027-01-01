@@ -226,7 +226,7 @@ function setProject(path) {
     keepProjectInUrl();
     refreshRail();
     listen();
-    startSession("project: " + r.data.root);
+    startSession("project: " + r.data.root, r.data.session_path);
   });
 }
 

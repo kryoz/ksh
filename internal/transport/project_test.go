@@ -146,28 +146,3 @@ func TestServeProjectsUnsupported(t *testing.T) {
 		})
 	}
 }
-
-// TestServeAdvertisesProjectCommands pins the protocol surface: the commands
-// clients can send are the ones get_commands lists.
-func TestServeAdvertisesProjectCommands(t *testing.T) {
-	t.Parallel()
-
-	clientIn, records, _ := startServer(t, nil)
-	send(t, clientIn, `{"id":"1","type":"get_commands"}`)
-
-	for ev := range records {
-		if ev.Response == nil {
-			continue
-		}
-		for _, command := range []string{protocol.CmdListProjects, protocol.CmdSetProject, protocol.CmdForgetProject} {
-			if !strings.Contains(string(ev.Response.Data), command) {
-				t.Fatalf("get_commands = %s, want %q listed", ev.Response.Data, command)
-			}
-		}
-		if !strings.Contains(string(ev.Response.Data), "project") {
-			t.Fatalf("get_commands = %s, want the /project slash command listed", ev.Response.Data)
-		}
-
-		return
-	}
-}

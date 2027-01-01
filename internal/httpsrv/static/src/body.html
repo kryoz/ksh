@@ -1,51 +1,59 @@
 <!-- The header is a bar on a narrow window and a rail on the left of a wide one.
-     The groups are the order of the rail - who the window is on, the tools, the
-     numbers - and on a narrow window they fold back into one wrapping bar. -->
+     The sections after it are the blocks of the rail - the session, the tools, the
+     system prompt - and on a narrow window they fold back into one wrapping bar.
+     The tracker link and the active task card lead the right dock instead. -->
 <header>
   <!-- The first block of the rail is the session: the line of where it runs, and
        under it the three acts upon it - a new one, the list of the ones that
        were, a second window. On a narrow window both lines fold back into the bar. -->
-  <div class="brand">
-    <span class="brand-title">
-      <span class="dot" id="runstate"></span>
-      <button id="projects">Project</button>
-    </span>
-    <span class="brand-marks">
-      <button id="railToggle" class="icon" title="collapse the project rail" aria-label="collapse the project rail"></button>
-      <button id="new" class="icon" title="new session" aria-label="new session"></button>
-      <button id="sessions" class="icon" title="session history" aria-label="session history"></button>
-      <button id="tab" class="icon" title="open a second window on this agent" aria-label="open a second window on this agent"></button>
-    </span>
-  </div>
-  <!-- The tools are two lines of the rail: the sheets the window opens, and under
-       them the marks that look at the work - the changed files, the request and
-       the theme. Under them sits the system prompt pick: the specialization template of
-       the project, next to the style mark that toggles the change scenario. -->
-  <div class="tools">
-    <span class="tools-main">
-      <button id="memoryBtn" class="icon" title="Project memory" aria-label="Project memory"></button>
-      <button id="skillsBtn" class="icon" title="Skills" aria-label="Skills"></button>
-      <button id="advisorBtn" class="icon" title="advisor: off" aria-label="toggle advisor" aria-pressed="false"></button>
-      <button id="approvalBtn" class="icon" title="Calls waiting for your approval"
-              aria-label="Calls waiting for your approval" hidden></button>
-    </span>
-    <span class="tools-aux">
-      <button id="changedBtn" class="icon" title="Changed files" aria-label="Changed files"></button>
-      <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"></button>
-      <button id="theme" class="icon" title="theme" aria-label="theme"></button>
-    </span>
+  <section class="rail-group" aria-label="Session">
+    <span class="rail-label" aria-hidden="true">Session</span>
+    <div class="brand">
+      <span class="brand-title">
+        <span class="dot" id="runstate"></span>
+        <button id="projects">Project</button>
+      </span>
+      <span class="brand-marks">
+        <button id="new" class="icon" title="new session" aria-label="new session"></button>
+        <button id="sessions" class="icon" title="session history" aria-label="session history"></button>
+        <button id="tab" class="icon" title="open a second window on this agent" aria-label="open a second window on this agent"></button>
+      </span>
+    </div>
+  </section>
+  <!-- A tool of the rail is a row: its mark, its name and the count the server
+       reports, so the sheet a mark opens is read and not guessed from a glyph.
+       On a narrow window the name goes and the row is a square of the bar again. -->
+  <section class="rail-group" aria-label="Tools">
+    <span class="rail-label" aria-hidden="true">Tools</span>
+    <div class="tools">
+      <span class="tools-main">
+        <button id="memoryBtn" class="icon" title="Project memory" aria-label="Project memory"><span class="row-label">Memory</span></button>
+        <button id="advisorBtn" class="icon" title="advisor: off" aria-label="toggle advisor" aria-pressed="false"><span class="row-label">Advisor</span><span class="row-state" id="advisorState">off</span></button>
+        <button id="approvalBtn" class="icon" title="Calls waiting for your approval"
+                aria-label="Calls waiting for your approval" hidden><span class="row-label">Approval</span></button>
+      </span>
+      <span class="tools-aux">
+        <button id="changedBtn" class="icon" title="Changed files" aria-label="Changed files"><span class="row-label">Changed files</span></button>
+        <button id="inspector" class="icon" title="inspect the request" aria-label="inspect the request"><span class="row-label">Request</span></button>
+        <button id="settingsBtn" class="icon" title="Settings" aria-label="Settings"><span class="row-label">Settings</span></button>
+      </span>
+    </div>
+  </section>
+  <!-- The system prompt pick closes the tools: the label names the template and the
+       style mark beside the select toggles the change scenario. -->
+  <section class="rail-group" aria-label="Speciality">
     <span class="prompt-pick">
-      <label for="langPick">system prompt</label>
+      <label class="prompt-label" for="langPick">Speciality</label>
       <span class="prompt-pick-row">
         <select id="langPick" aria-label="system prompt template"></select>
         <button id="style" class="icon" title="change style: restrained" aria-label="change style: restrained"></button>
       </span>
     </span>
-  </div>
-  <span class="grow"></span>
+  </section>
   <div class="readout">
     <!-- The model leads the readout: it is the first fact a reader checks, and
          it rides its own line above the rates and the context share. -->
+    <span class="rail-label" aria-hidden="true">Model</span>
     <div id="model">
       <span class="model-row">
         <select id="modelSelect" aria-label="model"></select>
@@ -55,43 +63,119 @@
         <button id="modelSave" class="icon" title="make the selected model the default" aria-label="make the selected model the default"></button>
       </span>
     </div>
-    <span class="state" id="speed" title="token rates"></span>
-    <span class="state" id="ctx" title="context window"></span>
-    <span class="state" id="status">connecting</span>
+    <div class="readout-state">
+      <span class="state" id="speed" title="token rates"></span>
+      <span class="state" id="ctx" title="context window"></span>
+      <span class="state" id="status">connecting</span>
+    </div>
   </div>
+  <span class="grow"></span>
+  <button id="railToggle" class="icon" title="collapse the project rail" aria-label="collapse the project rail"></button>
 </header>
 <div id="splitRail" class="split v" role="separator" aria-orientation="vertical"
      aria-label="project rail" tabindex="0"
      title="Drag to size the project rail, double-click to reset"></div>
 <main>
-  <div id="transcript"></div>
+  <!-- The stream is the transcript and the draft: the draft stays at the foot of
+       the stream column, so the todo dock beside it keeps the full height. -->
+  <div id="stream">
+    <div id="transcript"></div>
+    <div id="splitFoot" class="split h" role="separator" aria-orientation="horizontal"
+         aria-label="input height" tabindex="0"
+         title="Drag to size the input, double-click to reset"></div>
+    <footer>
+      <!-- The composer is one box: the draft on the top, the marks that act on it in a
+           row under the draft. The rows keep one baseline at every height the box is
+           dragged to, and the box carries the focus of the draft. -->
+      <div class="composer">
+        <textarea id="input" placeholder="message, @ files, or /help for commands (Enter sends, Shift+Enter newline)"
+                  aria-label="message" aria-controls="mentions" aria-expanded="false" aria-autocomplete="list"></textarea>
+        <div id="mentions" role="listbox" aria-label="project files" hidden></div>
+        <div class="composer-bar">
+          <button id="attach" class="icon" title="attach an image" aria-label="attach an image"></button>
+          <button id="skillsBtn" class="icon" title="Skills: insert a skill into the draft" aria-label="Skills: insert a skill into the draft"></button>
+          <button id="abort" class="icon" title="stop the running turn" aria-label="stop" hidden></button>
+          <button id="send" class="icon" title="send" aria-label="send"></button>
+        </div>
+      </div>
+      <input type="file" id="image" accept="image/*" multiple hidden>
+    </footer>
+  </div>
   <div id="splitDock" class="split v" role="separator" aria-orientation="vertical"
        aria-label="todo rail" tabindex="0"
        title="Drag to size the todo rail, double-click to reset"></div>
   <aside id="dock">
-    <!-- The handle of the plan: on a narrow window the strip under the header
-         opens the list from it, so the handle is a button; on the desktop the
-         rail is always open and the handle wears the heading. The painting of
-         the plan writes the text of the title into the span. -->
-    <h3>
-      <button id="planToggle" type="button" aria-expanded="false" aria-controls="todo"
-              title="show the plan"><span id="todoTitle">Todo</span></button>
-    </h3>
-    <div id="todo">no plan</div>
+    <!-- The dock leads with the tracker entry and the active task card: the
+         card sits under the link while the task runs, and the plan group below
+         opens under the same rule the left rail puts between its groups. -->
+    <div class="dock-head">
+      <a id="tasksLink" class="tools-link" href="?view=tasks" title="Task pipeline" aria-label="Task pipeline">Task pipeline</a>
+      <button id="taskWidget" class="task-widget" type="button" hidden></button>
+    </div>
+    <div class="dock-plan">
+      <!-- The handle of the plan: on a narrow window the strip under the header
+           opens the list from it, so the handle is a button; on the desktop the
+           rail is always open and the handle wears the heading. The painting of
+           the plan writes the text of the title into the span. -->
+      <h3>
+        <button id="planToggle" type="button" aria-expanded="false" aria-controls="todo"
+                title="show the plan"><span id="todoTitle">Todo</span></button>
+      </h3>
+      <div id="todo">no plan</div>
+    </div>
+    <!-- The theme mark sits at the foot of the dock, at the edge of the window. -->
+    <div class="dock-foot">
+      <button id="theme" class="icon" title="theme" aria-label="theme"></button>
+    </div>
   </aside>
 </main>
-<div id="splitFoot" class="split h" role="separator" aria-orientation="horizontal"
-     aria-label="input height" tabindex="0"
-     title="Drag to size the input, double-click to reset"></div>
-<footer>
-  <textarea id="input" placeholder="message, @ files, or /help for commands (Enter sends, Shift+Enter newline)"
-            aria-controls="mentions" aria-expanded="false" aria-autocomplete="list"></textarea>
-  <div id="mentions" role="listbox" aria-label="project files" hidden></div>
-  <button id="attach" title="attach an image" aria-label="attach an image"></button>
-  <button id="abort" title="stop the running turn" aria-label="stop" hidden></button>
-  <button id="send" title="send" aria-label="send"></button>
-  <input type="file" id="image" accept="image/*" multiple hidden>
-</footer>
+<section id="board" aria-label="Tasks board">
+  <div class="board-head">
+    <div class="board-title">
+      <strong>Задачи</strong>
+      <span id="taskMgrState" class="state">загрузка</span>
+    </div>
+    <div class="board-actions">
+      <span class="pipeline-switch">
+        <span class="pipeline-label">Pipeline</span>
+        <button id="taskMgrOn" type="button">on</button>
+        <button id="taskMgrOff" type="button">off</button>
+        <button id="taskMgrForceOff" type="button" class="danger">force off</button>
+      </span>
+      <button id="boardSettings" type="button" class="icon" title="Settings" aria-label="Settings"></button>
+      <button id="boardBack" type="button" class="icon" title="Закрыть доску и вернуться в проект" aria-label="Закрыть доску и вернуться в проект"></button>
+    </div>
+  </div>
+  <div class="board-controls">
+    <button id="taskCreateBtn" type="button">Создать</button>
+    <label class="board-field" for="taskFilterStatus">Статус
+      <select id="taskFilterStatus"></select>
+    </label>
+    <label class="board-field" for="taskFilterProject">Проект
+      <input id="taskFilterProject" list="taskProjectList" placeholder="канонический корень" autocomplete="off">
+    </label>
+    <datalist id="taskProjectList"></datalist>
+    <button id="taskRefreshBtn" type="button">Обновить</button>
+    <span id="taskConnState" class="state">connecting</span>
+  </div>
+  <div class="board-body">
+    <div class="board-main">
+      <div id="taskList" class="task-list"></div>
+      <div id="taskMore" class="task-pager">
+        <button id="taskPrevBtn" type="button" hidden>Предыдущая</button>
+        <span id="taskPageState" class="state"></span>
+        <button id="taskNextBtn" type="button" hidden>Следующая</button>
+      </div>
+    </div>
+    <aside id="boardLog" aria-label="История изменений">
+      <div class="board-log-head">
+        <strong>История изменений</strong>
+        <button id="taskHistoryClose" type="button" hidden>закрыть историю</button>
+      </div>
+      <div id="taskHistory" class="task-history" aria-live="polite" hidden></div>
+      <div id="boardNotices" role="status" aria-live="polite"></div>
+    </aside>
+</section>
 <dialog id="modal">
   <div class="head">
     <span id="modalTitle"></span>

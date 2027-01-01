@@ -37,9 +37,9 @@ type advisorSection struct {
 	Advisor AdvisorFile `json:"advisor"`
 }
 
-// LoadAdvisor merges the advisor sections of the config files in order over
-// the built-in defaults, then applies the environment overrides.
-func LoadAdvisor(paths ...string) (advisor.Config, error) {
+// LoadAdvisorFiles merges the advisor sections of the config files in order
+// over the built-in defaults, without applying environment overrides.
+func LoadAdvisorFiles(paths ...string) (advisor.Config, error) {
 	merged := advisor.DefaultConfig()
 	for _, path := range paths {
 		file, err := loadAdvisorSection(path)
@@ -48,8 +48,18 @@ func LoadAdvisor(paths ...string) (advisor.Config, error) {
 		}
 		merged = mergeAdvisorConfig(merged, file)
 	}
+	return merged.Normalized(), nil
+}
+
+// LoadAdvisor merges the advisor sections of the config files in order over
+// the built-in defaults, then applies the environment overrides.
+func LoadAdvisor(paths ...string) (advisor.Config, error) {
+	merged, err := LoadAdvisorFiles(paths...)
+	if err != nil {
+		return merged, err
+	}
 	if value := strings.TrimSpace(os.Getenv(EnvAdvisorEnabled)); value != "" {
-		merged.Enabled = truthy(value)
+		merged.Enabled = Truthy(value)
 	}
 	if value := strings.TrimSpace(os.Getenv(EnvAdvisorModel)); value != "" {
 		merged.Model = value
@@ -145,6 +155,11 @@ func WriteAdvisorReviewMode(path, reviewMode string) error {
 // rules again, the way WriteReasoningEffort removes the top-level key.
 func WriteAdvisorReasoningEffort(path, effort string) error {
 	return writeAdvisorKey(path, "reasoningEffort", effort, effort == "")
+}
+
+// WriteAdvisorBudgetRequests stores advisor.budgetRequests in one config file.
+func WriteAdvisorBudgetRequests(path string, budget int) error {
+	return writeAdvisorKey(path, "budgetRequests", budget, false)
 }
 
 // writeAdvisorKey writes one key of the advisor section, keeping every other

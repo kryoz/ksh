@@ -3,12 +3,14 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kryoz/ksh/internal/config"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/tools"
 )
@@ -540,4 +542,91 @@ func TestDispatcherAnswerPermission(t *testing.T) {
 			t.Fatalf("the answer names no request: %v", data)
 		}
 	})
+}
+
+func TestGateAllowAllPersistsForTheProject(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	root := t.TempDir()
+	gate := NewPermissions()
+	gate.root = root
+	emitter := &scriptedEmitter{gate: gate, decision: protocol.DecisionAllowAll}
+	gate.Bind(emitter)
+
+	tool := &fakeTool{name: "write"}
+	args := json.RawMessage(`{"path":"` + filepath.Join(t.TempDir(), "a.txt") + `"}`)
+	for i := 0; i < 2; i++ {
+		if _, err := gate.Decorate(tool).Execute(context.Background(), args, nil); err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	if emitter.count() != 1 {
+		t.Fatalf("asked %d times, want allow_all to answer without asking again", emitter.count())
+	}
+
+	configPath := filepath.Join(root, ".ksh", "config.json")
+	allowAll, err := config.LoadPermissionsAllowAll(configPath)
+	if err != nil || !allowAll {
+		t.Fatalf("stored allowAll = %v, err = %v; want true", allowAll, err)
+	}
+	if _, err := os.Stat(configPath); err != nil {
+		t.Fatalf("the project config was not written: %v", err)
+	}
+
+	reopened := NewPermissionSet().For(root)
+	if !reopened.allowAll {
+		t.Fatal("a fresh gate for the same project did not load allow_all")
+	}
+	if _, err := reopened.Decorate(&fakeTool{name: "write"}).Execute(context.Background(), args, nil); err != nil {
+		t.Fatalf("reopened gate: %v", err)
+	}
+}
+
+func TestGateRejectDirectoryDecision(t *testing.T) {
+	t.Parallel()
+
+	outside := t.TempDir()
+	gate := NewPermissions()
+	gate.root = t.TempDir()
+	emitter := &scriptedEmitter{gate: gate, decision: protocol.DecisionRejectDirectory}
+	gate.Bind(emitter)
+	tool := &fakeTool{name: "write"}
+	gated := gate.Decorate(tool)
+
+	for i := 0; i < 2; i++ {
+		result, err := gated.Execute(context.Background(), json.RawMessage(`{"path":"`+outside+`/f.txt"}`), nil)
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		if result.Content != rejectedResult || !result.IsError {
+			t.Fatalf("call %d: result = %+v, want a refusal", i, result)
+		}
+	}
+	if emitter.count() != 1 {
+		t.Fatalf("asked %d times, want one question for the whole directory", emitter.count())
+	}
+	if tool.ran != 0 {
+		t.Fatalf("tool ran %d times, want the directory rejection to block both", tool.ran)
+	}
+}
+
+func TestPermissionSetDecoratingForAll(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	root := t.TempDir()
+	set := NewPermissionSet()
+	decorate := set.DecoratingForAll(root)
+	gate := set.For(root)
+	emitter := &scriptedEmitter{gate: gate, decision: protocol.DecisionAllowOnce}
+	gate.Bind(emitter)
+
+	tool := &fakeTool{name: "write"}
+	gated := decorate(tool)
+	args := json.RawMessage(`{"path":"` + filepath.Join(root, "a.txt") + `"}`)
+	if _, err := gated.Execute(context.Background(), args, nil); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if emitter.count() != 1 || tool.ran != 1 {
+		t.Fatalf("paranoid mode asked %d times and ran %d times, want 1 and 1", emitter.count(), tool.ran)
+	}
 }

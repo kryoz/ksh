@@ -4,16 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/kryoz/ksh/internal/config"
+	"github.com/kryoz/ksh/internal/core"
+	"github.com/kryoz/ksh/internal/memory"
+	"github.com/kryoz/ksh/internal/protocol"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/kryoz/ksh/internal/config"
-	"github.com/kryoz/ksh/internal/core"
-	"github.com/kryoz/ksh/internal/memory"
-	"github.com/kryoz/ksh/internal/protocol"
 )
 
 // captureStub is the small model of a test: one scripted answer, and the count
@@ -395,6 +396,7 @@ func TestMemoryReviewStaleDecisions(t *testing.T) {
 
 	cfg := memory.DefaultConfig()
 	cfg.Enabled = true
+	cfg.Embeddings.Endpoint = embeddingsStub(t)
 
 	built, err := newMemoryService(root, cfg, nil)
 	if err != nil {
@@ -567,4 +569,38 @@ func TestMemoryForwardingAnnouncesInboxArrivals(t *testing.T) {
 			return
 		}
 	}
+}
+
+// embeddingsStub is a local OpenAI-compatible endpoint so memory tests never
+// depend on a running embeddings service.
+func embeddingsStub(t *testing.T) string {
+	t.Helper()
+
+	type datum struct {
+		Index     int       `json:"index"`
+		Embedding []float32 `json:"embedding"`
+	}
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Input []string `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+
+			return
+		}
+		data := make([]datum, len(request.Input))
+		for i, text := range request.Input {
+			vector := make([]float32, 4)
+			for j := 0; j < len(text); j++ {
+				vector[j%4] += float32(text[j]%13+1) / 100
+			}
+			data[i] = datum{Index: i, Embedding: vector}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	t.Cleanup(endpoint.Close)
+
+	return endpoint.URL
 }

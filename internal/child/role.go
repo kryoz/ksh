@@ -80,7 +80,7 @@ func researchAllows(name string) bool {
 // todoistAllows is the work set: everything but the state the parent owns.
 func todoistAllows(name string) bool {
 	switch name {
-	case "todo", "research":
+	case "todo", "research", "task":
 		return false
 	}
 
@@ -95,6 +95,8 @@ func todoistRefusal(name string) string {
 			"state your progress in the final report instead of touching the list."
 	case "research":
 		return "[E_READONLY] todoist runs are one level deep: this run has no research tool."
+	case "task":
+		return "[E_PARENT_STATE] task status belongs to the task manager: only the task run's main agent may call it."
 	}
 
 	return "[E_READONLY] this tool does not execute in a todoist run."
@@ -112,7 +114,7 @@ func GuidanceHeader(roles ...Role) string {
 	}
 
 	return "Delegated agents: this harness runs child agents on an empty history, one task each. " +
-		"A role that shares this session's prompt prefix costs no extra cache; a role that owns its " +
+		"A role that shares this session's prompt prefix reuses its text; a role that owns its " +
 		"context pays for its own, smaller prompt. The doors are " + doorText + ". " +
 		"Depth is one: a child starts no child. Delegate the work whose reading you do not need to " +
 		"keep in this context, and read a child report as its claim, not as verified work."

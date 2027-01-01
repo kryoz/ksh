@@ -67,6 +67,24 @@ func TestAgentTextRun(t *testing.T) {
 	}
 }
 
+// TestStateProjectRoot checks that get_state carries the full root beside the
+// display name: a client that addresses commands with the name would resolve
+// it against the server working directory and double the last element.
+func TestStateProjectRoot(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "a.txt", "file body\n")
+	agent, _, _ := newAgentWithFile(t, dir, nil, nil)
+	state := agent.State()
+	if state.Project != filepath.Base(dir) {
+		t.Fatalf("State().Project = %q, want the directory name", state.Project)
+	}
+	if state.ProjectRoot != dir {
+		t.Fatalf("State().ProjectRoot = %q, want %q", state.ProjectRoot, dir)
+	}
+}
+
 func TestAgentToolRun(t *testing.T) {
 	t.Parallel()
 
@@ -573,22 +591,79 @@ func TestAgentSetModel(t *testing.T) {
 	}
 }
 
-func TestAgentAbort(t *testing.T) {
+func TestAgentAbortCancelsInFlightStream(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	agent, _, _ := newAgent(t, []([]provider.Event){
-		provider.TextTurn("never", provider.Usage{}),
-	}, nil)
-	cancel()
+	dir := t.TempDir()
+	writeFile(t, dir, "SYSTEM.md", "project system prompt")
+	backend := &gatingProvider{started: make(chan struct{}), release: make(chan struct{})}
+	agent, _ := wireAgent(t, dir, backend, nil, nil)
 
-	if err := agent.Prompt(ctx, "hi"); err != nil {
+	if err := agent.Prompt(context.Background(), "hi"); err != nil {
 		t.Fatalf("Prompt() error = %v", err)
 	}
+	<-backend.started
+	agent.Abort()
+	if !agent.Aborted() {
+		t.Fatal("Aborted() = false right after Abort during a live stream")
+	}
+	close(backend.release)
 	collect(t, agent, protocol.EventAgentSettled)
 
-	if state := agent.State(); state.Running {
-		t.Fatal("State().Running = true after abort")
+	if agent.Running() {
+		t.Fatal("State().Running = true after Abort")
+	}
+	if backend.calls != 1 {
+		t.Fatalf("model calls = %d, want 1: an abort must not start another turn", backend.calls)
+	}
+
+	if err := agent.Prompt(context.Background(), "again"); err != nil {
+		t.Fatalf("second Prompt() error = %v", err)
+	}
+	collect(t, agent, protocol.EventAgentSettled)
+	if agent.Aborted() {
+		t.Fatal("Aborted() = true after a new run started")
+	}
+	if backend.calls != 2 {
+		t.Fatalf("model calls = %d, want 2 after the new prompt", backend.calls)
+	}
+}
+
+func TestAgentAbortCancelsInFlightTool(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, dir, "SYSTEM.md", "project system prompt")
+	call := provider.ToolCall{ID: "c1", Name: "gate", Args: json.RawMessage(`{}`)}
+	unrun := provider.ToolCall{ID: "c2", Name: "gate", Args: json.RawMessage(`{}`)}
+	turn := []provider.Event{
+		{Type: provider.EventToolCall, ToolCall: call},
+		{Type: provider.EventToolCall, ToolCall: unrun},
+		{Type: provider.EventDone, FinishReason: "tool_calls"},
+	}
+	backend := &scriptedProvider{turn: turn}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	gate := gateTool{entered: entered, release: release}
+	agent, sess := wireAgent(t, dir, backend, nil, nil, gate)
+
+	if err := agent.Prompt(context.Background(), "hi"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	<-entered
+	agent.Abort()
+	close(release)
+	collect(t, agent, protocol.EventAgentSettled)
+
+	if !agent.Aborted() {
+		t.Fatal("Aborted() = false after Abort during a live tool call")
+	}
+	messages := sess.Messages()
+	if len(messages) < 4 {
+		t.Fatalf("session messages = %+v, want results for both tool calls", messages)
+	}
+	if !strings.HasPrefix(messages[3].Content, "[aborted: the run was cancelled before this call ran.]") {
+		t.Fatalf("the unrun call got %q, want the aborted result", messages[3].Content)
 	}
 }
 
@@ -952,6 +1027,69 @@ func TestAgentEmptyAnswerAsksAgain(t *testing.T) {
 				t.Fatalf("log messages = %q, want %q", logged, tc.wantLog)
 			}
 		})
+	}
+}
+
+func TestAgentSessionChangeOnRotation(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	fake := provider.NewFake(
+		provider.TextTurn("one", provider.Usage{}),
+		provider.TextTurn("two", provider.Usage{}),
+		provider.TextTurn("three", provider.Usage{}),
+	)
+	agent, first := wireAgent(t, dir, fake, nil, nil)
+
+	if err := agent.Prompt(context.Background(), "first"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	events := collect(t, agent, protocol.EventAgentSettled)
+	if strings.Contains(eventTypes(events), protocol.EventSessionChange) {
+		t.Fatalf("initial session emitted session_change: %s", eventTypes(events))
+	}
+
+	second, err := session.New(filepath.Join(dir, "project.db"), session.KindMain)
+	if err != nil {
+		t.Fatalf("session.New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	if !agent.TrySetProject(core.ProjectParts{
+		Session:  second,
+		Tools:    agent.Tools(),
+		Compiler: agent.Compiler(),
+	}) {
+		t.Fatal("TrySetProject() = false")
+	}
+
+	if err := agent.Prompt(context.Background(), "review request"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	events = collect(t, agent, protocol.EventAgentSettled)
+	if got := eventTypes(events); !strings.Contains(got, protocol.EventSessionChange) {
+		t.Fatalf("rotated session emitted no session_change: %s", got)
+	}
+	var announced string
+	for _, ev := range events {
+		if ev.Type != protocol.EventSessionChange {
+			continue
+		}
+		var data protocol.SessionChangeData
+		if err := json.Unmarshal(ev.Data, &data); err != nil {
+			t.Fatalf("unmarshalling session_change: %v", err)
+		}
+		announced = data.SessionPath
+	}
+	if announced != second.Handle() || announced == first.Handle() {
+		t.Fatalf("session_change path = %q, want %q", announced, second.Handle())
+	}
+
+	if err := agent.Prompt(context.Background(), "third"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	events = collect(t, agent, protocol.EventAgentSettled)
+	if strings.Contains(eventTypes(events), protocol.EventSessionChange) {
+		t.Fatalf("same session emitted session_change twice: %s", eventTypes(events))
 	}
 }
 

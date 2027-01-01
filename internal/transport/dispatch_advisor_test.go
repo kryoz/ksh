@@ -95,24 +95,3 @@ func TestDispatchAdvisorUnsupported(t *testing.T) {
 		t.Fatalf("code = %q, want unsupported", code)
 	}
 }
-
-func TestCommandsIncludeAdvisor(t *testing.T) {
-	d := NewDispatcher(Deps{})
-	data, code, msg := d.Dispatch(context.Background(), protocol.Command{Type: protocol.CmdGetCommands}, nil)
-	if code != "" {
-		t.Fatalf("Dispatch() = %s: %s", code, msg)
-	}
-	raw, _ := json.Marshal(data)
-	var decoded struct {
-		Commands []string `json:"commands"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("unmarshal commands: %v", err)
-	}
-	for _, cmd := range decoded.Commands {
-		if cmd == protocol.CmdAdvisor {
-			return
-		}
-	}
-	t.Fatalf("commands %v missing %q", decoded.Commands, protocol.CmdAdvisor)
-}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/kryoz/ksh/internal/advisor"
 	"github.com/kryoz/ksh/internal/anchor"
@@ -15,6 +16,7 @@ import (
 	"github.com/kryoz/ksh/internal/core"
 	"github.com/kryoz/ksh/internal/lsp"
 	"github.com/kryoz/ksh/internal/mcp"
+	"github.com/kryoz/ksh/internal/memory"
 	"github.com/kryoz/ksh/internal/prompt"
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/rtk"
@@ -79,17 +81,31 @@ type project struct {
 	memory *memoryService
 
 	// The feature configuration the wiring reads once the agent exists.
-	blackholeConfig blackhole.Config
-	researchConfig  child.Config
-	todoistConfig   child.Config
-	advisorConfig   advisor.Config
+	rtkConfig        rtk.Config
+	lspConfig        lsp.Config
+	webConfig        web.Config
+	mcpConfig        mcp.Config
+	memoryConfig     memory.Config
+	skillsConfig     skills.Config
+	blackholeConfig  blackhole.Config
+	researchConfig   child.Config
+	todoistConfig    child.Config
+	advisorConfig    advisor.Config
+	researchModel    provider.Model
+	researchBackend  provider.Provider
+	todoistModel     provider.Model
+	todoistBackend   provider.Provider
+	researchModelErr error
+	todoistModelErr  error
 
 	// The skills of the project: the catalog the prompt lists and the files the
 	// /skills command shows. Read once with the rest of the configuration.
-	skillsSet *skills.Set
-	compactor *blackhole.Feature
-	runner    *child.Runner
-	advisor   *advisor.Runtime
+	skillsSet      *skills.Set
+	compactor      *blackhole.Feature
+	researchRunner atomic.Pointer[child.Runner]
+	researchSource childSource
+	todoistRunner  atomic.Pointer[child.Runner]
+	advisor        *advisor.Runtime
 
 	// decorate is the tool decorator of the options, nil when none was given.
 	// Tools that join the registry after the build go through it as well.
@@ -189,6 +205,8 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	if err != nil {
 		return nil, err
 	}
+	researchModel, researchBackend, researchModelErr := childBackend(catalog, researchConfig)
+	todoistModel, todoistBackend, todoistModelErr := childBackend(catalog, todoistConfig)
 
 	// The specialization profile is configuration too: read once at startup, so one
 	// session carries one system prompt and the cached prefix does not move.
@@ -231,7 +249,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	// join the tool schema and their guidance rides in the tooling layer, so the
 	// tool set of the session has to be settled before the prefix is built. A
 	// server that does not come up is reported at the boundary and left out.
-	mcpServers, err := newMCP(globalDir, projectDir, absRoot, opts.ExtraMCP)
+	mcpServers, mcpConfig, err := newMCP(globalDir, projectDir, absRoot, opts.ExtraMCP)
 	if err != nil {
 		return nil, err
 	}
@@ -298,28 +316,29 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		Stamp:       sess.Stamp(),
 	})
 
-	backend, err := provider.For(model)
+	backend := opts.Provider
+	if backend == nil {
+		backend, err = provider.For(model)
+		if err != nil {
+			_ = sess.Close()
+			return nil, err
+		}
+	}
+
+	servers, lspConfig, err := newServers(globalDir, projectDir, absRoot, env.Environ())
 	if err != nil {
 		_ = sess.Close()
 
 		return nil, err
 	}
 
-	servers, err := newServers(globalDir, projectDir, absRoot, env.Environ())
-	if err != nil {
-		_ = sess.Close()
-
-		return nil, err
-	}
-
-	pages, err := newWeb(globalDir, projectDir)
+	pages, webConfig, err := newWeb(globalDir, projectDir)
 	if err != nil {
 		_ = sess.Close()
 		_ = servers.Close()
 
 		return nil, err
 	}
-
 	anchors := anchor.NewRegistry()
 	checks := &languageChecks{servers: servers}
 
@@ -343,6 +362,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 			tools.NewUndo(absRoot, anchors),
 			tools.NewWrite(absRoot, anchors),
 			todoTool,
+			tools.NewTask(absRoot, opts.TaskControl),
 			tools.NewBash(absRoot, "", 0).WithEnv(env.Environ()).WithRewriter(optimizer.Rewriter()),
 		)...,
 	)
@@ -365,31 +385,43 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 	mcpServers.Register(registry)
 
 	return &project{
-		root:            absRoot,
-		globalDir:       globalDir,
-		projectDir:      projectDir,
-		env:             env.Environ(),
-		catalog:         catalog,
-		model:           model,
-		provider:        backend,
-		compiler:        compiler,
-		tools:           registry,
-		session:         sess,
-		servers:         servers,
-		mcpServers:      mcpServers,
-		checks:          checks,
-		optimizer:       optimizer,
-		reader:          reader,
-		todoTool:        todoTool,
-		blackholeConfig: blackholeConfig,
-		researchConfig:  researchConfig,
-		todoistConfig:   todoistConfig,
-		advisorConfig:   advisorConfig,
-		lang:            primaryLang,
-		style:           promptStyle,
-		memory:          mem,
-		skillsSet:       skillSet,
-		decorate:        decorate,
+		root:             absRoot,
+		globalDir:        globalDir,
+		projectDir:       projectDir,
+		env:              env.Environ(),
+		catalog:          catalog,
+		model:            model,
+		provider:         backend,
+		compiler:         compiler,
+		tools:            registry,
+		session:          sess,
+		servers:          servers,
+		mcpServers:       mcpServers,
+		checks:           checks,
+		optimizer:        optimizer,
+		reader:           reader,
+		todoTool:         todoTool,
+		rtkConfig:        rtkConfig,
+		lspConfig:        lspConfig,
+		webConfig:        webConfig,
+		mcpConfig:        mcpConfig,
+		memoryConfig:     memoryConfig,
+		skillsConfig:     skillsConfig,
+		blackholeConfig:  blackholeConfig,
+		researchConfig:   researchConfig,
+		todoistConfig:    todoistConfig,
+		advisorConfig:    advisorConfig,
+		researchModel:    researchModel,
+		researchBackend:  researchBackend,
+		todoistModel:     todoistModel,
+		todoistBackend:   todoistBackend,
+		researchModelErr: researchModelErr,
+		todoistModelErr:  todoistModelErr,
+		lang:             primaryLang,
+		style:            promptStyle,
+		memory:           mem,
+		skillsSet:        skillSet,
+		decorate:         decorate,
 	}, nil
 }
 
@@ -420,26 +452,44 @@ func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
 	// The child runners ride on the agent they run against, so they are built
 	// after the wiring. The research tool joins the registry the agent already
 	// holds; the todoist reaches the model through the todo tool's run op.
-	childOpts := child.Options{
-		Root:       p.root,
-		GlobalDir:  p.globalDir,
-		ProjectDir: p.projectDir,
-		// A child run's tool results enter its own history, which is the whole of
-		// its context: without the parent's compaction one wide grep costs the run
-		// a hundred kilotokens, and every later request of the run pays for it.
-		Optimize: p.optimizer,
-		Analyze:  analyzer,
+	for _, warning := range []struct {
+		role string
+		err  error
+	}{{"research", p.researchModelErr}, {"todoist", p.todoistModelErr}} {
+		if warning.err != nil {
+			agent.Announce(context.Background(), "log", map[string]string{
+				"level":   "warn",
+				"message": warning.role + ": " + warning.err.Error() + "; using the parent's model",
+			})
+		}
 	}
-	p.runner = child.New(agent, child.ResearchRole(), p.researchConfig, childOpts, nil)
+	for _, warning := range []struct{ role, text string }{
+		{"research", p.researchConfig.Warning},
+		{"todoist", p.todoistConfig.Warning},
+	} {
+		if warning.text != "" {
+			agent.Announce(context.Background(), "log", map[string]string{
+				"level":   "warn",
+				"message": warning.role + ": " + warning.text,
+			})
+		}
+	}
+	researchOpts := p.childOptions(agent, analyzer, p.researchModel, p.researchBackend)
+	p.researchRunner.Store(child.New(agent, child.ResearchRole(), p.researchConfig, researchOpts, nil))
+	p.researchSource = childSource{
+		runner:   &p.researchRunner,
+		disabled: "the research mode is switched off: set research.enabled in config.json",
+		after:    p.captureResearch,
+	}
 	if p.researchConfig.Enabled {
-		p.addTool(tools.NewResearch(childSource{runner: p.runner}))
+		p.addTool(tools.NewResearch(p.researchSource))
 	}
 	// A todoist edits files, so its run gets the post-edit checks the parent's edits get.
-	todoistOpts := childOpts
+	todoistOpts := p.childOptions(agent, analyzer, p.todoistModel, p.todoistBackend)
 	todoistOpts.Notify = p.checks
-	todoist := child.New(agent, child.TodoistRole(), p.todoistConfig, todoistOpts, nil)
+	p.todoistRunner.Store(child.New(agent, child.TodoistRole(), p.todoistConfig, todoistOpts, nil))
 	if p.todoistConfig.Enabled {
-		p.todoTool.WithRunner(childSource{runner: todoist})
+		p.todoTool.WithRunner(childSource{runner: &p.todoistRunner, disabled: "the todoist mode is switched off: set todoist.enabled in config.json"})
 	}
 	if rt, err := p.startAdvisor(agent, analyzer); err != nil {
 		agent.Announce(context.Background(), "log", map[string]string{"level": "warn", "message": "advisor: " + err.Error()})
@@ -454,6 +504,44 @@ func (p *project) wire(agent *core.Agent, analyzer core.Analyzer) {
 // that arrives after the build too.
 func (p *project) addTool(tool tools.Tool) {
 	p.tools.Add(decorateTool(p.decorate, tool))
+}
+
+// childOptions returns the shared runtime wiring of the two child roles.
+func (p *project) childOptions(agent *core.Agent, analyzer core.Analyzer, model provider.Model, backend provider.Provider) child.Options {
+	return child.Options{
+		Root:       p.root,
+		GlobalDir:  p.globalDir,
+		ProjectDir: p.projectDir,
+		Model:      model,
+		Provider:   backend,
+		// A child run's tool results enter its own history, which is the whole of
+		// its context: without the parent's compaction one wide grep costs the run
+		// a hundred kilotokens, and every later request of the run pays for it.
+		Optimize: p.optimizer,
+		Analyze:  analyzer,
+	}
+}
+
+// setResearchRunner swaps the runner of the research role and keeps its tool in
+// the registry in step with the role's enabled switch.
+func (p *project) setResearchRunner(runner *child.Runner) {
+	p.researchRunner.Store(runner)
+	if runner.Config().Enabled {
+		p.addTool(tools.NewResearch(p.researchSource))
+	} else {
+		p.tools.Remove("research")
+	}
+}
+
+// setTodoistRunner swaps the runner of the todoist role and wires or unwires the
+// todo tool's run op with the role's enabled switch.
+func (p *project) setTodoistRunner(runner *child.Runner) {
+	p.todoistRunner.Store(runner)
+	if runner.Config().Enabled {
+		p.todoTool.WithRunner(childSource{runner: &p.todoistRunner, disabled: "the todoist mode is switched off: set todoist.enabled in config.json"})
+	} else {
+		p.todoTool.WithRunner(nil)
+	}
 }
 
 // parts is the agent's view of the project: the pieces a switch swaps together.
@@ -505,16 +593,16 @@ func (p *project) close() error {
 
 // newWeb builds the web layer for the project: the search backend and the page
 // reader, from the merged configuration and the environment overrides.
-func newWeb(globalDir, projectDir string) (*web.Service, error) {
+func newWeb(globalDir, projectDir string) (*web.Service, web.Config, error) {
 	configured, err := config.LoadWeb(
 		filepath.Join(globalDir, "config.json"),
 		filepath.Join(projectDir, "config.json"),
 	)
 	if err != nil {
-		return nil, err
+		return nil, configured, err
 	}
 
-	return web.NewService(configured), nil
+	return web.NewService(configured), configured, nil
 }
 
 // decorateFor asks the decorator factory of the options for the wrapper of one
@@ -560,29 +648,29 @@ func decorateAll(decorate func(tools.Tool) tools.Tool, items ...tools.Tool) []to
 // the project. Servers start lazily on the first check, so this is cheap, and
 // the project environment rides along: a server started long after the build
 // still starts with the keys of the project it belongs to.
-func newServers(globalDir, projectDir, root string, env []string) (*lsp.Manager, error) {
+func newServers(globalDir, projectDir, root string, env []string) (*lsp.Manager, lsp.Config, error) {
 	configured, err := config.LoadLSP(
 		filepath.Join(globalDir, "config.json"),
 		filepath.Join(projectDir, "config.json"),
 	)
 	if err != nil {
-		return nil, err
+		return nil, configured, err
 	}
 
-	return lsp.NewManager(root, configured).WithEnv(env), nil
+	return lsp.NewManager(root, configured).WithEnv(env), configured, nil
 }
 
 // newMCP loads the MCP section and builds the manager of the project. The
 // servers are declared, never discovered: an empty section costs nothing. The
 // overrides of a client are merged last: an editor that names a server with
 // the same name replaces the configured one whole.
-func newMCP(globalDir, projectDir, root string, overrides []MCPServerOverride) (*mcp.Manager, error) {
+func newMCP(globalDir, projectDir, root string, overrides []MCPServerOverride) (*mcp.Manager, mcp.Config, error) {
 	configured, err := config.LoadMCP(
 		filepath.Join(globalDir, "config.json"),
 		filepath.Join(projectDir, "config.json"),
 	)
 	if err != nil {
-		return nil, err
+		return nil, configured, err
 	}
 	for _, override := range overrides {
 		if configured.Servers == nil {
@@ -596,5 +684,24 @@ func newMCP(globalDir, projectDir, root string, overrides []MCPServerOverride) (
 		}
 	}
 
-	return mcp.NewManager(root, configured), nil
+	return mcp.NewManager(root, configured), configured, nil
+}
+
+// childBackend resolves the catalog entry and provider of a role's model. An
+// unknown id is reported at the boundary, never as a failed build: a global
+// setting must not stop projects that never use the role.
+func childBackend(catalog *config.Catalog, cfg child.Config) (provider.Model, provider.Provider, error) {
+	if !cfg.Enabled || cfg.Model == "" {
+		return provider.Model{}, nil, nil
+	}
+	model, ok := catalog.Get(cfg.Model)
+	if !ok {
+		return provider.Model{}, nil, fmt.Errorf("model %q is not in the catalog", cfg.Model)
+	}
+	backend, err := provider.For(model)
+	if err != nil {
+		return provider.Model{}, nil, err
+	}
+
+	return model, backend, nil
 }

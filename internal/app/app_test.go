@@ -3,6 +3,9 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,8 +39,8 @@ func TestAppRunsWithFakeModel(t *testing.T) {
 	// The page reader, the language server checks and the memory tools are on by
 	// default; the search tool needs a configured backend, which the isolated
 	// test home does not provide.
-	if got := application.Agent.Tools().Names(); len(got) != 16 {
-		t.Fatalf("Tools().Names() = %v, want sixteen tools", got)
+	if got := application.Agent.Tools().Names(); len(got) != 17 {
+		t.Fatalf("Tools().Names() = %v, want seventeen tools", got)
 	}
 
 	if err := application.Agent.Prompt(context.Background(), "hello"); err != nil {
@@ -436,13 +439,49 @@ func appendLine(t *testing.T, application *app.App, text string) {
 	}
 }
 
-// isolateGlobalConfig points the home directory at an empty directory, so the
-// tests read only the project they built. Without it a developer's own
-// ~/.ksh joins every configuration merge.
+// isolateGlobalConfig points the home directory at an empty directory with a
+// local embeddings stub, so tests read only the project they built and never
+// reach an external endpoint.
 func isolateGlobalConfig(t *testing.T) {
 	t.Helper()
 
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	type datum struct {
+		Index     int       `json:"index"`
+		Embedding []float32 `json:"embedding"`
+	}
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Input []string `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+
+			return
+		}
+		data := make([]datum, len(request.Input))
+		for i, text := range request.Input {
+			vector := make([]float32, 4)
+			for j := 0; j < len(text); j++ {
+				vector[j%4] += float32(text[j]%13+1) / 100
+			}
+			data[i] = datum{Index: i, Embedding: vector}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	t.Cleanup(endpoint.Close)
+
+	globalDir := filepath.Join(home, ".ksh")
+	if err := os.MkdirAll(globalDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	cfg := fmt.Sprintf(`{"memory":{"embeddings":{"endpoint":%q}}}`, endpoint.URL)
+	if err := os.WriteFile(filepath.Join(globalDir, "config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
 }
 
 func writeProject(t *testing.T, root, modelID string) {
@@ -557,7 +596,7 @@ func TestAppResearchWiring(t *testing.T) {
 	}
 	defer func() { _ = application.Close() }()
 
-	if got := application.Agent.Tools().Names(); len(got) != 17 {
+	if got := application.Agent.Tools().Names(); len(got) != 18 {
 		t.Fatalf("Tools().Names() = %v, want the research tool added", got)
 	}
 
@@ -623,7 +662,7 @@ func TestAppResearchRefusedWhenOff(t *testing.T) {
 func enableResearch(t *testing.T, root string) {
 	t.Helper()
 
-	body := `{"research":{"enabled":true,"budgetRequests":2}}`
+	body := `{"research":{"enabled":true,"timeoutMs":1000}}`
 	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
 		t.Fatalf("writing the research config: %v", err)
 	}
@@ -688,7 +727,7 @@ func TestAppTodoistOffLeavesTheTodoSchemaWhole(t *testing.T) {
 func enableTodoist(t *testing.T, root string) {
 	t.Helper()
 
-	body := `{"todoist":{"enabled":true,"budgetRequests":2}}`
+	body := `{"todoist":{"enabled":true,"timeoutMs":1000}}`
 	if err := os.WriteFile(filepath.Join(root, ".ksh", "config.json"), []byte(body), 0o600); err != nil {
 		t.Fatalf("writing the todoist config: %v", err)
 	}

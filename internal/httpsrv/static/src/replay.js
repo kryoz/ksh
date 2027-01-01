@@ -1,16 +1,20 @@
 // replay draws a snapshot: the history is read, so it is written once, not
 // streamed. Tool calls keep a chip, the same shape as a live run, and the
 // result of a call fills the chip its call opened.
-function replay(messages, offset) {
+function replay(messages, offset, artifacts) {
   transcript().textContent = "";
   closeStream();
   breakStrip();
   full.clear();
+  chipKeys.clear();
   cards.clear();
   dropForming();
   historyTop = offset || 0;
   historyGen++;
-  drawMessages(messages);
+  drawMessages(messages, null, artifacts);
+  // The clear above detached the wait line of a turn still held on the advisor
+  // review: put it back at the tail of the fresh history.
+  restoreAdvisorWaiting();
   // A window that is not the whole history says what it left above the screen
   // and offers the reader the page that holds it.
   showMore(historyTop);
@@ -35,17 +39,66 @@ function parseAdvisory(text) {
   return { severity: m ? m[1] : "nit", note };
 }
 
+// drawAdvisorNote puts one reviewer note on screen as its own block, without
+// the envelope the model was sent.
+function drawAdvisorNote(note, severity, info, into) {
+  const entry = block("advisor", "ADVISOR " + (severity || "nit"), info, into);
+  render(entry.body, note);
+  if (!into && entry.stick) scrollDown();
+  return entry;
+}
+
+// drawArtifact draws a stored visual block of a turn: a note or a child run's
+// activity that must survive a reload without entering the model's history.
+function drawArtifact(art, into) {
+  if (!art || !art.data) return;
+  if (art.kind === "advisor") {
+    const note = art.data.note;
+    if (!note) return;
+    drawAdvisorNote(note, art.data.severity, { ts: art.ts, text: () => note }, into);
+    return;
+  }
+  if (art.kind === "activity") {
+    const stream = String(art.data.stream || "");
+    const head = subHead(stream);
+    if (!head) return;
+    const entry = block("sub", "subagent " + (head.role || "child"), null, into);
+    const box = subInit(mk("div", "sub"));
+    entry.body.appendChild(box);
+    const key = art.data.call_id && chipKeys.get(art.data.call_id);
+    const data = key && full.get(key);
+    if (data) data.live = stream;
+    subFeed(box, stream.endsWith("\n") ? stream : stream + "\n");
+    if (!into && entry.stick) scrollDown();
+  }
+}
+
 // drawMessages lays a page of the history out in the transcript, or in a box the
 // caller names when the page is built above what is already on screen. The chips
 // of the page stack in the strip of that same box, so a page reads as the rows
-// the transcript is made of.
-function drawMessages(messages, into) {
+// the transcript is made of. Artifacts are drawn after the message they follow,
+// once its chips exist, the same order a live run draws them in.
+function drawMessages(messages, into, artifacts) {
+  const byAfter = new Map();
+  (artifacts || []).forEach((art) => {
+    const key = (art && art.after) || "";
+    if (!byAfter.has(key)) byAfter.set(key, []);
+    byAfter.get(key).push(art);
+  });
+  const flush = (key) => {
+    const list = byAfter.get(key);
+    if (!list) return;
+    byAfter.delete(key);
+    list.forEach((art) => drawArtifact(art, into));
+  };
+  flush("");
   messages.forEach((m) => {
     if (m.role === "system") return;
     if (m.role === "tool") {
       const made = cards.get(m.tool_call_id) || toolChip(m.tool_call_id, m.name || "tool", "", strip(into));
       made.done(m.content || "", false);
       cards.delete(m.tool_call_id);
+      flush(m.entry_id || "");
       return;
     }
     const images = m.images || [];
@@ -57,12 +110,11 @@ function drawMessages(messages, into) {
       if (adv) {
         // An advisor note is not the reader's prompt: it gets its own block
         // and shows the note without the envelope the model was sent.
-        const entry = block("advisor", "ADVISOR " + adv.severity, { ts: m.ts, entryId: m.entry_id, text: () => m.content }, into);
-        render(entry.body, adv.note);
-        if (!into && entry.stick) scrollDown();
+        drawAdvisorNote(adv.note, adv.severity,
+          { ts: m.ts, entryId: m.entry_id, text: () => m.content }, into);
       } else {
         const entry = block(m.role, m.role, { ts: m.ts, entryId: m.entry_id, text: () => m.content }, into);
-        // An answer is markdown, a prompt is text: the same split the TUI keeps.
+        // An answer is markdown, a prompt is text.
         if (m.role === "assistant") mdRender(entry.body, m.content);
         else render(entry.body, m.content);
         imageTags(entry.body, images);
@@ -75,5 +127,6 @@ function drawMessages(messages, into) {
     calls.forEach((call) => {
       cards.set(call.id, toolChip(call.id, call.name, call.args, strip(into)));
     });
+    flush(m.entry_id || "");
   });
 }

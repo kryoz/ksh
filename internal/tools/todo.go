@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // TodoEntryKind marks a custom session entry payload as a todo snapshot.
@@ -74,6 +75,7 @@ type TodoStore struct {
 // the run op into delegation: one task, one child agent of the todoist role.
 type Todo struct {
 	store  *TodoStore
+	mu     sync.RWMutex
 	runner Runner
 }
 
@@ -107,10 +109,16 @@ func NewTodo(store *TodoStore) *Todo {
 }
 
 // WithRunner wires delegation: the run op hands one task to a child agent.
-// Nil keeps the tool a pure list manager. It is startup wiring, so the
-// schema it changes never moves inside a running session.
 func (t *Todo) WithRunner(runner Runner) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.runner = runner
+}
+
+func (t *Todo) runnerOf() Runner {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.runner
 }
 
 // Name implements Tool.
@@ -123,13 +131,15 @@ func (t *Todo) Description() string {
 	ops := "init replaces the whole list from list ([{phase, items}]) or flat items; " +
 		"start marks one task in progress; done marks tasks completed; drop marks them abandoned; " +
 		"rm removes tasks or clears a phase; append adds items to a phase, creating it when missing; view prints the list."
-	if t.runner != nil {
+	if t.runnerOf() != nil {
 		ops += " run starts one task on a child agent of the todoist role and returns its report; completion stays with done."
 	}
 
 	return "Track the session todo list: phases of tasks with statuses you update as work progresses. " +
 		"Ops: " + ops + " " +
 		"Tasks are addressed by their exact text, never by an index or an id. " +
+		"Task and phase names allow Latin or Cyrillic letters, digits, spaces and plain ASCII punctuation; " +
+		"CJK and other special characters are rejected. " +
 		"At most one task is in progress: after a change that leaves no active task, the earliest pending one starts. " +
 		"Default to a plan: when the request needs several steps, call todo init with your first response, " +
 		"paired with the next real tool call. " +
@@ -193,11 +203,11 @@ func (t *Todo) Execute(ctx context.Context, args json.RawMessage, emit func(chun
 	}
 
 	current := t.store.Snapshot()
-	input, problem := decodeTodoArgs(args, len(current) > 0, t.runner != nil)
+	runner := t.runnerOf()
+	input, problem := decodeTodoArgs(args, len(current) > 0, runner != nil)
 	if problem != "" {
 		return errorResult(problem), nil
 	}
-
 	if input.Op == todoOpView {
 		// A pure read never normalizes or saves: the list is exactly as it was.
 		return Result{Content: formatTodoSummary(current, nil, true)}, nil
@@ -235,16 +245,16 @@ func (t *Todo) Execute(ctx context.Context, args json.RawMessage, emit func(chun
 		return Result{Content: content}, nil
 	}
 
-	return t.run(ctx, next, content, input.Task[0], emit)
+	return t.run(ctx, runner, next, content, input.Task[0], emit)
 }
 
 // run hands one task to the wired runner and renders the child report under
 // the list summary. The task stays in progress: the parent reads the report
 // and decides between done and another run.
-func (t *Todo) run(ctx context.Context, phases []TodoPhase, summary, task string, emit func(chunk string)) (Result, error) {
+func (t *Todo) run(ctx context.Context, runner Runner, phases []TodoPhase, summary, task string, emit func(chunk string)) (Result, error) {
 	phaseIdx, _, _ := findTodoTask(phases, task)
 
-	out, err := t.runner.Run(ctx, RunRequest{Goal: task, Scope: phases[phaseIdx].Name, Emit: emit})
+	out, err := runner.Run(ctx, RunRequest{Goal: task, Scope: phases[phaseIdx].Name, Emit: emit})
 	if err != nil {
 		return errorResult(formatTodoSummary(phases, []string{"the todoist run failed: " + err.Error()}, false)), nil
 	}
@@ -256,7 +266,7 @@ func (t *Todo) run(ctx context.Context, phases []TodoPhase, summary, task string
 // is wired.
 func (t *Todo) ops() []string {
 	ops := []string{todoOpInit, todoOpStart, todoOpDone, todoOpDrop, todoOpRemove, todoOpAppend, todoOpView}
-	if t.runner != nil {
+	if t.runnerOf() != nil {
 		ops = append(ops, todoOpRun)
 	}
 
@@ -412,6 +422,9 @@ func todoInit(args todoArgs, errs *[]string) []TodoPhase {
 		if name == "" {
 			name = todoDefaultPhase
 		}
+		if problem := todoTextProblem(name); problem != "" {
+			*errs = append(*errs, fmt.Sprintf("phase %q: %s", name, problem))
+		}
 		if seenPhases[name] {
 			*errs = append(*errs, fmt.Sprintf("duplicate phase %q in init list", name))
 		}
@@ -424,7 +437,7 @@ func todoInit(args todoArgs, errs *[]string) []TodoPhase {
 
 		tasks := make([]TodoTask, 0, len(entry.Items))
 		for _, content := range entry.Items {
-			if problem := todoTaskProblem(content); problem != "" {
+			if problem := todoTextProblem(content); problem != "" {
 				*errs = append(*errs, fmt.Sprintf("task %q: %s", content, problem))
 
 				continue
@@ -556,7 +569,7 @@ func todoAppend(phases []TodoPhase, args todoArgs, errs *[]string) []TodoPhase {
 
 	seen := make(map[string]bool, len(args.Items))
 	for _, content := range args.Items {
-		if problem := todoTaskProblem(content); problem != "" {
+		if problem := todoTextProblem(content); problem != "" {
 			*errs = append(*errs, fmt.Sprintf("task %q: %s", content, problem))
 
 			continue
@@ -578,6 +591,10 @@ func todoAppend(phases []TodoPhase, args todoArgs, errs *[]string) []TodoPhase {
 	}
 	phaseIdx, ok := findTodoPhase(phases, name)
 	if !ok {
+		if problem := todoTextProblem(name); problem != "" {
+			*errs = append(*errs, fmt.Sprintf("phase %q: %s", name, problem))
+			return phases
+		}
 		phases = append(phases, TodoPhase{Name: name})
 		phaseIdx = len(phases) - 1
 	}
@@ -587,18 +604,36 @@ func todoAppend(phases []TodoPhase, args todoArgs, errs *[]string) []TodoPhase {
 	return phases
 }
 
-// todoTaskProblem names what makes a task text unusable: the summary the model
-// and the TUI read is one line per task, so a blank or a multi-line text is
-// unaddressable and breaks that format.
-func todoTaskProblem(content string) string {
+// todoTextProblem names what makes a task or phase name unusable: the report
+// clients read is one line per task, and exact-text addressing needs plain
+// characters the model can reproduce without CJK or invisible symbols.
+func todoTextProblem(content string) string {
 	if strings.TrimSpace(content) == "" {
 		return "text is empty"
 	}
 	if strings.ContainsAny(content, "\n\r") {
 		return "text must be one line"
 	}
+	for _, r := range content {
+		if !todoAllowedRune(r) {
+			return fmt.Sprintf("text contains a disallowed character %q: use Latin or Cyrillic letters, digits, spaces and plain ASCII punctuation", r)
+		}
+	}
 
 	return ""
+}
+
+// todoAllowedRune accepts printable ASCII and ordinary Latin/Cyrillic letters. Anything
+// else (CJK scripts, fullwidth forms, symbols, control and format runes) is
+// easy to mistype when the model addresses the task by its exact text.
+func todoAllowedRune(r rune) bool {
+	if r >= 0x20 && r <= 0x7E {
+		return true
+	}
+	if !unicode.IsLetter(r) {
+		return false
+	}
+	return unicode.Is(unicode.Cyrillic, r) || (unicode.Is(unicode.Latin, r) && r <= 0x024F)
 }
 
 // todoTargets returns the task texts an op names: task, else items.

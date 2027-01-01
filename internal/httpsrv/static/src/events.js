@@ -3,6 +3,10 @@
 // closed only by a reload. It is the stream of one project: a server runs many, and
 // a window reads the events of the project it works on.
 let source = null;
+let historyReady = Promise.resolve();
+// eventQueue holds the stream behind a session switch so live deltas cannot be
+// drawn into the old transcript or wiped by the history replay that replaces it.
+let eventQueue = Promise.resolve();
 
 // listen opens the event stream of this window's project and closes the stream of
 // the project it worked on before, so a window follows its own project.
@@ -10,21 +14,33 @@ function listen() {
   if (source) source.close();
   let url = "/events?token=" + encodeURIComponent(token);
   if (projectRoot) url += "&project=" + encodeURIComponent(projectRoot);
-  source = new EventSource(url);
-  source.onopen = () => { $("status").textContent = "connected"; refreshState(); };
-  source.onerror = () => { $("status").textContent = "reconnecting"; closeStream(); };
+  const stream = new EventSource(url);
+  source = stream;
+  stream.onopen = () => { $("status").textContent = "connected"; refreshState(); };
+  stream.onerror = () => { $("status").textContent = "reconnecting"; closeStream(); };
 
   // The server names no SSE record: every event arrives on the default channel
   // and apply dispatches it by the type inside the payload, so the page keeps no
   // copy of the protocol event list to fall out of step with.
-  source.onmessage = (event) => apply(JSON.parse(event.data));
+  stream.onmessage = (event) => {
+    const payload = JSON.parse(event.data);
+    // Wait for any history replay and drop events queued from a stream that a
+    // project switch already closed: they belong to a conversation gone by now.
+    eventQueue = eventQueue.then(() => {
+      if (source !== stream) return;
+      return historyReady.then(() => apply(payload));
+    }).catch((err) => {
+      meta("event failed: " + ((err && err.message) || err), "error");
+    });
+  };
 }
 
 function apply(event) {
-  const data = event.data || {};
+  if (boardMode) { boardApply(event); return; }
   // A structural event must not overtake the deltas that streamed before it: the
   // pending frame is written first, so the transcript keeps the event order.
   if (frame && event.type !== "text_delta" && event.type !== "thinking_delta") flush();
+  const data = event.data || {};
   switch (event.type) {
     case "text_delta":
       if (!pending.text && !pending.thinking) pending.order = "text";
@@ -85,6 +101,7 @@ function apply(event) {
       // A new turn is the model writing again: a chip left forming by the last
       // turn is a call that never ran.
       sealForming();
+      setAdvisorWaiting(false);
       break;
     case "agent_end":
       // The run is over: a call whose arguments never settled never ran, and a
@@ -115,6 +132,10 @@ function apply(event) {
       break;
     case "model_change":
       currentModel = data.model;
+      if ("effort" in data) {
+        currentEffort = data.effort || "";
+        paintEffortSelect();
+      }
       paintModelSelect();
       refreshState();
       break;
@@ -124,6 +145,13 @@ function apply(event) {
       // it addressed, and the address of a window is its own to change.
       showProject(data.project);
       break;
+    case "session_change": {
+      // The agent moved to another session on its own (a task or code review):
+      // show that session's history, including its prompt, before its output.
+      const path = data.session_path || "";
+      if (!path || path === sessionPath) break;
+      return startSession("session: " + path, path);
+    }
     case "memory_inbox":
       // A proposal landed while this window was open: the badge follows the
       // stream, and an inbox the user is looking at redraws itself. Other
@@ -139,12 +167,13 @@ function apply(event) {
       // lands, so the modal opens over whatever the reader was doing.
       showPermission(data);
       break;
+    case "advisor_waiting":
+      setAdvisorWaiting(!!data.waiting);
+      break;
     case "advisor_note":
       // The same block a loaded history draws for a stored note: the live
       // event carries the note plain, without the envelope the model was sent.
-      const entry = block("advisor", "ADVISOR " + data.severity, { text: () => data.note });
-      render(entry.body, data.note);
-      if (entry.stick) scrollDown();
+      drawAdvisorNote(data.note, data.severity, { text: () => data.note });
       break;
     case "permission_settled":
       settlePermission(data);
@@ -158,11 +187,41 @@ function apply(event) {
 // browser is asked for its leave dialog while the agent works. The page cannot
 // write the words of that dialog: the browser owns them, and the page only says
 // that leaving now costs something, and the returnValue assignment is the legacy
-// form a Safari still asks for. An idle window closes without a question.
+// form a Safari still asks for. Moving to the tracker keeps the turn running and
+// the window inside the app, so the leave question belongs to leaving the app.
+let leavingForBoard = false;
+function openBoard(event) {
+  if (event && (event.defaultPrevented || event.button !== 0 ||
+      event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
+  if (event) event.preventDefault();
+  leavingForBoard = true;
+  location.href = boardURL(projectRoot);
+}
 window.addEventListener("beforeunload", (e) => {
-  if (!running) return;
+  if (!running || leavingForBoard) return;
   e.preventDefault();
   e.returnValue = "";
+});
+
+// Some browsers turn Backspace into back-navigation when no text field has
+// focus, so a lost draft focus costs the whole page. Cancel that shortcut and
+// give the key back to the draft.
+const TEXT_INPUT_TYPES = {
+  text: true, search: true, url: true, tel: true, email: true, password: true,
+  number: true, date: true, datetime: true, "datetime-local": true,
+  month: true, time: true, week: true
+};
+function textTarget(el) {
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  if (el.tagName === "TEXTAREA") return true;
+  return el.tagName === "INPUT" && Boolean(TEXT_INPUT_TYPES[el.type]);
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Backspace" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+  if (textTarget(e.target)) return;
+  e.preventDefault();
+  if (!boardMode && !$("modal").open) $("input").focus();
 });
 
 // The news a background tab was keeping is over the moment the reader returns: the
@@ -171,17 +230,22 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) clearUnseen();
 });
 
-loadHistory();
-loadCommands();
-refreshState();
-refreshCtx();
-refreshMemoryBadge();
-refreshChangedBadge();
-listen();
-// A window opened as a new agent goes straight to the project picker: staying on
-// the project of the window that opened it is a second pair of eyes on a session
-// that window is working on, not a new agent.
-if (newWindowParam) startNewWindow();
-setInterval(refreshState, 5000);
-setInterval(refreshChangedBadge, 10000);
-setInterval(tickSlow, 1000);
+$("tasksLink").href = boardURL(projectRoot);
+$("tasksLink").onclick = openBoard;
+if (!boardMode) {
+  historyReady = loadHistory();
+  loadCommands();
+  refreshState();
+  refreshCtx();
+  refreshMemoryBadge();
+  refreshChangedBadge();
+  listen();
+  // A window opened as a new agent goes straight to the project picker: staying on
+  // the project of the window that opened it is a second pair of eyes on a session
+  // that window is working on there, and the address of a window is its own to change.
+  if (newWindowParam) startNewWindow();
+  enterTaskTarget();
+  setInterval(refreshState, 5000);
+  setInterval(refreshChangedBadge, 10000);
+  setInterval(tickSlow, 1000);
+}

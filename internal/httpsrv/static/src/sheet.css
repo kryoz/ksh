@@ -17,6 +17,7 @@
   --wash-answer: rgba(158, 206, 106, .06); --wash-answer-soft: rgba(158, 206, 106, .02);
   --wash-report: rgba(187, 154, 247, .06);
   --wash-quote: rgba(187, 154, 247, .07); --wash-active: rgba(122, 162, 247, .10);
+  --task-active-bg: rgba(122, 162, 247, .11); --task-active-border: rgba(122, 162, 247, .45);
   --strike: rgba(139, 148, 163, .55);
   /* A tool family names the hue of its chip twice: the border of the pill and
      the wash the pill sits on, so a run of calls is filled, not only outlined. */
@@ -50,6 +51,10 @@
      window widens the page and not the line the eye has to follow back. --rail is
      the width the header takes as a left column on a wide window. */
   --measure: 920px; --rail: 240px;
+  /* --sbw is the total gutter the transcript reserves on both edges,
+     measured by syncScrollbarGutter in split.js; 20px is the webkit width
+     on both edges until it runs. */
+  --sbw: 20px;
   /* Semantic aliases over the theme colors above: the tokens a rule reads when
      its meaning is a surface, a border or a state, so a reader of the sheet does
      not have to know which raw name carries the hue. */
@@ -74,6 +79,7 @@ html[data-theme="light"] {
   --wash-answer: rgba(47, 125, 59, .07); --wash-answer-soft: rgba(47, 125, 59, .02);
   --wash-report: rgba(107, 63, 212, .07);
   --wash-quote: rgba(107, 63, 212, .08); --wash-active: rgba(45, 108, 223, .10);
+  --task-active-bg: rgba(45, 108, 223, .07); --task-active-border: rgba(45, 108, 223, .42);
   --strike: rgba(107, 114, 128, .55);
   --chip-term: rgba(47, 125, 59, .28); --chip-read: rgba(13, 111, 138, .28);
   --chip-search: rgba(45, 108, 223, .28); --chip-edit: rgba(107, 63, 212, .28);
@@ -122,16 +128,25 @@ header {
 }
 header .grow { flex: 1; }
 /* The header groups are contents on a bar: the header lays their children out as
-   its own, so one markup serves the bar of a narrow window and the rail below. */
-header .brand, header .tools, header .readout { display: contents; }
+   its own, so one markup serves the bar of a narrow window and the rail below. A
+   section of the rail folds the same way, and its label belongs to the column
+   alone: the bar has no room for a word over every group. */
+header .rail-group, header .brand, header .tools, header .readout { display: contents; }
 header .brand-title, header .brand-marks { display: contents; }
+header .readout-state { display: contents; }
 header .tools-main, header .tools-aux { display: contents; }
+header .rail-label, header .row-label, header .row-state { display: none; }
 header .state { color: var(--dim); font: 12px/1.5 var(--mono); white-space: nowrap; }
 header .state.warn { color: var(--warn); }
 /* The working indicator is a line of the stream, not a mark of the header: the
    braille spinner of the terminal client, the last line of the transcript while
    the agent works and gone when it rests. */
 .spinline { color: var(--warn); padding: 2px 0; }
+/* The advisor wait is the same stream line, in the advisor violet: the main
+   agent is idle, so the wait pulses instead of spinning. */
+.advisor-wait { color: var(--violet); padding: 2px 0; animation: advisorWaitPulse 1.6s ease-in-out infinite; }
+@keyframes advisorWaitPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .advisor-wait { animation: none; } }
 /* The speed readout: the arrow names the direction the tokens move, so the prefill
    and the decode carry their own hue, and the unit stays in the dim of the line. */
 #speed { display: inline-flex; gap: 6px; align-items: baseline; }
@@ -139,37 +154,57 @@ header .state.warn { color: var(--warn); }
 #speed .rate.down { color: var(--ok); }
 #speed .unit { color: var(--dim); }
 main { flex: 1; display: flex; min-height: 0; }
-#transcript { flex: 1; overflow-y: auto; padding: 12px; overflow-anchor: none; }
+/* The stream is the transcript and the draft: the draft rides the foot of the
+   column, so the todo dock beside it keeps the full height of the window. */
+#stream { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* The draft shares the sheet of the transcript: the splitter above it keeps its
+   drag handle, but draws no line until the pointer or the keys find it. */
+#splitFoot::after { background: transparent; }
+#splitFoot:hover::after, #splitFoot.drag::after, #splitFoot:focus-visible::after { background: var(--accent); }
+#transcript { flex: 1; overflow-y: auto; padding: 12px; overflow-anchor: none; scrollbar-gutter: stable; scrollbar-gutter: stable both-edges; }
 /* Every child of the transcript is a piece of the reading column: a block of
    text and the row of chips above it stop at the measure, so a wide window buys
    white space and not a longer line to follow back to. */
 #transcript > * { max-width: var(--measure); margin-inline: auto; }
 /* The dock is a rail the drag sizes: it never goes under 240px, and the drag
    leaves the transcript a reading column of its own. The splitter is its edge. */
-#dock { flex: 0 0 var(--dock); min-width: 240px; padding: 12px; overflow-y: auto; }
+#dock { flex: 0 0 var(--dock); min-width: 240px; padding: 12px; display: flex; flex-direction: column; min-height: 0; }
 button, select, textarea, input[type=file] {
   background: var(--field); color: var(--text); border: 1px solid var(--line);
   border-radius: var(--radius); font: inherit; padding: 4px 8px;
 }
 button:hover { border-color: var(--accent); cursor: pointer; }
 button:active { background: var(--surface-hover); }
-/* The hidden attribute loses to a display rule, and the footer buttons carry
-   display rules of their own: the state rules below say which mark the composer
-   shows, so the attribute has to win here. */
+/* The hidden attribute loses to a display rule, and the marks of the composer
+   carry display rules of their own: the state rules below say which mark the
+   composer shows, so the attribute has to win here. */
 footer button[hidden] { display: none; }
-footer { display: flex; gap: 8px; padding: 10px 12px; background: var(--panel); align-items: flex-end; }
+/* The composer is one box: the draft takes the top and the row of marks the
+   bottom, so the marks keep a baseline of their own at every height the box is
+   dragged to instead of hanging off the foot of the field. The box carries the
+   focus of the draft, and it stops at the reading measure the transcript follows,
+   so the draft starts where the text it answers starts. Both horizontal
+   paddings reserve half the transcript gutter on each side, so the composer
+   stays centered on the same axis as the transcript blocks and its right
+   edge meets theirs whether or not a scrollbar is showing. */
+footer { display: flex; flex: 0 0 auto; padding: 10px 12px; padding-left: calc(12px + var(--sbw) / 2); padding-right: calc(12px + var(--sbw) / 2); background: var(--bg); }
+.composer {
+  position: relative; display: flex; flex-direction: column;
+  flex: 1; min-width: 0; max-width: var(--measure); margin-inline: auto;
+  background: var(--field); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 #input {
-  flex: 1; height: var(--input-h); min-height: 44px; max-height: 70vh;
-  font: 13px/1.5 var(--mono);
-  border-color: var(--dim);
+  height: var(--input-h); min-height: 44px; max-height: 70vh;
+  font: 13px/1.5 var(--mono); padding: 8px 10px; resize: none;
+  background: none; border: none; border-radius: var(--radius) var(--radius) 0 0;
 }
 #input::placeholder { color: var(--text-muted); }
-#input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-color: var(--accent); }
-/* The @ popup floats over the transcript above the draft: it is a window of the
-   box being typed in, so it is anchored to the footer and never pushes it. */
-footer { position: relative; }
+#input:focus-visible { outline: none; }
+/* The @ popup is a window of the box being typed in: it is anchored to that box
+   and never pushes it. */
 #mentions {
-  position: absolute; left: 12px; right: 12px; bottom: 100%; z-index: 6;
+  position: absolute; left: 0; right: 0; bottom: 100%; z-index: 6;
   max-height: 240px; overflow-y: auto; margin: 0 0 4px;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: 0 6px 18px var(--backdrop);
@@ -204,27 +239,31 @@ body.resizing { user-select: none; }
 body.resizing.v { cursor: col-resize; }
 body.resizing.h { cursor: row-resize; }
 body.resizing header, body.resizing #transcript, body.resizing #dock, body.resizing footer { pointer-events: none; }
-/* Send, stop and the attachment mark ride the footer to the right of the box: icon-only
-   button is a square, and its glyph takes the hue of what it does. */
-footer button {
+/* The row of the composer is two groups on one baseline: the marks of the draft on
+   the left, the pair that acts on the turn on the right. A mark is a square ghost
+   whose glyph carries the hue of what it does; the free width between the groups
+   is what keeps them apart, so no mark needs a margin of its own. */
+.composer-bar { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-top: 1px solid var(--line-soft); }
+.composer-bar button {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; padding: 0;
+  flex: 0 0 auto; width: 28px; height: 28px; padding: 0;
+  background: none; border-color: transparent; color: var(--dim);
 }
-footer button svg { width: 15px; height: 15px; }
-/* Send is the primary action of the composer: it takes the accent as its face,
-   so the one button that moves work forward reads apart from the marks beside
-   it. Abort takes its place while a turn runs. */
+.composer-bar button:hover { background: var(--surface-hover); border-color: var(--accent); }
+.composer-bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.composer-bar button svg { width: 16px; height: 16px; }
+/* Send is the primary action of the composer: it takes the accent as its face, so
+   the one button that moves work forward reads apart from the marks beside it.
+   Abort takes its place and the right end of the row while a turn runs. */
+#send, #abort { margin-left: auto; }
 #send { background: var(--accent); border-color: var(--accent); }
 #send svg { color: var(--bg); }
 #send:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 #send:active { background: var(--accent); }
+#skillsBtn:hover svg { color: var(--skill); }
 #abort svg { color: var(--dim); }
 #abort:hover { border-color: var(--err); }
 #abort:hover svg { color: var(--err); }
-/* The marks of the composer keep their column: the attachment stands off from
-   the run controls by a rule, so the pair that acts on the turn reads as one
-   group. */
-#attach { margin-right: 8px; }
 /* A block of the transcript is a passage of one voice, not a framed card: it
    carries a left rule and a wash and drops the box around itself, so a run of
    messages reads as a column of text and the boxes are left to the artifacts -
@@ -254,7 +293,9 @@ footer button svg { width: 15px; height: 15px; }
 .block.meta.error { color: var(--err); }
 /* The line that loads the history above the window is a mark of the transcript
    and not a control of the page: it keeps the quiet face of the meta line until
-   the pointer or the focus finds it. */
+   the pointer or the focus finds it. It sticks to the top of the transcript,
+   so it is there from any scroll position, not only at the absolute top. */
+.block.meta:has(> .more) { position: sticky; top: 0; z-index: 2; background: var(--bg); }
 .block.meta .more { background: none; border-color: transparent; color: inherit; padding: 0; }
 .block.meta .more:hover, .block.meta .more:focus-visible { border-color: var(--accent); color: var(--accent); }
 /* The head of a block is one line over its text: the role, the time the message
@@ -396,6 +437,12 @@ dialog#modal::backdrop { background: var(--backdrop); }
    it sits at the density of a code review and not of the transcript. Every block
    of it is a panel: a head that names the block and its size, the text below. */
 #modal .body { font: 12px/1.5 var(--mono); }
+/* Task forms are for writing, not reviewing: they get a larger dialog and a
+   comfortable sans face instead of the code density of the modal. */
+#modal.form { width: min(760px, 94vw); max-width: min(760px, 94vw); max-height: 88vh; }
+#modal.form .head { padding: 14px 22px; }
+#modal.form .head span { font: 700 18px/1.3 var(--sans); }
+#modal.form .body { padding: 20px 24px 24px; font: 14px/1.6 var(--sans); }
 #modal .panel {
   margin: 8px 0; background: var(--sunken);
   border: 1px solid var(--line-soft); border-radius: var(--radius); overflow: hidden;
@@ -414,7 +461,7 @@ dialog#modal::backdrop { background: var(--backdrop); }
   text-transform: none; letter-spacing: 0; font-style: normal;
 }
 #modal .panel > pre { margin: 0; padding: 8px 10px; background: none; border: none; border-radius: 0; }
-/* Tool text drawn by columns the way the TUI paints a served row: the number and
+/* Tool text drawn by columns: the number and
    the anchor in the gutter, the text after them. A row of a diff takes the hue of
    its marker over the whole row, the way a review tool paints one. */
 #modal .rows { padding: 6px 0; overflow: auto; }
@@ -430,7 +477,7 @@ dialog#modal::backdrop { background: var(--backdrop); }
 #modal .rows .row.add .no { color: var(--ok); }
 #modal .rows .row.del { background: var(--diff-del); }
 #modal .rows .row.del .no { color: var(--err); }
-/* A call that failed: the TUI paints its quiet rows with the hue of the failure,
+/* A call that failed: its quiet rows take the hue of the failure,
    and the modal does the same over the rows the harness served. */
 #modal .rows .row.err { background: var(--fill-err); }
 #modal .rows .row.err .no, #modal .rows .row.err .txt { color: var(--err); }
@@ -441,7 +488,7 @@ dialog#modal::backdrop { background: var(--backdrop); }
   border-bottom: 1px solid var(--line-soft); font-weight: 600;
 }
 /* A failed edit: the head line carries the reason, so it takes the hue of the
-   failure, the way the TUI paints it. */
+   failure. */
 #modal .edit .prose.err { color: var(--err); background: var(--fill-err); }
 /* The model pick of the readout: the model rides one line, the effort pick and
 /* The model pick of the readout: the model rides one line, the effort pick and
@@ -450,16 +497,43 @@ dialog#modal::backdrop { background: var(--backdrop); }
    rail: a long model id clips inside the field, and the title of the pick
    carries it whole. */
 #model { display: inline-flex; flex-direction: column; gap: 2px; align-items: stretch; max-width: 100%; min-width: 0; }
-#model .model-row { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
+#model .model-row { display: inline-flex; gap: 2px; align-items: center; min-width: 0; }
 #model select { flex: 1 1 auto; min-width: 0; max-width: none; font: 12px/1.5 var(--mono); padding: 2px 6px; text-overflow: ellipsis; }
 #model #modelSave { flex: 0 0 auto; }
-/* The advisor settings form: one toggle, two picks and a save, in a column. */
-.advisor-form { display: flex; flex-direction: column; gap: 12px; padding: 12px 0; }
-.advisor-toggle { display: flex; gap: 8px; align-items: center; cursor: pointer; }
-.advisor-field { display: flex; flex-direction: column; gap: 4px; }
-.advisor-field select { font: 12px/1.5 var(--mono); padding: 4px 6px; max-width: 100%; }
-.advisor-error { color: var(--err); }
-.advisor-form button[type="submit"] { align-self: flex-start; }
+/* The settings panel: one collapsible block per config.json section, with a
+   badge that says whether the section applies now or on the next session. */
+.cfg-form { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; }
+.cfg-head { color: var(--dim); font-size: 11px; }
+.cfg-section { border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--sunken); }
+.cfg-summary { display: flex; gap: 8px; align-items: center; padding: 6px 10px; cursor: pointer; list-style: none; }
+.cfg-summary::-webkit-details-marker { display: none; }
+.cfg-name { flex: 1; color: var(--accent); font-weight: 700; }
+.cfg-badge { color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .05em; }
+.cfg-badge.live { color: var(--ok); }
+.cfg-note { padding: 0 10px 6px; color: var(--dim); }
+.cfg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; padding: 6px 10px 10px; }
+.cfg-field { display: flex; flex-direction: column; gap: 3px; }
+.cfg-field.check { flex-direction: row; align-items: center; cursor: pointer; }
+.cfg-label { color: var(--text); }
+.cfg-field select, .cfg-field input[type="number"] {
+  font: 12px/1.5 var(--mono); padding: 4px 6px; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); max-width: 100%;
+}
+.cfg-field select:focus-visible, .cfg-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.cfg-field :disabled { opacity: .5; }
+.cfg-hint { grid-column: 1 / -1; margin-top: -6px; color: var(--dim); font-size: 11px; }
+.cfg-error { color: var(--err); }
+.cfg-actions { display: flex; gap: 8px; padding-top: 6px; }
+.cfg-form button { font: 12px/1.5 var(--mono); padding: 5px 12px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+.cfg-form button:hover { border-color: var(--accent); }
+.cfg-form .cfg-save { color: var(--bg); background: var(--accent); border-color: var(--accent); }
+.cfg-scopes { display: flex; gap: 6px; }
+.cfg-scope.on { color: var(--bg); background: var(--accent); border-color: var(--accent); }
+.cfg-form button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cfg-controls { display: flex; gap: 6px; align-items: center; }
+.cfg-controls > :first-child { min-width: 0; }
+.cfg-reset { flex: none; display: inline-flex; padding: 3px; color: var(--dim); }
+.cfg-reset svg { width: 14px; height: 14px; }
 /* The session picker: one row per session file, the title is its first line and
    the facts line is what a picker shows. The active row is the open session, and
    every row carries the mark that removes it. */
@@ -480,6 +554,8 @@ dialog#modal::backdrop { background: var(--backdrop); }
 .session .kill svg { width: 14px; height: 14px; color: var(--dim); }
 .session .kill:hover { border-color: var(--err); }
 .session .kill:hover svg { color: var(--err); }
+/* The load-more mark of the paged session picker spans the modal body. */
+#modal .body > .more { display: block; width: 100%; margin: 6px 0; }
 /* Walking into a directory is not a destructive act, so its mark keeps the
    plain hue of the row and takes the accent on hover, like the row itself. */
 .session .into { flex: 0 0 auto; width: 30px; padding: 0; }
@@ -496,16 +572,20 @@ dialog#modal::backdrop { background: var(--backdrop); }
 .block.sub .role { color: var(--violet); font-weight: 600; }
 /* The box a run works in: the activity of a child, drawn with the blocks a
    normal run uses - chips of calls, the answer as a document. A reader needs no
-   second grammar for a child. */
+   second grammar for a child. The box grows with the run and leaves scrolling to
+   the transcript or the modal that holds it, so a child has no second scrollbar. */
 .sub {
   display: flex; flex-direction: column; gap: 6px; margin: 6px 0; padding: 8px;
-  max-height: 420px; overflow: auto; background: var(--sunken);
+  background: var(--sunken);
   border-radius: var(--radius); font-size: 13px;
 }
 /* A strip inside a box already sits in the box padding: the transcript inset is
    for a row that stands on its own in the reading column. */
 .sub .strip { margin: 0; padding: 0; }
 .sub .note { color: var(--violet); font-size: 11px; }
+/* The working note of a live child run breathes while the stream is quiet. */
+.sub .note.live { animation: chipBreath 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .sub .note.live { animation: none; } }
 /* The plain panel of a streaming command is a text stream, not a run: it keeps
    the shape the command wrote. */
 .sub.plain { font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
@@ -576,6 +656,14 @@ pre { margin: 6px 0; padding: 8px; font: 13px/1.5 var(--mono); background: var(-
 .body .code pre { margin: 0; border: none; border-radius: 0; }
 .role { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
 summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+/* The dock leads with the tracker entry and the active task card: the head is a
+   column of its own, and the plan group under it opens with the same rule the
+   left rail puts between its groups. */
+#dock .dock-head { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+#dock .dock-head + .dock-plan {
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft);
+}
+#dock .dock-plan { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 #dock h3 {
   display: flex; align-items: baseline; gap: 6px; margin: 0 0 8px;
   color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em;
@@ -591,7 +679,17 @@ summary { cursor: pointer; color: var(--dim); font-size: 12px; }
   text-align: left;
 }
 #dock h3 button:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-#todo { color: var(--text); font-size: 13px; line-height: 1.5; }
+#todo { flex: 1 1 auto; min-height: 0; overflow-y: auto; color: var(--text); font-size: 13px; line-height: 1.5; }
+/* The theme mark sits at the foot of the dock, at the edge of the window, so it
+   stays put while the plan scrolls above it. */
+#dock .dock-foot { margin-top: auto; display: flex; justify-content: flex-end; }
+#dock .dock-foot button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 28px; padding: 0;
+}
+#dock .dock-foot button svg { width: 15px; height: 15px; color: var(--dim); }
+#dock .dock-foot button:hover svg { color: var(--accent); }
+#dock .dock-foot button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 #todo.empty { color: var(--dim); }
 /* The progress bar is the plan in one line: closed tasks over the whole. */
 #todo .progress { height: 3px; margin: 0 0 10px; background: var(--line-soft); border-radius: 999px; overflow: hidden; }
@@ -636,8 +734,12 @@ header button.icon {
   display: inline-flex; align-items: center; justify-content: center;
   width: 30px; height: 26px; padding: 0;
 }
+/* The square above is a display rule and it is stronger than the hidden attribute
+   the page sets: a mark the header does not need right now stays out by name. */
+header button.icon[hidden] { display: none; }
 header button.icon svg { width: 15px; height: 15px; color: var(--dim); }
 header button.icon:hover svg { color: var(--accent); }
+header button.icon:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 /* The advisor mark is the one header button with a pressed state: when the
    watcher runs, the eye takes the accent and sits on the active wash, so an
    enabled advisor reads as on at a glance, not only from the title. */
@@ -660,16 +762,47 @@ header button.icon:hover svg { color: var(--accent); }
    style mark sits on that line beside the select: the two controls of the
    prompt are one group, and the mark keeps its square next to the field. */
 header .prompt-pick { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-header .prompt-pick label {
+header .prompt-pick-row { display: flex; gap: 2px; align-items: center; min-width: 0; }
+header .prompt-pick select { flex: 1 1 auto; width: auto; min-width: 0; }
+header .prompt-pick #style { flex: 0 0 auto; }
+/* The caption of the system prompt pick names a field, not a section that folds
+   away, so it shows on both the rail and the bar; it takes the heading shape of
+   the rail labels. */
+header .prompt-label {
   color: var(--dim); font: 11px/1.5 var(--mono); text-transform: uppercase;
   letter-spacing: .06em;
 }
-header .prompt-pick-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
-header .prompt-pick select { flex: 1 1 auto; width: auto; min-width: 0; }
-header .prompt-pick #style { flex: 0 0 auto; }
+/* The task widget sits under the tracker link of the dock: one compact card with
+   the truncated description and the status, and one click to open the full task. */
+#dock .task-widget {
+  display: flex; flex-direction: column; gap: 4px; align-items: stretch;
+  width: 100%; min-width: 0; padding: 8px 10px; text-align: left;
+  background: var(--sunken); border: 1px solid var(--line); border-left: 3px solid var(--ok);
+  font: 12px/1.45 var(--sans); color: var(--text);
+}
+#dock .task-widget[hidden] { display: none; }
+#dock .task-widget:hover { border-color: var(--accent); }
+#dock .task-widget:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#dock .task-widget[data-status="CODE REVIEW"] { border-left-color: var(--violet); }
+#dock .task-widget[data-status="PENDING"] { border-left-color: var(--warn); }
+#dock .task-widget-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+#dock .task-widget-id {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--dim); font: 11px/1.5 var(--mono);
+}
+#dock .task-widget-status {
+  flex: 0 0 auto; max-width: 100%; min-width: 0; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius);
+  color: var(--accent); font: 11px/1.5 var(--mono); text-transform: uppercase;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#dock .task-widget-text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 @media (max-width: 720px) {
   header .prompt-pick { flex-direction: row; align-items: center; }
   header .prompt-pick select { flex: 0 1 auto; }
+  #dock .task-widget { width: auto; padding: 4px 8px; }
 }
 /* The name of the project is the long, variable part of the button, so it is the
    piece that gives: the branch the button ends with keeps its room and stays read.
@@ -742,7 +875,7 @@ header .prompt-pick #style { flex: 0 0 auto; }
 #attach.has { border-color: var(--accent); }
 #attach.has svg { color: var(--accent); }
 #attach .count {
-  position: absolute; top: -6px; right: -6px; min-width: 15px; padding: 0 3px;
+  position: absolute; top: -4px; right: -4px; min-width: 15px; padding: 0 3px;
   border-radius: 999px; background: var(--accent); color: var(--bg);
   font: 600 10px/15px var(--sans); text-align: center;
 }
@@ -784,6 +917,9 @@ header .prompt-pick #style { flex: 0 0 auto; }
 .memory-search { flex: 1 1 auto; min-width: 0; }
 .memory-stale-filter { font: 400 12px/1 var(--sans); color: var(--dim); display: flex; gap: 4px; align-items: center; }
 .memory-card.stale { border-left-color: var(--warn); }
+.memory-more { font: 500 12px/1 var(--sans); padding: 6px 12px; margin: 8px 0; border-radius: 4px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; }
+.memory-more:hover { border-color: var(--accent); }
+.memory-more:disabled { opacity: .5; cursor: default; }
 /* The consolidation log: one line per change, applied changes in green,
    failed ones in red, so a run reads as a list of outcomes. */
 .consol-log { margin: 8px 0; }
@@ -853,6 +989,12 @@ header .prompt-pick #style { flex: 0 0 auto; }
   margin-top: 4px; word-break: break-all;
 }
 .skills-body { margin-top: 6px; }
+.skills-hint { font: 400 12px/1.5 var(--sans); color: var(--dim); margin: 0 0 4px; }
+.skills-use {
+  margin-top: 8px; font: 500 12px/1 var(--sans); padding: 5px 10px; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer;
+}
+.skills-use:hover { border-color: var(--skill); color: var(--skill); }
 .skills-report { margin-top: 10px; }
 .skills-report summary { font: 500 12px/1 var(--sans); color: var(--dim); cursor: pointer; }
 
@@ -1007,7 +1149,8 @@ header .prompt-pick #style { flex: 0 0 auto; }
   #projects { max-width: 45vw; }
   main { flex-direction: column; }
   #transcript { padding: 8px; }
-  #splitDock, #splitRail { display: none; }
+  footer { padding: 10px 8px; padding-left: calc(8px + var(--sbw) / 2); padding-right: calc(8px + var(--sbw) / 2); }
+  #splitDock, #splitRail, #railToggle { display: none; }
   /* The plan of a narrow window is a strip under the header, not a rail: the
      handle is the whole line, the list is closed until the strip is tapped, and
      the strip rides above the scrolling transcript, so the plan is never lost. */
@@ -1023,7 +1166,27 @@ header .prompt-pick #style { flex: 0 0 auto; }
   #dock.open #todo {
     display: block; max-height: 45vh; overflow-y: auto; padding: 0 10px 8px;
   }
+  /* The head of the dock keeps the tracker entry and the task card on the strip:
+     below the plan handle the list opens into the same column as on a wide
+     window, with the rule of a rail group above the heading. */
+  #dock .dock-head {
+    flex-direction: row; align-items: center; gap: 6px;
+    padding: 6px 8px; min-width: 0; flex: 0 1 auto;
+  }
+  #dock .dock-head #tasksLink { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #dock .dock-head .task-widget { flex: 0 1 200px; min-width: 0; }
+  #dock .dock-head + .dock-plan { margin-top: 0; padding-top: 0; border-top: none; }
+  #dock .dock-plan { flex: 1 1 auto; min-width: 0; }
+  #dock.open .dock-head + .dock-plan { margin-top: 0; padding-top: 6px; border-top: 1px solid var(--line-soft); }
+  /* Closed, the strip is one row: the handle takes the line and the theme mark
+     rides its right end; open, the dock is a column and the mark sits under the
+     plan like on the wide window. */
+  #dock:not(.open) { flex-direction: row; align-items: center; }
+  #dock:not(.open) .dock-foot { margin-top: 0; }
   #modal { max-width: 96vw; max-height: 88vh; }
+  #modal.form .head { padding: 12px 16px; }
+  #modal.form .body { padding: 14px 16px 16px; }
+  #modal.form .task-form textarea { min-height: 180px; }
 }
 
 
@@ -1035,36 +1198,72 @@ header .prompt-pick #style { flex: 0 0 auto; }
   body {
     display: grid;
     grid-template-columns: var(--rail) 5px minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) 5px auto;
-    grid-template-areas: "nav rail main" "nav rail sfoot" "nav rail foot";
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "nav rail main";
     height: 100vh; height: 100dvh;
   }
   header {
-    grid-area: nav; flex-direction: column; align-items: stretch; gap: 10px;
-    padding: 18px 12px 12px; border-bottom: none; border-right: 1px solid var(--line);
+    grid-area: nav; flex-direction: column; align-items: stretch; gap: 12px;
+    padding: 16px 12px 12px; border-bottom: none; border-right: 1px solid var(--line);
+    overflow-y: auto;
   }
-  header .brand, header .tools, header .readout { display: flex; }
+  /* The rail is a column of sections: each one opens with a small label under a
+     rule, so the blocks read as blocks and not as one pile of controls. The label
+     is the heading of the section, never a control of it. */
+  header .rail-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; }
+  header .rail-group + .rail-group {
+    padding-top: 12px; border-top: 1px solid var(--line-soft);
+  }
+  header .rail-label {
+    display: block; color: var(--dim); font: 11px/1.5 var(--mono);
+    text-transform: uppercase; letter-spacing: .06em;
+  }
   /* The session block of the rail is two lines: the project takes the first one
-     whole, the three marks that act on the session sit under it. */
-  /* The session block stands off the top of the rail and off the tools under it:
-     the two blocks of the rail read as two blocks, not as one grid of marks. */
-  header .brand {
-    flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; max-width: 100%;
-    margin: 8px 0 16px;
-  }
+     whole, and the three marks that act on the session fill the one under it, so
+     the row meets both edges of the rail instead of ending in a ragged right. */
+  header .brand { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; max-width: 100%; }
   /* The rail names the run at its foot - the spinner and the status line - so the
      dot by the project is a second copy of that fact: it goes, and the field of
      the project starts at the edge of the rail, not behind it. */
   header .brand .dot { display: none; }
   header .brand-title { display: flex; align-items: center; min-width: 0; max-width: 100%; }
-  header .brand-marks { display: flex; gap: 6px; }
-  /* The tools are two lines too: the sheets the window opens, and the pair that
-     looks at the agent itself - the request and the sheet - under them. */
-  header .tools { flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; max-width: 100%; }
-  header .tools-main, header .tools-aux { display: flex; gap: 6px; }
-  header .readout {
-    flex-direction: column; align-items: flex-start; gap: 4px; margin-top: auto; min-width: 0; max-width: 100%;
+  header .brand-marks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  header .brand-marks button.icon { width: 100%; height: 28px; }
+  /* A tool is a row of the rail: its mark, its name and the count the server
+     reports at the far edge. The rows fill the column, so the name of each sheet
+     stands on screen and the reader is not left guessing a glyph from a tooltip. */
+  header .tools { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; max-width: 100%; }
+  header .tools-main, header .tools-aux { display: flex; flex-direction: column; align-items: stretch; gap: 2px; }
+  header .tools button.icon {
+    width: 100%; height: 28px; padding: 0 8px; gap: 8px; justify-content: flex-start;
+    background: none; border-color: transparent; color: var(--dim);
   }
+  header .tools button.icon:hover { background: var(--wash-active); border-color: var(--accent); }
+  /* The mark is appended to the button by the page, so the row puts it in front of
+     the name with the order of a flex item. */
+  header .tools button.icon svg { order: -1; flex: 0 0 auto; }
+  header .row-label {
+    display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--text); font: 13px/1.4 var(--sans);
+  }
+  header .row-state {
+    display: block; margin-left: auto; color: var(--dim);
+    font: 11px/1.5 var(--mono); text-transform: uppercase; letter-spacing: .04em;
+  }
+  #advisorBtn.on .row-state { color: var(--accent); }
+  /* The count of a row sits at its end, where the badge of a menu entry belongs;
+     the corner badge stays with the squares of the narrow bar. */
+  #memoryBtn .count, #approvalBtn .count, #changedBtn .count { position: static; margin-left: auto; }
+  /* Every field of the rail is one height, so the rows of the column align. */
+  header select { font: 12px/1.5 var(--mono); padding: 2px 6px; height: 28px; min-width: 0; }
+  /* The style mark and the model save mark are the same 28px square as the
+     selects beside them, so every field of the rail shares one height. */
+  header .prompt-pick #style, header #model #modelSave { width: 28px; height: 28px; }
+  header .readout {
+    display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+    padding-top: 12px; border-top: 1px solid var(--line-soft); min-width: 0; max-width: 100%;
+  }
+  header .readout-state { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   /* The model block takes the rail width, so a long model id shrinks inside
      its field instead of sizing the block past the rail. */
   header #model { width: 100%; }
@@ -1074,20 +1273,251 @@ header .prompt-pick #style { flex: 0 0 auto; }
   header .grow { display: none; }
   /* The project is a control of the rail: the bordered field takes the whole first
      line, the name clips, and the tooltip carries the path the clip leaves out. */
-  #projects { flex: 1 1 auto; max-width: 100%; min-width: 0; }
+  #projects { flex: 1 1 auto; max-width: 100%; min-width: 0; height: 30px; padding: 0 8px; }
+  /* The collapse sits at the foot of the rail and takes its whole width. */
+  #railToggle { width: 100%; height: 30px; margin-top: auto; }
   main { grid-area: main; }
   #splitRail { grid-area: rail; margin: 0; }
-  #splitFoot { grid-area: sfoot; margin: 0; }
-  footer { grid-area: foot; }
-  /* The rail folds to a slim column that carries only the toggle: every group
-     of the header steps out, the toggle keeps its place at the top, and the
-     reading column takes the width the rail gave up. */
+  /* The rail folds to a slim column that keeps the toggle, and the reading column
+     takes the width the rail gave up. The tracker and task card stay in the dock. */
   body.rail-off { grid-template-columns: 44px 0 minmax(0, 1fr); }
   body.rail-off #splitRail { display: none; }
   body.rail-off header { padding: 8px 6px; }
-  body.rail-off header .tools, body.rail-off header .readout,
-  body.rail-off header .brand-title { display: none; }
-  body.rail-off header .brand-marks { flex-direction: column; }
-  body.rail-off header .brand-marks button:not(#railToggle) { display: none; }
-  body.rail-off header .brand { margin: 0; }
+  body.rail-off header .rail-group, body.rail-off header .readout { display: none; }
+}
+
+/* The tasks board is the second view of the same page: it takes the whole
+   viewport, while the project client keeps its DOM so switching views does not
+   touch the active conversation. */
+html.board-view header, html.board-view #splitRail, html.board-view main,
+html.board-view #splitFoot, html.board-view footer { display: none; }
+html.board-view body { display: flex; flex-direction: column; }
+#board { display: none; flex: 1; flex-direction: column; min-height: 0; }
+html.board-view #board { display: flex; }
+.tools-link {
+  display: inline-flex; align-items: center; padding: 4px 8px;
+  background: var(--field); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--radius); font: 12px/1.5 var(--sans); text-decoration: none;
+  white-space: nowrap;
+}
+.tools-link:hover { border-color: var(--accent); color: var(--accent); }
+/* Task pipeline leads the right dock: the one entry that leaves the project view.
+   It takes the column width and the accent, and reads as a link of the rail rather
+   than as the loudest button of the window. */
+#tasksLink {
+  display: flex; align-items: center; justify-content: flex-start; gap: 8px;
+  width: 100%; padding: 8px 10px;
+  font: 600 13px/1.3 var(--sans); color: var(--accent); border-color: var(--line);
+}
+#tasksLink:hover { background: var(--wash-active); }
+#tasksLink svg { width: 16px; height: 16px; flex: 0 0 auto; }
+/* A narrow window has no dock column: the link sits in the dock head beside the
+   task card instead of taking a line of its own. The rule sits after the column
+   rule because the two share the id and the later one would win on a phone. */
+@media (max-width: 720px) {
+  #tasksLink { width: auto; padding: 6px 10px; }
+}
+.tools-link:focus-visible, #board button:focus-visible, #board select:focus-visible,
+#board input:focus-visible, #board a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.board-head, .board-controls {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.board-title { display: flex; gap: 12px; align-items: baseline; margin-right: auto; }
+.board-title strong { font-size: 16px; color: var(--accent); }
+.board-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pipeline-switch { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pipeline-label {
+  font: 600 12px/1.5 var(--sans); color: var(--dim);
+  text-transform: uppercase; letter-spacing: .05em; margin-right: 2px;
+}
+.board-actions button.danger { color: var(--err); border-color: var(--line); }
+.board-actions button.on { color: var(--bg); background: var(--ok); border-color: var(--ok); }
+#boardSettings { display: inline-flex; align-items: center; justify-content: center; }
+#boardSettings svg { width: 16px; height: 16px; color: var(--dim); }
+#boardSettings:hover svg { color: var(--accent); }
+/* The close mark is the gear's neighbour: an icon-only button like it. */
+#boardBack { display: inline-flex; align-items: center; justify-content: center; }
+#boardBack svg { width: 16px; height: 16px; color: var(--dim); }
+#boardBack:hover svg { color: var(--accent); }
+.board-head .state, .board-controls .state { color: var(--dim); font: 12px/1.5 var(--mono); }
+.board-field { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--dim); }
+.board-field select, .board-field input { font: 12px/1.5 var(--mono); max-width: 240px; }
+.board-body { flex: 1; display: flex; min-height: 0; }
+.board-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#boardLog {
+  flex: 0 0 360px; width: 360px; min-height: 0;
+  display: flex; flex-direction: column;
+  border-left: 1px solid var(--line); background: var(--bg);
+}
+.board-log-head {
+  display: flex; gap: 8px; align-items: center;
+  padding: 8px 12px; border-bottom: 1px solid var(--line);
+  font: 600 12px/1.5 var(--sans); color: var(--dim);
+}
+.board-log-head strong { color: var(--text); }
+.board-log-head button { margin-left: auto; font: 12px/1.5 var(--mono); padding: 2px 8px; }
+.board-log-head button[hidden] { display: none; }
+#taskHistory { flex: 0 1 auto; max-height: 55%; overflow-y: auto; margin: 8px 12px 0; }
+#taskHistory[hidden] { display: none; }
+#boardNotices { flex: 1; overflow-y: auto; padding: 8px 12px 12px; }
+#boardNotices:empty { display: none; }
+#boardNotices .block.meta { max-width: none; margin: 0 0 4px; font: 11px/1.5 var(--mono); overflow-wrap: anywhere; }
+#taskList { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+#taskMore { padding: 0 14px 12px; display: flex; justify-content: center; align-items: center; gap: 10px; }
+#taskMore button[hidden] { display: none; }
+#taskMore .state { color: var(--dim); font: 12px/1.5 var(--mono); }
+.task-empty { color: var(--dim); font-size: 13px; padding: 12px 0; }
+.task-card {
+  border: 1px solid var(--line); border-left: 3px solid var(--dim); border-radius: var(--radius);
+  background: var(--panel); padding: 10px 12px; max-width: 1100px; width: 100%; margin-inline: auto;
+}
+.task-card[data-status="NEW"] { border-left-color: var(--cyan); }
+.task-card[data-status="IN PROGRESS"],
+.task-card[data-status="CODE REVIEW"] {
+  border-color: var(--task-active-border); background: var(--task-active-bg);
+}
+.task-card[data-status="IN PROGRESS"] { border-left-color: var(--ok); }
+.task-card[data-status="CODE REVIEW"] { border-left-color: var(--violet); }
+.task-card[data-status="IN PROGRESS"] .task-status { color: var(--ok); border-color: var(--ok); }
+.task-card[data-status="CODE REVIEW"] .task-status { color: var(--violet); border-color: var(--violet); }
+.task-card[data-status="PENDING"] { border-left-color: var(--warn); }
+.task-card[data-status="DONE"] { border-left-color: var(--ok); opacity: .82; }
+.task-card[data-status="CANCELED"] { opacity: .72; }
+.task-card.busy { opacity: .6; }
+.task-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font: 12px/1.5 var(--mono); }
+/* .draggable is the canonical mark of a NEW ticket that can be reordered.
+   The grip icon is its visible sign; the card itself is the drag source. */
+.task-card.draggable { border-style: dashed; cursor: grab; }
+.task-card.dragging { cursor: grabbing; opacity: .6; border-color: var(--accent); }
+.task-card.drop-before { box-shadow: 0 -2px 0 var(--accent); }
+.task-card.drop-after { box-shadow: 0 2px 0 var(--accent); }
+.task-head .task-drag-handle {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 1px 5px; color: var(--dim);
+}
+.task-head .task-drag-handle svg { width: 14px; height: 14px; }
+.task-id { color: var(--text); font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
+.task-type, .task-lang, .task-status, .task-style {
+  padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius);
+  color: var(--dim); font-size: 11px; text-transform: uppercase;
+}
+.task-status { color: var(--accent); border-color: var(--accent); }
+.task-style { display: inline-flex; gap: 4px; align-items: center; }
+.task-style svg { width: 13px; height: 13px; flex: 0 0 auto; }
+.task-head .grow { flex: 1; }
+.task-head .task-project-name { font: 700 16px/1.3 var(--sans); color: var(--text); overflow-wrap: anywhere; }
+.task-project { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 0 0 6px; }
+.task-project .root { font: 11px/1.5 var(--mono); color: var(--dim); overflow-wrap: anywhere; flex: 1 1 auto; min-width: 0; }
+.task-project .task-type, .task-project .task-lang, .task-project .task-style, .task-project .task-model { flex: 0 0 auto; }
+/* The third card line is the status workflow; the current stage carries its hue. */
+.task-pipeline { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin: 0 0 6px; }
+.pipeline-step {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 7px; border: 1px solid var(--line-soft); border-radius: 999px;
+  background: var(--sunken); color: var(--dim);
+  font: 10px/1.4 var(--mono); letter-spacing: .03em; text-transform: uppercase;
+}
+.pipeline-step .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); flex: 0 0 auto; }
+.pipeline-step.passed { color: var(--text); border-color: var(--line); }
+.pipeline-step.passed .dot { background: var(--ok); }
+.pipeline-step.current { color: var(--bg); background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.pipeline-step.current .dot { background: var(--bg); }
+.task-card[data-status="IN PROGRESS"] .pipeline-step.current,
+.task-card[data-status="DONE"] .pipeline-step.current { background: var(--ok); border-color: var(--ok); }
+.task-card[data-status="CODE REVIEW"] .pipeline-step.current { background: var(--violet); border-color: var(--violet); }
+.task-card[data-status="PENDING"] .pipeline-step.current { background: var(--warn); border-color: var(--warn); }
+.task-card[data-status="CANCELED"] .pipeline-step.current { background: var(--err); border-color: var(--err); }
+.pipeline-arrow { color: var(--dim); font: 11px/1 var(--mono); }
+.pipeline-arrow.passed { color: var(--ok); }
+.task-desc { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; font: 11px/1.5 var(--mono); color: var(--dim); }
+.task-facts span { overflow-wrap: anywhere; }
+.task-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.task-attach {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--sunken); color: var(--text); text-decoration: none;
+  font: 12px/1.5 var(--mono);
+}
+.task-attach:hover { border-color: var(--accent); }
+.task-attach svg { width: 13px; height: 13px; color: var(--accent); flex: 0 0 auto; }
+.task-attach .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-attach .size { color: var(--dim); flex: 0 0 auto; }
+.task-form .style-toggle {
+  display: inline-flex; align-items: center; gap: 8px; align-self: flex-start;
+  font: 14px/1.6 var(--sans); padding: 8px 12px; width: auto;
+}
+.task-form .style-toggle svg { width: 16px; height: 16px; color: var(--accent); }
+.task-form .style-toggle[aria-pressed="true"] { background: var(--wash-active); border-color: var(--accent); }
+.task-form label.task-check { flex-direction: row; align-items: center; gap: 10px; }
+.task-form label.task-check input[type="checkbox"] { width: auto; flex: 0 0 auto; accent-color: var(--accent); }
+.task-pending {
+  margin-top: 8px; padding: 6px 8px; background: var(--fill-run);
+  border-left: 2px solid var(--warn); border-radius: var(--radius);
+}
+.task-pending .reason { white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-pending .reservation.expired { color: var(--err); }
+.task-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.task-actions button { font: 12px/1.5 var(--mono); padding: 3px 9px; }
+.task-actions .danger { color: var(--err); }
+.task-actions button:disabled { opacity: .5; cursor: default; }
+.task-actions .spacer { flex: 1; }
+.task-history { padding: 6px 8px; background: var(--sunken); border: 1px solid var(--line-soft); }
+.task-history .hist-head { color: var(--accent); font-weight: 700; margin-bottom: 4px; }
+.task-history .hist-row { display: flex; flex-wrap: wrap; gap: 8px; font: 11px/1.5 var(--mono); color: var(--dim); }
+.task-history .hist-row .move { color: var(--text); }
+.task-history .hist-row .reason { color: var(--text); overflow-wrap: anywhere; }
+.task-history .hist-sessions { margin-bottom: 8px; }
+.task-history .hist-sessions-title { color: var(--accent); font-weight: 700; margin-bottom: 4px; }
+.task-history .hist-session { display: block; width: 100%; text-align: left; font: 11px/1.5 var(--mono); padding: 3px 8px; margin-bottom: 4px; overflow-wrap: anywhere; }
+.task-form { display: flex; flex-direction: column; gap: 16px; padding: 0; }
+.task-form label { display: flex; flex-direction: column; gap: 8px; font: 600 14px/1.4 var(--sans); color: var(--text); }
+.task-form select, .task-form textarea, .task-form input {
+  font: 14px/1.6 var(--sans); background: var(--field); color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; width: 100%;
+}
+.task-form select:focus-visible, .task-form textarea:focus-visible, .task-form input:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent);
+}
+.task-form textarea { min-height: 220px; resize: vertical; }
+.task-form .field-error { color: var(--err); font: 13px/1.5 var(--sans); min-height: 0; }
+.task-form .task-attach-form { display: flex; flex-direction: column; gap: 8px; }
+.task-form .task-attach-form .attach-title { font: 600 14px/1.4 var(--sans); color: var(--text); }
+.task-form .task-attach-form input[type="file"] {
+  font: 13px/1.5 var(--mono); padding: 8px; width: 100%;
+}
+.task-form .attach-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.task-form .attach-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 3px 6px 3px 8px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--sunken); font: 12px/1.5 var(--mono);
+}
+.task-form .attach-chip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-form .attach-chip .size { color: var(--dim); }
+.task-form .attach-remove {
+  padding: 0 5px; border: 0; background: transparent; color: var(--dim);
+  font: 14px/1.5 var(--sans); cursor: pointer;
+}
+.task-form .attach-remove:hover { color: var(--err); }
+.task-form .form-error { color: var(--err); font: 13px/1.5 var(--sans); }
+.task-form .form-actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 6px; }
+.task-form .form-actions button { font: 600 14px/1.4 var(--sans); padding: 9px 18px; }
+.task-form button[type="submit"] { color: var(--bg); background: var(--accent); border-color: var(--accent); }
+.task-form button:disabled { opacity: .5; cursor: default; }
+.block.meta.lock-note {
+  color: var(--warn); max-width: var(--measure); padding: 6px 10px;
+  background: var(--fill-run); border-left: 3px solid var(--warn);
+}
+.block.meta.lock-note a { color: var(--warn); text-decoration: underline; margin-left: 8px; }
+
+/* The task info modal is a description and its facts, with no actions of its own. */
+#modal .task-info-facts { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; }
+#modal .task-info-row { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+#modal .task-info-row .key { flex: 0 0 18ch; max-width: 45%; color: var(--dim); }
+#modal .task-info-row .val { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 720px) {
+  .board-body { flex-direction: column; }
+  #boardLog { flex: 0 0 35%; width: auto; border-left: none; border-top: 1px solid var(--line); }
 }

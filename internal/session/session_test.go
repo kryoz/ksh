@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
 	"github.com/kryoz/ksh/internal/session"
 )
@@ -474,6 +475,49 @@ func TestLatestAndListSessions(t *testing.T) {
 	_ = older.Close()
 	_ = newer.Close()
 	_ = child.Close()
+}
+
+func TestListPage(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "project.db")
+	var handles []string
+	for _, content := range []string{"one", "two", "three"} {
+		sess, err := session.New(dbPath, session.KindMain)
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		if _, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: content}); err != nil {
+			t.Fatalf("AppendMessage() error = %v", err)
+		}
+		handles = append(handles, sess.Handle())
+		_ = sess.Close()
+		time.Sleep(2 * time.Millisecond)
+	}
+	page, total, err := session.ListPage(dbPath, "", 0, 2)
+	if err != nil {
+		t.Fatalf("ListPage() error = %v", err)
+	}
+	if total != 3 || len(page) != 2 || page[0].Path != handles[2] || page[1].Path != handles[1] {
+		t.Fatalf("ListPage(0, 2) = %+v, total %d; want the two newest", page, total)
+	}
+	page, total, err = session.ListPage(dbPath, "", 2, 2)
+	if err != nil {
+		t.Fatalf("ListPage(2, 2) error = %v", err)
+	}
+	if total != 3 || len(page) != 1 || page[0].Path != handles[0] {
+		t.Fatalf("ListPage(2, 2) = %+v, total %d; want the oldest alone", page, total)
+	}
+	page, _, err = session.ListPage(dbPath, "", 3, 2)
+	if err != nil || len(page) != 0 {
+		t.Fatalf("ListPage(3, 2) = %+v, %v; want an empty page", page, err)
+	}
+	if _, _, err := session.ListPage(dbPath, "", -1, 2); err == nil {
+		t.Fatal("ListPage(-1, 2) = no error, want a negative offset refused")
+	}
+	all, total, err := session.ListPage(dbPath, "", 0, 0)
+	if err != nil || total != 3 || len(all) != 3 {
+		t.Fatalf("ListPage(0, 0) = %+v, total %d, %v; want the whole family", all, total, err)
+	}
 }
 
 func TestSessionFileAppearsWithFirstEntry(t *testing.T) {
@@ -957,6 +1001,80 @@ func writeLegacyDB(t *testing.T, path string, entries []session.Entry) {
 			entry.ID, entry.Parent, entry.TS.Format(time.RFC3339Nano), entry.Type, entry.Payload); err != nil {
 			t.Fatalf("inserting legacy entry: %v", err)
 		}
+	}
+}
+
+// TestSessionArtifacts guards the blocks stored beside the messages: they come
+// back in append order after a reopen, never enter Messages, and a fork drops
+// the ones past the chosen message.
+func TestSessionArtifacts(t *testing.T) {
+	t.Parallel()
+
+	sess, err := session.New(filepath.Join(t.TempDir(), "project.db"), session.KindMain)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	first, err := sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: "hi"})
+	if err != nil {
+		t.Fatalf("AppendMessage() first: %v", err)
+	}
+	if _, err := sess.Append(session.EntryCustom, json.RawMessage(`{"kind":"todo"}`)); err != nil {
+		t.Fatalf("Append() todo: %v", err)
+	}
+	if got := sess.LastMessageID(); got != first.ID {
+		t.Fatalf("LastMessageID() = %q, want %q", got, first.ID)
+	}
+	adv := json.RawMessage(`{"severity":"nit","note":"review","delivered":"tail"}`)
+	if _, err := sess.AppendArtifact(protocol.ArtifactAdvisor, first.ID, adv); err != nil {
+		t.Fatalf("AppendArtifact() advisor: %v", err)
+	}
+	if _, err := sess.AppendArtifact("unknown", first.ID, adv); err == nil {
+		t.Fatal("AppendArtifact() accepted an unknown kind")
+	}
+	second, err := sess.AppendMessage(provider.Message{Role: provider.RoleAssistant, Content: "answer"})
+	if err != nil {
+		t.Fatalf("AppendMessage() second: %v", err)
+	}
+	act := json.RawMessage(`{"call_id":"c1","stream":"head"}`)
+	if _, err := sess.AppendArtifact(protocol.ArtifactActivity, second.ID, act); err != nil {
+		t.Fatalf("AppendArtifact() activity: %v", err)
+	}
+
+	handle := sess.Handle()
+	arts := sess.Artifacts()
+	if len(arts) != 2 {
+		t.Fatalf("Artifacts() = %+v, want 2", arts)
+	}
+	if arts[0].Kind != protocol.ArtifactAdvisor || arts[0].After != first.ID || string(arts[0].Data) != string(adv) || arts[0].TS == nil {
+		t.Fatalf("advisor artifact = %+v", arts[0])
+	}
+	if arts[1].Kind != protocol.ArtifactActivity || arts[1].After != second.ID || string(arts[1].Data) != string(act) || arts[1].TS == nil {
+		t.Fatalf("activity artifact = %+v", arts[1])
+	}
+	if got := sess.Messages(); len(got) != 2 {
+		t.Fatalf("Messages() = %d, want only the two conversation messages", len(got))
+	}
+
+	reopened, err := session.Open(handle)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+	if got := len(reopened.Artifacts()); got != 2 {
+		t.Fatalf("reopened Artifacts() = %d, want 2", got)
+	}
+
+	removed, err := reopened.TruncateTo(second.ID)
+	if err != nil {
+		t.Fatalf("TruncateTo() error = %v", err)
+	}
+	if removed == 0 {
+		t.Fatal("TruncateTo() removed nothing")
+	}
+	if got := reopened.Artifacts(); len(got) != 1 || got[0].Kind != protocol.ArtifactAdvisor {
+		t.Fatalf("Artifacts() after fork = %+v, want only the advisor note before the fork", got)
 	}
 }
 

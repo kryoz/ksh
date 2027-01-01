@@ -3,7 +3,7 @@
 let modalKey = null;
 
 // EDIT_TOOLS are the calls whose result is a status prose plus a served diff: the
-// modal draws the result as the diff the harness served, the way the TUI does.
+// modal draws the result as the diff the harness served.
 const EDIT_TOOLS = {
   write: true,
   edit: true,
@@ -24,7 +24,7 @@ function openDetail(key) {
   modalKey = key;
   // The tools of the session picker belong to that view alone.
   $("sessionsDeleteAll").hidden = true;
-  $("modal").classList.remove("wide");
+  $("modal").classList.remove("wide", "form");
   buildModal();
   $("modal").showModal();
 }
@@ -35,6 +35,7 @@ function openPanel(title, build, opts) {
   $("sessionsDeleteAll").hidden = true;
   $("modalTitle").textContent = title;
   $("modal").classList.toggle("wide", !!(opts && opts.wide));
+  $("modal").classList.toggle("form", !!(opts && opts.form));
 
   const body = $("modalBody");
   body.textContent = "";
@@ -123,7 +124,7 @@ function textNode(text) {
   return pre;
 }
 
-// rowsBox draws tool text the way the TUI paints it: a row the harness served
+// rowsBox draws tool text by columns: a row the harness served
 // gets its number and its anchor in the gutter, and a row of a diff takes the
 // hue of its marker. Text the harness never served prints whole, with no gutter.
 function rowsBox(text, isErr) {
@@ -152,7 +153,7 @@ function rowBox(line, width, isErr) {
     return el;
   }
   // A row of a diff keeps the hue of its marker; a row of a call that failed
-  // takes the hue of the failure, the way the TUI colors a failed edit.
+  // takes the hue of the failure.
   const kind = row.marker === "+" ? " add" : row.marker === "-" ? " del"
     : isErr ? " err" : "";
   el.className = "row" + kind;
@@ -205,8 +206,8 @@ function numberWidth(lines) {
 }
 
 // editBox draws the result of an edit call: the status prose on its head line,
-// the rows the harness served under it. The parting is the one the TUI makes:
-// the first blank line separates the prose from the diff.
+// the rows the harness served under it. The first blank line separates
+// the prose from the diff.
 function editBox(text, isErr) {
   const s = String(text || "");
   if (!s) return null;

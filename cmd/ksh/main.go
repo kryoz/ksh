@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -23,9 +24,9 @@ import (
 	"github.com/kryoz/ksh/internal/httpsrv"
 	"github.com/kryoz/ksh/internal/protocol"
 	"github.com/kryoz/ksh/internal/provider"
+	"github.com/kryoz/ksh/internal/taskmgr"
 	"github.com/kryoz/ksh/internal/tools"
 	"github.com/kryoz/ksh/internal/transport"
-	"github.com/kryoz/ksh/internal/tui"
 )
 
 // defaultWebAddr is the address a bare `ksh serve` listens on: every interface
@@ -43,6 +44,10 @@ type cli struct {
 	// before a mutating tool runs sets it before it builds its app, and every
 	// other run leaves it nil.
 	decorate func(root string) func(tools.Tool) tools.Tool
+	// taskControl and taskConfigApply are closures over the process-wide task
+	// manager created by ksh serve, filled before the first app is built.
+	taskControl     func() tools.TaskController
+	taskConfigApply func(config.TasksConfig)
 }
 
 func main() {
@@ -58,7 +63,7 @@ func newRootCommand() *cobra.Command {
 		Use:   "ksh",
 		Short: "ksh agent harness",
 		Long:  "Agent harness with layered system prompts, prompt-cache planning and pre-flight request analytics.",
-		RunE:  c.runTUI,
+		RunE:  c.runDefault,
 	}
 	root.PersistentFlags().StringVar(&c.root, "root", ".", "project root directory")
 	root.PersistentFlags().StringVar(&c.model, "model", "", "model id from models.json")
@@ -67,7 +72,6 @@ func newRootCommand() *cobra.Command {
 	root.PersistentFlags().BoolVar(&c.lenient, "lenient-vars", false, "leave unresolved template variables as literals")
 
 	root.AddCommand(
-		c.tuiCommand(),
 		c.serveCommand(),
 		c.printCommand(),
 		c.analyzeCommand(),
@@ -87,94 +91,16 @@ func newRootCommand() *cobra.Command {
 	return root
 }
 
-func (c *cli) tuiCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "tui",
-		Short: "Run the terminal client",
-		RunE:  c.runTUI,
-	}
-}
-
-// runTUI starts the client and spawns this same binary as the stdio backend.
-func (c *cli) runTUI(cmd *cobra.Command, args []string) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("resolving executable path: %w", err)
-	}
-
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	backend := append([]string{exe, "serve", "--stdio"}, c.backendFlags()...)
-	opts, err := c.clientOptions(backend)
-	if err != nil {
-		return err
-	}
-
-	return tui.Run(ctx, opts)
-}
-
-// clientOptions builds the settings the terminal owns: the project root @
-// completion lists files from, and the editor ctrl+g opens. Both belong to the
-// client, not to the backend: the editor is the one the user types in, and the
-// file list is walked from the terminal's working directory.
-func (c *cli) clientOptions(backend []string) (tui.Options, error) {
-	root := c.root
-	if root == "" {
-		root = "."
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return tui.Options{}, fmt.Errorf("resolving project root: %w", err)
-	}
-
-	// The client reads $VISUAL and $EDITOR from the environment, and the backend
-	// it spawns inherits what the project env files set.
-	if _, err := config.LoadEnv(absRoot); err != nil {
-		return tui.Options{}, err
-	}
-
-	globalDir, projectDir := config.DefaultPaths(absRoot)
-	editor, err := config.LoadEditor(
-		filepath.Join(globalDir, "config.json"),
-		filepath.Join(projectDir, "config.json"),
-	)
-	if err != nil {
-		return tui.Options{}, err
-	}
-
-	return tui.Options{Command: backend, Title: "ksh", Root: absRoot, Editor: editor}, nil
-}
-
-// backendFlags repeats the global flags for the spawned backend process.
-func (c *cli) backendFlags() []string {
-	var out []string
-	if c.root != "" {
-		out = append(out, "--root", c.root)
-	}
-	if c.model != "" {
-		out = append(out, "--model", c.model)
-	}
-	if c.session != "" {
-		out = append(out, "--session", c.session)
-	}
-	if c.cont {
-		out = append(out, "--continue")
-	}
-	if c.lenient {
-		out = append(out, "--lenient-vars")
-	}
-	return out
-}
-
 func (c *cli) newApp() (*app.App, error) {
 	application, err := app.New(app.Options{
-		Root:          c.root,
-		ModelID:       c.model,
-		SessionPath:   c.session,
-		Continue:      c.cont,
-		LenientVars:   c.lenient,
-		ToolDecorator: c.decorate,
+		Root:            c.root,
+		ModelID:         c.model,
+		SessionPath:     c.session,
+		Continue:        c.cont,
+		LenientVars:     c.lenient,
+		ToolDecorator:   c.decorate,
+		TaskControl:     c.taskControl,
+		TaskConfigApply: c.taskConfigApply,
 	})
 	if err != nil {
 		return nil, err
@@ -199,7 +125,7 @@ func printMCPReport(application *app.App) {
 // the process and switches in place, and the registry for a server that runs
 // many projects side by side.
 func serveDeps(application *app.App, switcher transport.ProjectSwitcher,
-	permissions transport.PermissionAnswerer) transport.Deps {
+	permissions transport.PermissionAnswerer, tasks transport.TaskManager) transport.Deps {
 	return transport.Deps{
 		Agent:       application.Agent,
 		Catalog:     projectCatalog{app: application},
@@ -212,11 +138,13 @@ func serveDeps(application *app.App, switcher transport.ProjectSwitcher,
 		Files:       application,
 		Project:     switcher,
 		Settings:    application,
+		ConfigPanel: application,
 		Memory:      application,
 		Skills:      application,
 		Usage:       application,
 		Git:         application,
 		Permissions: permissions,
+		Tasks:       tasks,
 	}
 }
 
@@ -224,7 +152,7 @@ func serveDeps(application *app.App, switcher transport.ProjectSwitcher,
 // and the event fan-out of its agent. The hub is the only consumer of the agent's
 // event channel, so a project gets exactly one of them.
 func serveProject(ctx context.Context, application *app.App, switcher transport.ProjectSwitcher,
-	gates *transport.PermissionSet) *transport.Project {
+	gates *transport.PermissionSet, tasks transport.TaskManager) *transport.Project {
 	// The gate of this project answers through its dispatcher and reaches the
 	// clients through its agent: a server that runs many projects never answers
 	// one project's request through another's window.
@@ -237,9 +165,101 @@ func serveProject(ctx context.Context, application *app.App, switcher transport.
 
 	return &transport.Project{
 		Root:       application.Root(),
-		Dispatcher: transport.NewDispatcher(serveDeps(application, switcher, permissions)),
+		Dispatcher: transport.NewDispatcher(serveDeps(application, switcher, permissions, tasks)),
 		Hub:        transport.NewHub(ctx, application.Agent.Events()),
 	}
+}
+
+// taskManagerRef is the process-wide task manager seen by project dispatchers.
+// It resolves through an atomic pointer because the router and its project
+// opener are built before the manager that uses the router.
+type taskManagerRef struct {
+	ptr *atomic.Pointer[taskmgr.Manager]
+}
+
+func (r taskManagerRef) current() (*taskmgr.Manager, error) {
+	mgr := r.ptr.Load()
+	if mgr == nil {
+		return nil, fmt.Errorf("task queue is not running")
+	}
+	return mgr, nil
+}
+
+func (r taskManagerRef) Create(ctx context.Context, params protocol.TaskCreateParams) (*protocol.Task, error) {
+	mgr, err := r.current()
+	if err != nil {
+		return nil, err
+	}
+	return mgr.Create(ctx, params)
+}
+
+func (r taskManagerRef) Delete(ctx context.Context, params protocol.TaskDeleteParams) error {
+	mgr, err := r.current()
+	if err != nil {
+		return err
+	}
+	return mgr.Delete(ctx, params)
+}
+
+func (r taskManagerRef) Edit(ctx context.Context, params protocol.TaskEditParams) (*protocol.Task, error) {
+	mgr, err := r.current()
+	if err != nil {
+		return nil, err
+	}
+	return mgr.Edit(ctx, params)
+}
+
+func (r taskManagerRef) Reorder(ctx context.Context, params protocol.TaskReorderParams) ([]protocol.Task, error) {
+	mgr, err := r.current()
+	if err != nil {
+		return nil, err
+	}
+	return mgr.Reorder(ctx, params)
+}
+
+func (r taskManagerRef) List(ctx context.Context, params protocol.TaskListParams) (protocol.TaskListPage, error) {
+	mgr, err := r.current()
+	if err != nil {
+		return protocol.TaskListPage{}, err
+	}
+	return mgr.List(ctx, params)
+}
+
+func (r taskManagerRef) Get(ctx context.Context, id string) (protocol.TaskGetReport, error) {
+	mgr, err := r.current()
+	if err != nil {
+		return protocol.TaskGetReport{}, err
+	}
+	return mgr.Get(ctx, id)
+}
+
+func (r taskManagerRef) Transition(ctx context.Context, params protocol.TaskTransitionParams) (*protocol.Task, error) {
+	mgr, err := r.current()
+	if err != nil {
+		return nil, err
+	}
+	return mgr.Transition(ctx, params)
+}
+
+func (r taskManagerRef) Command(ctx context.Context, params protocol.TasksParams) (protocol.TasksStatus, error) {
+	mgr, err := r.current()
+	if err != nil {
+		return protocol.TasksStatus{}, err
+	}
+	return mgr.Command(ctx, params)
+}
+
+func (r taskManagerRef) ForceStopProject(ctx context.Context, root string) (bool, error) {
+	mgr := r.ptr.Load()
+	if mgr == nil {
+		return false, nil
+	}
+	return mgr.ForceStopProject(ctx, root)
+}
+
+func (r taskManagerRef) IsProjectLocked(root string) bool {
+	mgr := r.ptr.Load()
+	return mgr != nil && mgr.IsProjectLocked(root)
 }
 
 // localSwitch is the project command set of the client that owns the process: it
@@ -292,106 +312,7 @@ func (c *cli) serveCommand() *cobra.Command {
 		Use:   "serve",
 		Short: "Serve the ksh protocol: the web client by default, stdio with --stdio",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			stdio, httpAddr, err := resolveServeTransports(stdio, httpAddr, cmd.Flags().Changed)
-			if err != nil {
-				return err
-			}
-
-			// The gate is a web thing: a stdio client is a program the user
-			// started, and an approval modal has no window to open in.
-			var gates *transport.PermissionSet
-			if !stdio {
-				gates = transport.NewPermissionSet()
-				if paranoid {
-					c.decorate = gates.DecoratingForAll
-				} else {
-					c.decorate = gates.DecorateFor
-				}
-			}
-
-			// The server runs many projects. The one it started on carries the
-			// flags of the run, session file included; the registry adopts it, so
-			// a client that names its root addresses the running app and not a
-			// second one built over the same directory.
-			application, err := c.newApp()
-			if err != nil {
-				return err
-			}
-
-			registry := app.NewRegistry(app.Options{
-				ModelID:       c.model,
-				LenientVars:   c.lenient,
-				ToolDecorator: c.decorate,
-			})
-			registry.Adopt(application)
-			defer func() { _ = registry.Close() }()
-
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-
-			base := serveProject(ctx, application, registry.Switcher(application.Root()), gates)
-			// The router lives as long as the server: a project it opens for one
-			// request keeps its event fan-out after that request is answered.
-			router := transport.NewRouter(ctx, application.Root(), func(life context.Context, root string) (*transport.Project, error) {
-				opened, err := registry.Open(root)
-				if err != nil {
-					return nil, err
-				}
-				printMCPReport(opened)
-
-				return serveProject(life, opened, registry.Switcher(opened.Root()), gates), nil
-			})
-			router.Seed(base)
-
-			out := cmd.ErrOrStderr()
-			if httpAddr != "" {
-				if token == "" {
-					// The token is the only thing between a browser and the
-					// agent, so it is generated rather than left empty.
-					if token, err = randomToken(); err != nil {
-						return err
-					}
-				}
-				listener, err := net.Listen("tcp", httpAddr)
-				if err != nil {
-					return fmt.Errorf("listening on %s: %w", httpAddr, err)
-				}
-				// A bind outside loopback is answered under any name: a
-				// client on another machine types an address the server
-				// cannot know up front. The token and Origin checks stay.
-				bindHost, _, _ := net.SplitHostPort(httpAddr)
-				loopback := isLoopbackBind(bindHost)
-				web := httpsrv.New(ctx, router, httpsrv.Options{
-					Token:      token,
-					AllowBash:  allowBash,
-					ExtraHosts: []string{bindHost},
-					AnyHost:    !loopback,
-				})
-				if !loopback {
-					_, _ = fmt.Fprintf(out, "ksh web: listening on %s, reachable from every "+
-						"interface; the token is the only gate\n", httpAddr)
-				}
-				_, _ = fmt.Fprintf(out, "ksh web: http://%s/?token=%s\n", displayAddr(bindHost, listener.Addr()), token)
-				go func() {
-					if err := web.Serve(ctx, listener); err != nil {
-						_, _ = fmt.Fprintf(out, "ksh web: %v\n", err)
-					}
-				}()
-			}
-
-			if !stdio {
-				<-ctx.Done()
-				return nil
-			}
-
-			// The stdio client owns the process it talks to, so its switch moves the
-			// running project in place - and the switch reports where it went, which
-			// is what keeps a web window on the project it addressed.
-			server := transport.NewServer(
-				serveDeps(application, &localSwitch{app: application, registry: registry, router: router, base: base}, nil),
-				base.Hub, os.Stdin, os.Stdout,
-			)
-			return server.Serve(ctx)
+			return c.runServe(cmd, stdio, httpAddr, token, allowBash, paranoid)
 		},
 	}
 	cmd.Flags().BoolVar(&stdio, "stdio", true, "serve JSONL records on stdin/stdout (a bare serve runs the web client instead)")
@@ -401,6 +322,159 @@ func (c *cli) serveCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&paranoid, "paranoid", false,
 		"ask the web client for approval before a mutating tool runs (web transport only)")
 	return cmd
+}
+
+func (c *cli) runDefault(cmd *cobra.Command, args []string) error {
+	return c.runServe(cmd, false, "", "", false, false)
+}
+
+func (c *cli) runServe(cmd *cobra.Command, stdio bool, httpAddr, token string, allowBash, paranoid bool) error {
+	stdio, httpAddr, err := resolveServeTransports(stdio, httpAddr, cmd.Flags().Changed)
+	if err != nil {
+		return err
+	}
+
+	// The gate is a web thing: a stdio client is a program the user
+	// started, and an approval modal has no window to open in.
+	var gates *transport.PermissionSet
+	if !stdio {
+		gates = transport.NewPermissionSet()
+		if paranoid {
+			c.decorate = gates.DecoratingForAll
+		} else {
+			c.decorate = gates.DecorateFor
+		}
+	}
+
+	var managerHolder atomic.Pointer[taskmgr.Manager]
+	c.taskControl = func() tools.TaskController {
+		if mgr := managerHolder.Load(); mgr != nil {
+			return mgr
+		}
+		return nil
+	}
+	c.taskConfigApply = func(cfg config.TasksConfig) {
+		if mgr := managerHolder.Load(); mgr != nil {
+			mgr.ApplyConfig(cfg)
+		}
+	}
+	// The server runs many projects. The one it started on carries the
+	// flags of the run, session file included; the registry adopts it, so
+	// a client that names its root addresses the running app and not a
+	// second one built over the same directory.
+	application, err := c.newApp()
+	if err != nil {
+		return err
+	}
+
+	registry := app.NewRegistry(app.Options{
+		ModelID:         c.model,
+		LenientVars:     c.lenient,
+		ToolDecorator:   c.decorate,
+		TaskControl:     c.taskControl,
+		TaskConfigApply: c.taskConfigApply,
+	})
+	registry.Adopt(application)
+	defer func() { _ = registry.Close() }()
+
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	tasks := taskManagerRef{ptr: &managerHolder}
+	base := serveProject(ctx, application, registry.Switcher(application.Root()), gates, tasks)
+	// The router lives as long as the server: a project it opens for one
+	// request keeps its event fan-out after that request is answered.
+	router := transport.NewRouter(ctx, application.Root(), func(life context.Context, root string) (*transport.Project, error) {
+		opened, err := registry.Open(root)
+		if err != nil {
+			return nil, err
+		}
+		printMCPReport(opened)
+
+		return serveProject(life, opened, registry.Switcher(opened.Root()), gates, tasks), nil
+	})
+	router.Seed(base)
+
+	var manager *taskmgr.Manager
+	var taskStore *taskmgr.Store
+	if httpAddr != "" {
+		globalDir, _ := config.DefaultPaths(application.Root())
+		globalConfig := filepath.Join(globalDir, "config.json")
+		taskStore, err = taskmgr.Open(filepath.Join(globalDir, "tasks.db"))
+		if err != nil {
+			return err
+		}
+		cfg, err := config.LoadTasks(globalConfig)
+		if err != nil {
+			_ = taskStore.Close()
+			return err
+		}
+		manager, err = taskmgr.New(ctx, taskmgr.Options{
+			Store:        taskStore,
+			Router:       router,
+			Projects:     registry,
+			GlobalConfig: globalConfig,
+			Config:       cfg,
+		})
+		if err != nil {
+			_ = taskStore.Close()
+			return err
+		}
+		defer func() { _ = manager.Close() }()
+		managerHolder.Store(manager)
+	}
+
+	out := cmd.ErrOrStderr()
+	if httpAddr != "" {
+		if token == "" {
+			// The token is the only thing between a browser and the
+			// agent, so it is generated rather than left empty.
+			if token, err = randomToken(); err != nil {
+				return err
+			}
+		}
+		listener, err := net.Listen("tcp", httpAddr)
+		if err != nil {
+			return fmt.Errorf("listening on %s: %w", httpAddr, err)
+		}
+		// A bind outside loopback is answered under any name: a
+		// client on another machine types an address the server
+		// cannot know up front. The token and Origin checks stay.
+		bindHost, _, _ := net.SplitHostPort(httpAddr)
+		loopback := isLoopbackBind(bindHost)
+		web := httpsrv.New(ctx, router, httpsrv.Options{
+			Token:       token,
+			AllowBash:   allowBash,
+			ExtraHosts:  []string{bindHost},
+			AnyHost:     !loopback,
+			TaskHub:     manager.Events(),
+			Attachments: taskStore,
+		})
+		if !loopback {
+			_, _ = fmt.Fprintf(out, "ksh web: listening on %s, reachable from every "+
+				"interface; the token is the only gate\n", httpAddr)
+		}
+		_, _ = fmt.Fprintf(out, "ksh web: http://%s/?token=%s\n", displayAddr(bindHost, listener.Addr()), token)
+		go func() {
+			if err := web.Serve(ctx, listener); err != nil {
+				_, _ = fmt.Fprintf(out, "ksh web: %v\n", err)
+			}
+		}()
+	}
+
+	if !stdio {
+		<-ctx.Done()
+		return nil
+	}
+
+	// The stdio client owns the process it talks to, so its switch moves the
+	// running project in place - and the switch reports where it went, which
+	// is what keeps a web window on the project it addressed.
+	server := transport.NewServer(
+		serveDeps(application, &localSwitch{app: application, registry: registry, router: router, base: base}, nil, tasks),
+		base.Hub, os.Stdin, os.Stdout,
+	)
+	return server.Serve(ctx)
 }
 
 // acpCommand is the entry point an editor launches: `ksh acp` speaks Agent
@@ -490,7 +564,7 @@ func (o *acpOpener) Open(ctx context.Context, cwd string, servers []acp.MCPServe
 	return acp.Project{
 		Root: application.Root(),
 		// The ACP connection asks through its own gate, not the web one.
-		Dispatcher: transport.NewDispatcher(serveDeps(application, nil, nil)),
+		Dispatcher: transport.NewDispatcher(serveDeps(application, nil, nil, nil)),
 		Hub:        transport.NewHub(ctx, application.Agent.Events()),
 	}, nil
 }

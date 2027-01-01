@@ -74,12 +74,10 @@ type Server struct {
 }
 
 // Options carries what the configuration says about the binaries: the rtk path
-// the optimizer was told to call, the servers the LSP section declares, and the
-// editor the client opens.
+// the optimizer was told to call and the servers the LSP section declares.
 type Options struct {
 	RTKBinary string
 	Servers   []Server
-	Editor    string
 }
 
 // System is what the machine offers: the platform, its package manager, and the
@@ -151,16 +149,7 @@ func Requirements(sys System, opts Options) []Requirement {
 	}
 	reqs = append(reqs, serverRequirements(opts.Servers)...)
 
-	editor := strings.TrimSpace(opts.Editor)
-	if editor == "" {
-		editor = "nano"
-	}
 	reqs = append(reqs,
-		Requirement{
-			Name:     strings.Fields(editor)[0],
-			Consumer: "the ctrl+g editor",
-			Note:     "set editor.command in config.json to the editor this machine has",
-		},
 		Requirement{
 			Name:     "golangci-lint",
 			Consumer: "make lint, the check a contributor runs",
@@ -227,10 +216,9 @@ func New(sys System, opts Options) *Checker {
 }
 
 // OptionsFromConfig reads the configuration that names the binaries: the rtk
-// path the optimizer calls, the servers the LSP section declares, and the editor
-// the client opens. It is the options a checker needs, read from the two config
-// files of a project, so the doctor of a fresh machine runs without a model
-// catalog.
+// path the optimizer calls and the servers the LSP section declares. It is the
+// options a checker needs, read from the two config files of a project, so the
+// doctor of a fresh machine runs without a model catalog.
 func OptionsFromConfig(globalDir, projectDir string) (Options, error) {
 	configs := []string{
 		filepath.Join(globalDir, "config.json"),
@@ -245,17 +233,13 @@ func OptionsFromConfig(globalDir, projectDir string) (Options, error) {
 	if err != nil {
 		return Options{}, err
 	}
-	editor, err := config.LoadEditor(configs...)
-	if err != nil {
-		return Options{}, err
-	}
 
 	servers := make([]Server, 0, len(lspConfig.Servers))
 	for _, def := range lspConfig.Servers {
 		servers = append(servers, Server{Name: def.Name, Command: def.Command})
 	}
 
-	return Options{RTKBinary: rtkConfig.Binary, Servers: servers, Editor: editor}, nil
+	return Options{RTKBinary: rtkConfig.Binary, Servers: servers}, nil
 }
 
 // System returns the machine the checker probes.

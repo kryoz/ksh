@@ -143,3 +143,107 @@ func TestSearcherRefusesUnknownProvider(t *testing.T) {
 		t.Fatalf("Searcher() error = %v, want the unknown provider named", err)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func textResponse(status int, contentType, body, location string) *http.Response {
+	header := http.Header{"Content-Type": []string{contentType}}
+	if location != "" {
+		header.Set("Location", location)
+	}
+
+	return &http.Response{
+		StatusCode: status,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestFetchGuardsResponsesAndRedirects(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		raw       bool
+		roundTrip roundTripFunc
+		wantErr   string
+		wantText  string
+		wantTitle string
+	}{
+		{
+			name: "a redirect to a private address is refused",
+			roundTrip: func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/page" {
+					return textResponse(http.StatusFound, "", "", "http://127.0.0.1/secret"), nil
+				}
+
+				return textResponse(http.StatusOK, "text/plain", "secret", ""), nil
+			},
+			wantErr: "redirect to a private/loopback address: 127.0.0.1",
+		},
+		{
+			name: "a redirect chain is bounded",
+			roundTrip: func(r *http.Request) (*http.Response, error) {
+				return textResponse(http.StatusFound, "", "", "https://example.com/loop"), nil
+			},
+			wantErr: "too many redirects",
+		},
+		{
+			name: "a non-2xx answer is an error",
+			roundTrip: func(r *http.Request) (*http.Response, error) {
+				return textResponse(http.StatusNotFound, "text/plain", "missing", ""), nil
+			},
+			wantErr: "HTTP 404",
+		},
+		{
+			name: "a binary content type is refused",
+			roundTrip: func(r *http.Request) (*http.Response, error) {
+				return textResponse(http.StatusOK, "image/png", "PNG", ""), nil
+			},
+			wantErr: "unsupported content type",
+		},
+		{
+			name: "html is converted to text",
+			roundTrip: func(r *http.Request) (*http.Response, error) {
+				return textResponse(http.StatusOK, "text/html; charset=utf-8", "<title>Hi</title><p>body</p>", ""), nil
+			},
+			wantText:  "body",
+			wantTitle: "Hi",
+		},
+		{
+			name: "raw keeps the markup and skips the title",
+			raw:  true,
+			roundTrip: func(r *http.Request) (*http.Response, error) {
+				return textResponse(http.StatusOK, "text/html; charset=utf-8", "<title>Hi</title><p>body</p>", ""), nil
+			},
+			wantText: "<p>body</p>",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			service := &Service{client: &http.Client{Transport: tc.roundTrip}}
+			got, err := service.Fetch(context.Background(), "https://example.com/page", tc.raw)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Fetch() error = %v, want %q", err, tc.wantErr)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("Fetch() error = %v", err)
+			}
+			if !strings.Contains(got.Text, tc.wantText) {
+				t.Fatalf("Text = %q, want %q", got.Text, tc.wantText)
+			}
+			if got.Title != tc.wantTitle {
+				t.Fatalf("Title = %q, want %q", got.Title, tc.wantTitle)
+			}
+		})
+	}
+}

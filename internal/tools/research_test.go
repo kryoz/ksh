@@ -8,8 +8,8 @@ import (
 )
 
 // TestResearchTool pins the arguments and the result the parent model reads: the
-// goal is required, and the mode, the pinning state and the budget are words in
-// the result.
+// goal is required, and the mode, the pinning state, the model and the deadline
+// are words in the result.
 func TestResearchTool(t *testing.T) {
 	t.Parallel()
 
@@ -33,10 +33,22 @@ func TestResearchTool(t *testing.T) {
 			want:   "shared prefix boundary: NOT pinned (engine has no shared_prefix); the prefix was re-read in full",
 		},
 		{
-			name:   "a spent budget marks the report partial",
+			name:   "the role model and effort are named",
 			args:   `{"goal":"how is x built"}`,
-			source: &stubResearch{report: RunReport{Role: "research", Mode: "fresh", PrefixPinned: true, BudgetExhausted: true, Report: "partial"}},
-			want:   "budget exhausted",
+			source: &stubResearch{report: RunReport{Role: "research", Mode: "fresh", Model: "small", Effort: "high", Report: "FINDINGS"}},
+			want:   "model: small (effort high)",
+		},
+		{
+			name:   "a deadline marks the report partial",
+			args:   `{"goal":"how is x built"}`,
+			source: &stubResearch{report: RunReport{Role: "research", Mode: "fresh", PrefixPinned: true, TimedOut: true, Report: "partial"}},
+			want:   "time limit reached",
+		},
+		{
+			name:   "a graceful wrap-up says the run reported what it had",
+			args:   `{"goal":"how is x built"}`,
+			source: &stubResearch{report: RunReport{Role: "research", Mode: "fresh", WrappedUp: true, Report: "partial"}},
+			want:   "time limit reached: the run stopped work and reported what it had",
 		},
 		{
 			name:    "goal is required",
