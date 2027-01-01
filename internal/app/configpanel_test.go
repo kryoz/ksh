@@ -456,6 +456,60 @@ func TestConfigPanelClearsAdvisorModel(t *testing.T) {
 	}
 }
 
+func TestConfigPanelConsolidateModel(t *testing.T) {
+	application, path := newPanelApp(t)
+	if got := panelValue(t, mustPanel(t, application), "memory", "consolidate.model"); got != "" {
+		t.Fatalf("memory.consolidate.model = %v, want empty by default", got)
+	}
+	if _, err := application.SetConfigPanel(protocol.SetConfigParams{Changes: []protocol.ConfigChange{
+		change("memory", "consolidate.model", `"demo"`),
+	}}); err != nil {
+		t.Fatalf("SetConfigPanel() error = %v", err)
+	}
+	if got := readConsolidateModel(t, path); got != "demo" {
+		t.Fatalf("memory.consolidate.model in config.json = %q, want demo", got)
+	}
+	if _, err := application.SetConfigPanel(protocol.SetConfigParams{Changes: []protocol.ConfigChange{
+		change("memory", "consolidate.model", `"no-such-model"`),
+	}}); err == nil {
+		t.Fatal("unknown consolidate model was accepted")
+	}
+	if _, err := application.SetConfigPanel(protocol.SetConfigParams{Changes: []protocol.ConfigChange{
+		change("memory", "consolidate.model", `""`),
+	}}); err != nil {
+		t.Fatalf("SetConfigPanel(clear) error = %v", err)
+	}
+	if got := readConsolidateModel(t, path); got != "" {
+		t.Fatalf("memory.consolidate.model in config.json = %q, want empty", got)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if strings.Contains(string(data), `"model"`) {
+		t.Fatalf("clearing consolidate.model left the key in config.json: %s", data)
+	}
+}
+
+func readConsolidateModel(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var doc struct {
+		Memory struct {
+			Consolidate struct {
+				Model string `json:"model"`
+			} `json:"consolidate"`
+		} `json:"memory"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parsing config: %v", err)
+	}
+	return doc.Memory.Consolidate.Model
+}
+
 func mustPanel(t *testing.T, application *app.App) json.RawMessage {
 	t.Helper()
 	raw, err := application.ConfigPanel()

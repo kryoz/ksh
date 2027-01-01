@@ -231,12 +231,11 @@ func (a *App) SetConfigPanel(params protocol.SetConfigParams) (json.RawMessage, 
 			return nil, fmt.Errorf("%s.%s: %w", change.Section, change.Key, err)
 		}
 		stored := value
-		if change.Section == "advisor" {
-			// An empty model or effort removes the key so the global default
-			// rules again, the same way SetAdvisor clears reasoningEffort.
-			if (change.Key == "model" || change.Key == "reasoningEffort") && value == "" {
-				stored = nil
-			}
+		// An empty model or effort removes the key so the global default
+		// rules again, the same way SetAdvisor clears reasoningEffort.
+		if value == "" && (change.Section == "advisor" && (change.Key == "model" || change.Key == "reasoningEffort") ||
+			change.Section == "memory" && change.Key == "consolidate.model") {
+			stored = nil
 		}
 		if bySection[change.Section] == nil {
 			bySection[change.Section] = config.SectionChanges{}
@@ -961,6 +960,9 @@ func panelSpecs() []panelSectionSpec {
 					get: func(v panelValues) any { return int(v.memory.Embeddings.Timeout / 1e9) }, def: int(memDef.Embeddings.Timeout / 1e9)},
 				{key: "embeddings.batch", label: "Embeddings batch", kind: panelKindInt, min: 1, max: 64, bounded: true,
 					get: func(v panelValues) any { return v.memory.Embeddings.Batch }, def: memDef.Embeddings.Batch},
+				{key: "consolidate.model", label: "Consolidation model", kind: panelKindSelect, dynamic: panelDynamicModels, emptyLabel: "default model",
+					note: "Empty uses the catalog default model.",
+					get:  func(v panelValues) any { return v.memory.Consolidate.Model }, def: memDef.Consolidate.Model},
 				{key: "metrics.enabled", label: "Metrics export", kind: panelKindBool,
 					get: func(v panelValues) any { return v.memory.Metrics.Enabled }, def: memDef.Metrics.Enabled},
 			},
