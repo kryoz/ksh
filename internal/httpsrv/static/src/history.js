@@ -217,9 +217,11 @@ function noteRow(text) {
 // showSessions is the picker: the list command describes the newest page of
 // sessions of this project, and one click on a row switches the conversation
 // to it. Older pages load on demand, so opening the picker does not describe
-// the whole family. A running turn is refused by the server, so the rows say
-// so instead of dying on a click. The head of the view carries the mark that
-// empties the family.
+// the whole family. A search field narrows the rows like the project picker:
+// a non-empty query loads the rest of the family first, so a match is not
+// hidden behind the page the picker opened on. A running turn is refused by
+// the server, so the rows say so instead of dying on a click. The head of the
+// view carries the mark that empties the family.
 function showSessions() {
   const gen = ++sessionListGen;
   return command("list_sessions", { offset: 0, limit: SESSION_PAGE }).then((r) => {
@@ -230,22 +232,46 @@ function showSessions() {
     const body = $("modalBody");
     body.textContent = "";
     sessionsMoreBtn = null;
+    sessionRows = [];
+    sessionSearchLoadingAll = false;
+    sessionSearchInput = null;
+    sessionSearchEmpty = null;
     if (!sessions.length) {
       body.appendChild(noteRow("no sessions for this project yet"));
     } else {
-      sessions.forEach((s) => body.appendChild(sessionRow(s)));
-    }
-    if (sessions.length < sessionsTotal) {
-      sessionsMoreBtn = mk("button", "more");
-      sessionsMoreBtn.type = "button";
-      sessionsMoreBtn.textContent = "load more sessions (" + sessions.length + " of " + sessionsTotal + ")";
-      sessionsMoreBtn.onclick = loadMoreSessions;
-      body.appendChild(sessionsMoreBtn);
+      const search = mk("input", "session-search");
+      search.type = "search";
+      search.placeholder = "поиск сессий";
+      search.setAttribute("aria-label", "поиск сессий");
+      search.autocomplete = "off";
+      search.spellcheck = false;
+      body.appendChild(search);
+      sessionSearchInput = search;
+      sessions.forEach((s) => {
+        const row = sessionRow(s);
+        sessionRows.push(row);
+        body.appendChild(row);
+      });
+      sessionSearchEmpty = noteRow("");
+      sessionSearchEmpty.hidden = true;
+      body.appendChild(sessionSearchEmpty);
+      if (sessions.length < sessionsTotal) {
+        sessionsMoreBtn = mk("button", "more");
+        sessionsMoreBtn.type = "button";
+        sessionsMoreBtn.textContent = "load more sessions (" + sessions.length + " of " + sessionsTotal + ")";
+        sessionsMoreBtn.onclick = loadMoreSessions;
+        body.appendChild(sessionsMoreBtn);
+      }
+      search.oninput = () => {
+        if (search.value.trim() && sessions.length < sessionsTotal) loadAllSessionsForSearch();
+        filterSessionRows();
+      };
     }
     $("modalTitle").textContent = "sessions (" + sessionsTotal + ")"
       + (running ? " - a turn is running" : "");
     $("sessionsDeleteAll").hidden = sessionsTotal < 2;
     $("modal").showModal();
+    if (sessionSearchInput) sessionSearchInput.focus();
   });
 }
 
@@ -275,8 +301,13 @@ function loadMoreSessions() {
       return;
     }
     const body = $("modalBody");
-    page.forEach((s) => body.insertBefore(sessionRow(s), more));
+    page.forEach((s) => {
+      const row = sessionRow(s);
+      sessionRows.push(row);
+      body.insertBefore(row, more);
+    });
     sessions = sessions.concat(page);
+    filterSessionRows();
     if (sessions.length >= sessionsTotal) {
       more.remove();
       sessionsMoreBtn = null;
@@ -293,12 +324,80 @@ function loadMoreSessions() {
   });
 }
 
+// filterSessionRows narrows the loaded session rows by the search field, like
+// the project picker: a fuzzy subsequence match on the title, with the
+// session handle as the fallback, ranked best first. An empty query restores
+// the newest-first order.
+function filterSessionRows() {
+  if (!sessionSearchInput) return;
+  const query = sessionSearchInput.value.trim();
+  const matches = [];
+  let visible = 0;
+  for (const row of sessionRows) {
+    const score = fuzzySessionScore(row.sessionTitle, row.sessionPath, query);
+    row.hidden = score < 0;
+    if (score >= 0) {
+      matches.push({ row: row, score: score });
+      visible++;
+    }
+  }
+  matches.sort((a, b) => b.score - a.score || a.row.sessionOrder - b.row.sessionOrder);
+  matches.forEach((item) => $("modalBody").insertBefore(item.row, sessionsMoreBtn));
+  if (sessionSearchEmpty) {
+    sessionSearchEmpty.textContent = query ? "ничего не найдено" : "";
+    sessionSearchEmpty.hidden = query ? visible > 0 : true;
+  }
+  if (sessionsMoreBtn) sessionsMoreBtn.hidden = !!query;
+}
+
+// fuzzySessionScore prefers a match in the title over one in the handle, like
+// fuzzyProjectScore prefers the name over the path.
+function fuzzySessionScore(title, path, query) {
+  if (!query) return 0;
+  const inTitle = fuzzyScore(title, query);
+  const inPath = fuzzyScore(path, query);
+  if (inTitle < 0 && inPath < 0) return -1;
+  return Math.max(inTitle < 0 ? -1 : inTitle + 20, inPath);
+}
+
+// loadAllSessionsForSearch walks the remaining pages so a query reaches
+// sessions past the first page instead of only the newest ones.
+function loadAllSessionsForSearch() {
+  if (sessionSearchLoadingAll || sessions.length >= sessionsTotal) return;
+  sessionSearchLoadingAll = true;
+  const step = () => {
+    if (sessions.length >= sessionsTotal || !sessionSearchInput
+        || !sessionSearchInput.value.trim()) {
+      sessionSearchLoadingAll = false;
+      return;
+    }
+    const before = sessions.length;
+    const next = loadMoreSessions();
+    if (next && next.then) {
+      next.then(() => {
+        if (sessions.length === before) { sessionSearchLoadingAll = false; return; }
+        step();
+      }).catch(() => { sessionSearchLoadingAll = false; });
+    } else if (sessionsLoadingMore) {
+      // A manual "load more" is already on the way: wait for it instead of
+      // giving up, or the rest of the family never loads under a query.
+      setTimeout(step, 50);
+    } else {
+      sessionSearchLoadingAll = false;
+    }
+  };
+  step();
+}
+
 // sessionRow is one pickable session: its title is the first line of the
 // conversation, its facts line is the date, the size and the model. The row is a
 // container and not a button: the mark that removes a session sits beside the one
 // that opens it, and a button cannot hold a button.
 function sessionRow(s) {
   const row = mk("div", "session" + (s.active ? " active" : ""));
+  row.sessionTitle = s.first_text || s.name;
+  row.sessionPath = s.path;
+  row.sessionOrder = sessionRows.length;
   row.title = s.path;
 
   const open = mk("button", "open");

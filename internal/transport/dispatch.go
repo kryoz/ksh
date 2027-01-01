@@ -112,6 +112,9 @@ type Settings interface {
 	Style() (string, []string)
 	SetStyle(style string) (json.RawMessage, error)
 	SetEffort(effort string) (json.RawMessage, error)
+	// SwitchModel switches the running model, keeping the project reasoning
+	// effort that a fresh start would apply over the new model's catalog value.
+	SwitchModel(id string) error
 	// SetDefaultModel stores a model as the default of the global catalog.
 	SetDefaultModel(id string) (json.RawMessage, error)
 }
@@ -534,7 +537,13 @@ func (d *Dispatcher) setModel(cmd protocol.Command) (any, string, string) {
 	if !ok {
 		return nil, "unknown_model", fmt.Sprintf("model %q is not in the catalog", params.Model)
 	}
-	d.deps.Agent.SetModel(model)
+	if d.deps.Settings != nil {
+		if err := d.deps.Settings.SwitchModel(params.Model); err != nil {
+			return nil, "set_model_failed", err.Error()
+		}
+	} else {
+		d.deps.Agent.SetModel(model)
+	}
 
 	data := map[string]any{"model": model.ID}
 	if !params.Save {

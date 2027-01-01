@@ -19,6 +19,10 @@ let sessionsTotal = 0;
 let sessionsLoadingMore = false;
 let sessionListGen = 0;
 let sessionsMoreBtn = null;
+let sessionSearchInput = null;
+let sessionSearchEmpty = null;
+let sessionRows = [];
+let sessionSearchLoadingAll = false;
 // HISTORY_WINDOW is the page size for walking up the history: the tail of a
 // long session is loaded in chunks of this size, and a session with images is
 // a snapshot of megabytes, so the first load does not take the whole history.

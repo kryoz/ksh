@@ -436,3 +436,78 @@ func recentRoots(t *testing.T) []string {
 
 	return doc.Projects
 }
+
+// TestAppSetProjectCarriedModelKeepsProjectEffort pins the carried-model
+// switch: a model carried into a project with a saved reasoningEffort key
+// opens with that effort, not with the catalog value of the carried entry.
+func TestAppSetProjectCarriedModelKeepsProjectEffort(t *testing.T) {
+	// t.Setenv forbids t.Parallel: the test isolates the global config.
+	isolateGlobalConfig(t)
+	first := t.TempDir()
+	writeProject(t, first, "demo")
+	catalog := `{"default":"demo","models":[
+		{"id":"demo","provider":"fake","contextWindow":4096,"maxOutput":64},
+		{"id":"other","provider":"fake","contextWindow":4096,"maxOutput":64,"reasoningEffort":"low"}
+	]}`
+	writeCatalog(t, first, catalog)
+
+	second := filepath.Join(t.TempDir(), "second")
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	writeProject(t, second, "demo")
+	writeCatalog(t, second, catalog)
+	writeProjectConfig(t, second, `{"reasoningEffort":"high"}`)
+
+	application, err := app.New(app.Options{Root: first})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	other, known := application.Catalog().Get("other")
+	if !known {
+		t.Fatal("the catalog has no model other")
+	}
+	application.Agent.SetModel(other)
+	if _, err := application.SetProject(second); err != nil {
+		t.Fatalf("SetProject() error = %v", err)
+	}
+	if got := application.Model().ID; got != "other" {
+		t.Fatalf("Model().ID = %q, want the carried other", got)
+	}
+	if got := application.Model().ReasoningEffort; got != "high" {
+		t.Fatalf("ReasoningEffort = %q, want the project value, not the catalog value", got)
+	}
+}
+
+// TestAppSetProjectSameModelAppliesProjectEffort pins the same-id switch: the
+// current model is the default of both projects, so the id check alone would
+// skip the switch and the new project's effort would never land.
+func TestAppSetProjectSameModelAppliesProjectEffort(t *testing.T) {
+	isolateGlobalConfig(t)
+	first := t.TempDir()
+	writeProject(t, first, "demo")
+	catalog := `{"default":"demo","models":[
+		{"id":"demo","provider":"fake","contextWindow":4096,"maxOutput":64}
+	]}`
+	writeCatalog(t, first, catalog)
+	second := filepath.Join(t.TempDir(), "second")
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	writeProject(t, second, "demo")
+	writeCatalog(t, second, catalog)
+	writeProjectConfig(t, second, `{"reasoningEffort":"high"}`)
+	application, err := app.New(app.Options{Root: first})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+	if _, err := application.SetProject(second); err != nil {
+		t.Fatalf("SetProject() error = %v", err)
+	}
+	if got := application.Model().ReasoningEffort; got != "high" {
+		t.Fatalf("ReasoningEffort = %q, want the project value", got)
+	}
+}

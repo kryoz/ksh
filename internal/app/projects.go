@@ -146,6 +146,9 @@ func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*p
 	model := proj.model
 	if proj.session.Model() == "" {
 		if carried, known := proj.catalog.Get(a.Agent.Model().ID); known {
+			if proj.effort != "" {
+				carried.ReasoningEffort = proj.effort
+			}
 			model = carried
 		}
 	}
@@ -154,7 +157,11 @@ func (a *App) reopenProject(root, sessionPath, action string, announce bool) (*p
 	// model was carried: a fresh session that opens on a carried model names it
 	// in its file, so a later run that opens the file alone starts on it too. A
 	// session on the project default records nothing and follows the catalog.
-	if model.ID != a.Agent.Model().ID || model.ID != proj.model.ID {
+	// The effort is compared too: the same model id on a project with a
+	// different saved effort still needs the switch, or the old effort
+	// survives into the new project.
+	current := a.Agent.Model()
+	if model.ID != current.ID || model.ReasoningEffort != current.ReasoningEffort || model.ID != proj.model.ID {
 		a.Agent.SetModel(model)
 	}
 	if announce {

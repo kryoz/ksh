@@ -13,10 +13,11 @@ import (
 // dispatcher's wiring is covered without a second app in the transport tests: the
 // echo and the last value the stub saw are what a test reads back.
 type stubSettings struct {
-	gotLang   string
-	gotEffort string
-	gotModel  string
-	gotStyle  string
+	gotSwitchModel string
+	gotLang        string
+	gotEffort      string
+	gotModel       string
+	gotStyle       string
 }
 
 func (s *stubSettings) Lang() (string, []string) {
@@ -43,6 +44,11 @@ func (s *stubSettings) SetEffort(effort string) (json.RawMessage, error) {
 	s.gotEffort = effort
 
 	return json.RawMessage(`{"effort":"` + effort + `"}`), nil
+}
+
+func (s *stubSettings) SwitchModel(id string) error {
+	s.gotSwitchModel = id
+	return nil
 }
 
 func (s *stubSettings) SetDefaultModel(id string) (json.RawMessage, error) {
@@ -120,6 +126,9 @@ func TestServeSettingsCommands(t *testing.T) {
 				}
 				if strings.Contains(test.line, `"save":true`) && stub.gotModel != test.wantModel {
 					t.Fatalf("the app got the default model %q, want %q", stub.gotModel, test.wantModel)
+				}
+				if strings.Contains(test.line, "set_model") && stub.gotSwitchModel != "test-model" {
+					t.Fatalf("the app switched to %q, want %q", stub.gotSwitchModel, "test-model")
 				}
 
 				return

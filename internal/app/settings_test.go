@@ -65,6 +65,46 @@ func TestAppReasoningEffort(t *testing.T) {
 	}
 }
 
+// TestAppSwitchModelKeepsProjectEffort pins the model switch of the rail
+// pick: the project effort saved with SetEffort survives a switch to a model
+// whose catalog entry has no effort, instead of falling back to the endpoint
+// default.
+func TestAppSwitchModelKeepsProjectEffort(t *testing.T) {
+	root := t.TempDir()
+	isolateGlobalConfig(t)
+	writeProject(t, root, "demo")
+	catalog := `{"default":"demo","models":[
+		{"id":"demo","provider":"fake","contextWindow":4096,"maxOutput":64},
+		{"id":"other","provider":"fake","contextWindow":4096,"maxOutput":64,"reasoningEffort":"low"}
+	]}`
+	if err := os.WriteFile(filepath.Join(root, ".ksh", "models.json"), []byte(catalog), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	writeProjectConfig(t, root, `{"reasoningEffort":"high"}`)
+
+	application, err := app.New(app.Options{Root: root})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = application.Close() }()
+
+	if got := application.Model().ReasoningEffort; got != "high" {
+		t.Fatalf("initial ReasoningEffort = %q, want the project value", got)
+	}
+	if err := application.SwitchModel("other"); err != nil {
+		t.Fatalf("SwitchModel() error = %v", err)
+	}
+	if got := application.Model().ID; got != "other" {
+		t.Fatalf("Model() = %q, want %q", got, "other")
+	}
+	if got := application.Model().ReasoningEffort; got != "high" {
+		t.Fatalf("ReasoningEffort after switch = %q, want the project value, not the catalog value", got)
+	}
+	if err := application.SwitchModel("missing"); err == nil {
+		t.Fatal("SwitchModel(missing) error = nil, want a refusal")
+	}
+}
+
 // TestAppEffortWithReasoningOff pins the priority of the model switch over the
 // effort command: a non-empty effort is refused before anything is saved, while
 // clearing the project key stays available.

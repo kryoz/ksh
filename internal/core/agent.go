@@ -457,8 +457,9 @@ func (a *Agent) SetModel(model provider.Model) {
 }
 
 // SetEffort sets the reasoning effort of the running model and announces it as a
-// model change. The effort rides on the model, so switching models returns to the
-// effort that model carries, and the session keeps no record of the change: it is
+// model change. The effort rides on the model, so a raw SetModel returns to
+// the effort that model carries; the settings switch re-applies the project
+// effort over it, and the session keeps no record of the change: it is
 // a dial of the run, not a fact of the conversation.
 func (a *Agent) SetEffort(effort string) {
 	a.mu.Lock()

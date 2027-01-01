@@ -75,6 +75,10 @@ type project struct {
 	// The change style of the project, kept so the style picker reports what
 	// the project runs on. An empty style is restrained.
 	style string
+	// The reasoning effort of the project config, empty when the key is
+	// absent: it overrides the catalog value of any model the project opens
+	// on, including a model carried over from the previous project.
+	effort string
 	// The project memory of this directory: the records, the index derived from
 	// them and the layer the tools and the turn hook go through. Nil when the
 	// project never turned the memory on.
@@ -419,6 +423,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		todoistModelErr:  todoistModelErr,
 		lang:             primaryLang,
 		style:            promptStyle,
+		effort:           effort,
 		memory:           mem,
 		skillsSet:        skillSet,
 		decorate:         decorate,

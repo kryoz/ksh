@@ -210,6 +210,40 @@ func (a *App) SetEffort(effort string) (json.RawMessage, error) {
 	return raw, nil
 }
 
+// SwitchModel switches the running model to the catalog entry id, keeping the
+// project reasoning effort a fresh start would apply: the config key overrides
+// the catalog value of the new model, so an effort saved with SetEffort
+// survives a model switch instead of falling back to the new model's catalog
+// value (endpoint default for most entries).
+func (a *App) SwitchModel(id string) error {
+	// The effort read and the model switch hold configMu together, so a
+	// concurrent SetEffort cannot land between them and be reverted by a
+	// stale read of the config it just wrote.
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	proj := a.current()
+	model, ok := proj.catalog.Get(id)
+	if !ok {
+		return fmt.Errorf("model %q is not in the catalog", id)
+	}
+	effort, err := config.LoadReasoningEffort(
+		filepath.Join(proj.globalDir, "config.json"),
+		filepath.Join(proj.projectDir, "config.json"),
+	)
+	if err != nil {
+		return err
+	}
+	if effort != "" {
+		if !provider.ValidEffort(effort) {
+			return fmt.Errorf("config %s: reasoningEffort %q is not a known effort; known efforts: %s",
+				filepath.Join(proj.projectDir, "config.json"), effort, strings.Join(provider.Efforts(), ", "))
+		}
+		model.ReasoningEffort = effort
+	}
+	a.Agent.SetModel(model)
+	return nil
+}
+
 // SetDefaultModel stores a model id as the default of the global catalog, so a
 // run started without --model opens on it. The id must be declared by the global
 // catalog file itself: the loader refuses a default that file does not know, and

@@ -452,6 +452,11 @@ func TestPageShipsTheSessionPicker(t *testing.T) {
 	wants := []string{
 		"function showSessions(",
 		"function sessionRow(",
+		`"session-search"`,
+		"function filterSessionRows(",
+		"function fuzzySessionScore(",
+		"function loadAllSessionsForSearch(",
+		`search.oninput = () => {`,
 		`command("resume_session"`,
 		`command("delete_session"`,
 		`command("delete_all_sessions"`,
