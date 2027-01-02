@@ -471,6 +471,10 @@ func TestPageShipsTheSessionPicker(t *testing.T) {
 		`<button id="sessions" class="icon" title="session history"`,
 		`$("new").appendChild(icon("plus"));`,
 		`$("sessions").appendChild(icon("history"));`,
+		`mk("button", "copy-id")`,
+		`"copy session id"`,
+		`copyText(s.path, copyId)`,
+		`.session .copy-id {`,
 	}
 	for _, want := range wants {
 		if !strings.Contains(page, want) {

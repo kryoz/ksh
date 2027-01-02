@@ -556,6 +556,10 @@ dialog#modal::backdrop { background: var(--backdrop); }
 .session .kill svg { width: 14px; height: 14px; color: var(--dim); }
 .session .kill:hover { border-color: var(--err); }
 .session .kill:hover svg { color: var(--err); }
+.session .copy-id { flex: 0 0 auto; width: 30px; padding: 0; }
+.session .copy-id svg { width: 14px; height: 14px; color: var(--dim); }
+.session .copy-id:hover { border-color: var(--accent); }
+.session .copy-id:hover svg { color: var(--accent); }
 /* The load-more mark of the paged session picker spans the modal body. */
 #modal .body > .more { display: block; width: 100%; margin: 6px 0; }
 /* Walking into a directory is not a destructive act, so its mark keeps the

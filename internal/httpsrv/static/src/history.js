@@ -423,6 +423,14 @@ function sessionRow(s) {
   };
   row.appendChild(open);
 
+  const copyId = mk("button", "copy-id");
+  copyId.type = "button";
+  copyId.title = "copy session id";
+  copyId.setAttribute("aria-label", "copy session id");
+  copyId.appendChild(icon("copy"));
+  copyId.onclick = () => copyText(s.path, copyId);
+  row.appendChild(copyId);
+
   const kill = mk("button", "kill");
   kill.type = "button";
   kill.title = "delete this session";
@@ -430,7 +438,6 @@ function sessionRow(s) {
   kill.appendChild(icon("trash"));
   kill.onclick = () => deleteSessionFile(s);
   row.appendChild(kill);
-
   return row;
 }
 
