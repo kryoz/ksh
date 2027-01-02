@@ -253,18 +253,49 @@ func TestReplaceMatch(t *testing.T) {
 }
 
 func TestReplaceMatchIsolation(t *testing.T) {
+	cases := []struct {
+		name    string
+		line    string
+		match   string
+		replace string
+		want    string
+		refused bool
+	}{
+		{name: "partial identifier", line: "func run(ctx context.Context) {}", match: "un", replace: "X", refused: true},
+		{name: "whole word", line: "run(ctx)", match: "run", replace: "walk", want: "walk(ctx)\n"},
+		{name: "prose after a word", line: "Relay Nine. salvage what is left.", match: ". salvage", replace: ". Salvage", want: "Relay Nine. Salvage what is left.\n"},
+		{name: "punctuation inside a token", line: "foo.bar", match: ".", replace: "::", want: "foo::bar\n"},
+		{name: "splits identifier on the right", line: "foobar", match: "foo", replace: "baz", refused: true},
+		{name: "punctuation before a word", line: "x = a.b", match: "a.", replace: "c.", want: "x = c.b\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := newFile(t, tc.line+"\n")
+			registry := NewRegistry()
+			anchors := anchorsOf(t, registry, path, 1)
+
+			_, err := registry.ReplaceMatch(path, anchors[0], anchors[0], tc.match, tc.replace, false)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "E_MATCH_NOT_ISOLATED") {
+					t.Fatalf("error = %v, want E_MATCH_NOT_ISOLATED", err)
+				}
+				if got := readBack(t, path); got != tc.line+"\n" {
+					t.Fatalf("a refused match must not write, content = %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ReplaceMatch: %v", err)
+			}
+			if got := readBack(t, path); got != tc.want {
+				t.Fatalf("content = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
 	path := newFile(t, "func run(ctx context.Context) {}\n")
 	registry := NewRegistry()
 	anchors := anchorsOf(t, registry, path, 1)
-
-	_, err := registry.ReplaceMatch(path, anchors[0], anchors[0], "un", "X", false)
-	if err == nil || !strings.Contains(err.Error(), "E_MATCH_NOT_ISOLATED") {
-		t.Fatalf("error = %v, want E_MATCH_NOT_ISOLATED", err)
-	}
-	if strings.Contains(readBack(t, path), "X") {
-		t.Fatal("a refused match must not write")
-	}
-
 	result, err := registry.ReplaceMatch(path, anchors[0], anchors[0], "un", "X", true)
 	if err != nil {
 		t.Fatalf("allowEmbeddedMatch: %v", err)
@@ -625,8 +656,11 @@ func TestRangeStaleRefusalServesItsRows(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "E_RANGE_STALE") {
 		t.Fatalf("error = %v, want E_RANGE_STALE", err)
 	}
-	if !strings.Contains(err.Error(), "Current rows with fresh anchors") {
-		t.Fatalf("error = %v, want the fresh rows in the refusal", err)
+	if !strings.Contains(err.Error(), "was not served for this path") {
+		t.Fatalf("error = %v, want the per-path wording in the refusal", err)
+	}
+	if !strings.Contains(err.Error(), "no read needed") {
+		t.Fatalf("error = %v, want the no-read hint when all stale rows are shown", err)
 	}
 	if got := readBack(t, path); got != "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\n" {
 		t.Fatalf("content = %q, want the refusal to write nothing", got)
@@ -722,6 +756,9 @@ func TestRangeStaleRefusalNamesTheUnshownTail(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), fmt.Sprintf("%d stale line(s) beyond line %d", 9, MaxRangeStaleLines+1)) {
 		t.Fatalf("error = %v, want the unshown-tail note", err)
+	}
+	if strings.Contains(err.Error(), "no read needed") {
+		t.Fatalf("error = %v, want no blanket no-read hint when stale lines are unshown", err)
 	}
 }
 

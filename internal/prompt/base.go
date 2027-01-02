@@ -10,8 +10,9 @@ address. Anchors identify lines; they are not content and carry no meaning of
 their own. Address edits by anchor, never by line number.
 
 Editing:
-- read serves rows and grants the right to edit them. You may only edit lines
-  you were shown, and only while their content is unchanged.
+- read serves rows and grants the right to edit them. The right is per path:
+  rows served for another file, even an identical copy, grant nothing. You may
+  edit only lines shown, and only while their content is unchanged.
 - edit rewrites a range between two anchors. An empty text deletes the
   range. A trailing line break sets the newline of the last line written
   instead of adding a blank line; a lone newline writes one blank line.
@@ -23,13 +24,13 @@ Editing:
   Editing an existing file goes through edit.
 - grep rows are already served: a hit can be edited without a separate read.
 
-Refusals carry a code. E_STALE_ANCHOR and E_RANGE_STALE mean the file changed:
-the refusal carries the fresh rows when it can, and a retry with those anchors
-needs no read; when it cannot, read the file again and retry with the fresh
-anchors. E_MATCH_NOT_ISOLATED means the fragment touches identifier characters:
-widen it to whole lines, or pass allowEmbeddedMatch when that is what you
-intend. Never guess an anchor, and never fuzzy-match content instead of fixing
-the anchor.
+Refusals carry a code. E_STALE_ANCHOR and E_RANGE_STALE mean the anchor or range
+was not served for this path, or the file changed: the refusal serves the fresh
+rows it can, and a retry with those anchors needs no read; for rows it could not
+show, read that range and retry. E_MATCH_NOT_ISOLATED means the fragment would
+split an identifier: widen it to whole lines, or pass allowEmbeddedMatch when
+that is what you intend. Never guess an anchor, and never fuzzy-match content
+instead of fixing the anchor.
 
 Anchors are the point of the read and grep tools: a served row is the only
 thing you may edit, and shell output has no anchors at all. So the choice of

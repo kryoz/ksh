@@ -72,7 +72,7 @@ func (r *Registry) ReplaceMatch(path, from, to, match, replacement string, allow
 	if len(offenders) > 0 {
 		return nil, &KindError{
 			Code: "E_MATCH_NOT_ISOLATED",
-			Message: fmt.Sprintf("match %q touches identifier characters on %s. Nothing was written. Pass allowEmbeddedMatch: true when replacing inside an identifier is intended, otherwise widen the match to whole lines with edit.",
+			Message: fmt.Sprintf("match %q splits an identifier on %s. Nothing was written. Pass allowEmbeddedMatch: true when replacing inside an identifier is intended, otherwise widen the match to whole lines with edit.",
 				match, pluralize(len(offenders), "line", "lines")),
 		}
 	}
@@ -348,8 +348,10 @@ func (r *Registry) checkServed(current *state, path string, start, end int, dele
 			trailing++
 		}
 	}
+	advice := "Rows below are served now: retry with their anchors, no read needed."
 	tail := ""
 	if trailing > 0 {
+		advice = "Rows below are served now; retry with their anchors for the shown lines."
 		tail = fmt.Sprintf("\n\n%d stale line(s) beyond line %d are not shown; read that range for their fresh anchors.", trailing, last)
 	}
 
@@ -360,8 +362,8 @@ func (r *Registry) checkServed(current *state, path string, start, end int, dele
 
 	return &KindError{
 		Code: "E_RANGE_STALE",
-		Message: fmt.Sprintf("%s of the replaced range (lines %d-%d)%s was never shown or changed on disk. Current rows with fresh anchors:\n\n%s\n\nRetry with the fresh anchors above without a read.%s",
-			staleCount(mismatched, end-start+1), start, end, location, joinNewlines(rows), tail),
+		Message: fmt.Sprintf("%s of the replaced range (lines %d-%d)%s was not served for this path or changed on disk. %s\n\n%s%s",
+			staleCount(mismatched, end-start+1), start, end, location, advice, joinNewlines(rows), tail),
 	}
 }
 
@@ -578,12 +580,13 @@ func isIsolated(line, needle string) bool {
 	return true
 }
 
-// atBoundary checks the characters on both edges of one occurrence.
+// atBoundary checks the characters on both edges of one occurrence: a match is
+// embedded only when its own edge and the neighbour both continue an identifier.
 func atBoundary(line string, start, end int) bool {
-	if start > 0 && continuesIdentifier(runeBefore(line[:start])) {
+	if start > 0 && continuesIdentifier(runeAfter(line[start:])) && continuesIdentifier(runeBefore(line[:start])) {
 		return false
 	}
-	if end < len(line) && continuesIdentifier(runeAfter(line[end:])) {
+	if end < len(line) && continuesIdentifier(runeBefore(line[:end])) && continuesIdentifier(runeAfter(line[end:])) {
 		return false
 	}
 

@@ -135,7 +135,7 @@ func (e *StaleError) Error() string {
 	case e.Served:
 		return head + " The file changed since read. Call " + target + " for fresh anchors."
 	default:
-		return head + " The anchor was never served to this session; anchors come from read, grep and edit rows only. Call " + target + " for fresh anchors."
+		return head + " The anchor was never served for this path in this session. Call " + target + " for fresh anchors."
 	}
 }
 
