@@ -344,6 +344,7 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 		return nil, err
 	}
 	anchors := anchor.NewRegistry()
+	drafts := tools.NewDrafts()
 	checks := &languageChecks{servers: servers}
 
 	// The decorator is asked for per project: a gate that keys its state by the
@@ -360,11 +361,11 @@ func buildProject(opts Options, todos *tools.TodoStore) (*project, error) {
 			reader,
 			tools.NewGrep(absRoot, "", anchors).WithEnv(env.Environ()),
 			tools.NewFind(absRoot, "").WithEnv(env.Environ()),
-			tools.NewReplace(absRoot, anchors),
+			tools.NewReplace(absRoot, anchors).WithDrafts(drafts),
 			tools.NewReplaceMatch(absRoot, anchors),
-			tools.NewInsert(absRoot, anchors),
+			tools.NewInsert(absRoot, anchors).WithDrafts(drafts),
 			tools.NewUndo(absRoot, anchors),
-			tools.NewWrite(absRoot, anchors),
+			tools.NewWrite(absRoot, anchors).WithDrafts(drafts),
 			todoTool,
 			tools.NewTask(absRoot, opts.TaskControl),
 			tools.NewBash(absRoot, "", 0).WithEnv(env.Environ()).WithRewriter(optimizer.Rewriter()),

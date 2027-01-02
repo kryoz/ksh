@@ -366,11 +366,14 @@ func (r *Runner) firstMessage(role, goal, scope, report string) string {
 // may run: its schema is its own, so a stub the model must not call is noise it
 // pays for on every request.
 func (r *Runner) childRegistry(anchors *anchor.Registry, model provider.Model) *tools.Registry {
+	// Kept texts live for one run, like the anchors: a retry inside the run
+	// reuses its own text, a later run starts clean.
+	drafts := tools.NewDrafts()
 	parent := r.parent.Tools()
 	items := make([]tools.Tool, 0, len(parent.Names()))
 
 	for _, spec := range parent.Specs() {
-		if tool, ok := r.childTool(spec.Name, anchors, model); ok {
+		if tool, ok := r.childTool(spec.Name, anchors, drafts, model); ok {
 			items = append(items, tool)
 
 			continue
@@ -389,7 +392,7 @@ func (r *Runner) childRegistry(anchors *anchor.Registry, model provider.Model) *
 // child read cannot serve an edit the parent has the right to make.
 // Everything else is stateless between runs and keeps the parent's instance,
 // which is also the one that carries the backends the harness may not have.
-func (r *Runner) childTool(name string, anchors *anchor.Registry, model provider.Model) (tools.Tool, bool) {
+func (r *Runner) childTool(name string, anchors *anchor.Registry, drafts *tools.Drafts, model provider.Model) (tools.Tool, bool) {
 	if !r.role.Allows(name) {
 		return nil, false
 	}
@@ -406,15 +409,15 @@ func (r *Runner) childTool(name string, anchors *anchor.Registry, model provider
 	case "grep":
 		return tools.NewGrep(r.opts.Root, "", anchors), true
 	case "edit":
-		return tools.NewReplace(r.opts.Root, anchors), true
+		return tools.NewReplace(r.opts.Root, anchors).WithDrafts(drafts), true
 	case "replace_match":
 		return tools.NewReplaceMatch(r.opts.Root, anchors), true
 	case "insert":
-		return tools.NewInsert(r.opts.Root, anchors), true
+		return tools.NewInsert(r.opts.Root, anchors).WithDrafts(drafts), true
 	case "undo_last_change":
 		return tools.NewUndo(r.opts.Root, anchors), true
 	case "write":
-		return tools.NewWrite(r.opts.Root, anchors), true
+		return tools.NewWrite(r.opts.Root, anchors).WithDrafts(drafts), true
 	default:
 		return parent, true
 	}

@@ -45,6 +45,14 @@ test or a lint rule to pass. Go 1.27 requires `GOTOOLCHAIN=auto` (`local` breaks
    stale anchor, `E_RANGE_STALE` for an unshown range; `insert` and the 1-based line fallback use
    the same served check. Served state is keyed by symlink-resolved path; search tools pass
    `ResolvePath` paths to `FileView` and display results relative to that root.
+   A failed `edit`/`insert`/`write` keeps a text over 512 bytes up to 1 MiB in the
+   built project's draft store (last 8, 10 minutes; child runs get their own for
+   one run) and names the handle in the refusal; `text_from`/`content_from` fills
+   the bulk argument from it and nothing else, so path, anchors and the served
+   check stay the caller's. `/new`, `/resume` and a project switch rebuild the
+   project and clear its drafts. Empty text is refused in all three tools so a
+   typo cannot delete a range or truncate a file: `edit` deletes a range only with
+   `delete_range: true`, and `write` refuses blank content.
 5. stdout is reserved for the JSONL protocol; diagnostics and logs go to stderr; framing is LF.
 6. LSP is on by default unless `lsp.enabled: false`, and only when its command is on PATH; a
    check that did not run is reported as words, never as a clean result.

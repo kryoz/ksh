@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/kryoz/ksh/internal/anchor"
 	"github.com/kryoz/ksh/internal/tools"
 )
+
+// keptHandlePattern matches the handle a refusal names for a kept text.
+var keptHandlePattern = regexp.MustCompile(`kept as (d\d+)`)
 
 // editFixture seeds a file and returns the tools that work on it, sharing one
 // anchor registry the way the app wires them.
@@ -24,16 +28,17 @@ func editFixture(t *testing.T, content string) (string, *anchor.Registry, map[st
 	}
 
 	registry := anchor.NewRegistry()
+	drafts := tools.NewDrafts()
 
 	return root, registry, map[string]tools.Tool{
 		"read":             tools.NewRead(root, registry),
 		"grep":             tools.NewGrep(root, "", registry),
 		"find":             tools.NewFind(root, ""),
-		"edit":             tools.NewReplace(root, registry),
+		"edit":             tools.NewReplace(root, registry).WithDrafts(drafts),
 		"replace_match":    tools.NewReplaceMatch(root, registry),
-		"insert":           tools.NewInsert(root, registry),
+		"insert":           tools.NewInsert(root, registry).WithDrafts(drafts),
 		"undo_last_change": tools.NewUndo(root, registry),
-		"write":            tools.NewWrite(root, registry),
+		"write":            tools.NewWrite(root, registry).WithDrafts(drafts),
 	}
 }
 
@@ -677,5 +682,315 @@ func TestGrepPathArgKeepsRootRelativeHeadersAndServableHits(t *testing.T) {
 	}
 	if string(raw) != "first\nhit\nlast\n" {
 		t.Fatalf("content = %q, want the hit replaced", string(raw))
+	}
+}
+
+// keptHandle pulls the draft handle one refusal names.
+func keptHandle(t *testing.T, message string) string {
+	t.Helper()
+
+	match := keptHandlePattern.FindStringSubmatch(message)
+	if match == nil {
+		t.Fatalf("refusal names no kept text: %q", message)
+	}
+
+	return match[1]
+}
+
+// TestEditToolsKeepFailedText covers the retry a failed call leads to: the text
+// is kept under a handle and the corrective call names it instead of resending.
+func TestEditToolsKeepFailedText(t *testing.T) {
+	t.Parallel()
+
+	big := "kept line of text\n" + strings.Repeat("padding line of the kept text\n", 30)
+
+	tests := []struct {
+		name string
+		run  func(t *testing.T, root string, toolset map[string]tools.Tool)
+	}{
+		{
+			name: "edit retry reuses the kept text",
+			run: func(t *testing.T, root string, toolset map[string]tools.Tool) {
+				anchors := anchorsOf(t, toolset["read"])
+				failed := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":        "code.go",
+					"remove_from": "zzzzz",
+					"remove_to":   "zzzzz",
+					"text":        big,
+				}))
+				if !failed.IsError {
+					t.Fatalf("edit with an unknown anchor succeeded: %s", failed.Content)
+				}
+
+				retried := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":        "code.go",
+					"remove_from": anchors[0],
+					"remove_to":   anchors[0],
+					"text_from":   keptHandle(t, failed.Content),
+				}))
+				if retried.IsError {
+					t.Fatalf("retry failed: %s", retried.Content)
+				}
+				if got := content(t, root); got != big+"two\nthree\n" {
+					t.Fatalf("content = %q, want the kept text in place of line one", got)
+				}
+			},
+		},
+		{
+			name: "insert retry reuses the kept text",
+			run: func(t *testing.T, root string, toolset map[string]tools.Tool) {
+				anchors := anchorsOf(t, toolset["read"])
+				failed := call(t, toolset["insert"], quoteArgs(map[string]any{
+					"path":      "code.go",
+					"anchor":    "zzzzz",
+					"direction": "after",
+					"text":      big,
+				}))
+				if !failed.IsError {
+					t.Fatalf("insert with an unknown anchor succeeded: %s", failed.Content)
+				}
+
+				retried := call(t, toolset["insert"], quoteArgs(map[string]any{
+					"path":      "code.go",
+					"anchor":    anchors[0],
+					"direction": "after",
+					"text_from": keptHandle(t, failed.Content),
+				}))
+				if retried.IsError {
+					t.Fatalf("retry failed: %s", retried.Content)
+				}
+				if got := content(t, root); got != "one\n"+big+"two\nthree\n" {
+					t.Fatalf("content = %q, want the kept text after line one", got)
+				}
+			},
+		},
+		{
+			name: "write retry reuses the kept content",
+			run: func(t *testing.T, root string, toolset map[string]tools.Tool) {
+				failed := call(t, toolset["write"], quoteArgs(map[string]any{
+					"path":    "../outside.go",
+					"content": big,
+				}))
+				if !failed.IsError {
+					t.Fatalf("write outside the project succeeded: %s", failed.Content)
+				}
+				if !strings.Contains(failed.Content, `"content_from"`) {
+					t.Fatalf("refusal does not name content_from: %q", failed.Content)
+				}
+
+				retried := call(t, toolset["write"], quoteArgs(map[string]any{
+					"path":         "out.go",
+					"content_from": keptHandle(t, failed.Content),
+				}))
+				if retried.IsError {
+					t.Fatalf("retry failed: %s", retried.Content)
+				}
+				raw, err := os.ReadFile(filepath.Join(root, "out.go"))
+				if err != nil {
+					t.Fatalf("reading back: %v", err)
+				}
+				if string(raw) != big {
+					t.Fatalf("written content = %q, want the kept text", string(raw))
+				}
+			},
+		},
+		{
+			name: "a write without content is refused",
+			run: func(t *testing.T, root string, toolset map[string]tools.Tool) {
+				before := content(t, root)
+				result := call(t, toolset["write"], quoteArgs(map[string]any{"path": "code.go"}))
+				if !result.IsError || !strings.Contains(result.Content, "missing content") {
+					t.Fatalf("write without content = %q, want E_BAD_SHAPE", result.Content)
+				}
+				if got := content(t, root); got != before {
+					t.Fatalf("content = %q, want the file untouched", got)
+				}
+			},
+		},
+		{
+			name: "an unknown handle is refused",
+			run: func(t *testing.T, _ string, toolset map[string]tools.Tool) {
+				anchors := anchorsOf(t, toolset["read"])
+				result := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":        "code.go",
+					"remove_from": anchors[0],
+					"remove_to":   anchors[0],
+					"text_from":   "d99",
+				}))
+				if !result.IsError || !strings.Contains(result.Content, "d99") {
+					t.Fatalf("edit with an unknown handle = %q, want a refusal naming it", result.Content)
+				}
+			},
+		},
+		{
+			name: "text and text_from together are refused",
+			run: func(t *testing.T, _ string, toolset map[string]tools.Tool) {
+				anchors := anchorsOf(t, toolset["read"])
+				failed := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":        "code.go",
+					"remove_from": "zzzzz",
+					"remove_to":   "zzzzz",
+					"text":        big,
+				}))
+				handle := keptHandle(t, failed.Content)
+
+				result := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":        "code.go",
+					"remove_from": anchors[0],
+					"remove_to":   anchors[0],
+					"text":        "small\n",
+					"text_from":   handle,
+				}))
+				if !result.IsError || !strings.Contains(result.Content, "E_BAD_SHAPE") {
+					t.Fatalf("edit with both fields = %q, want E_BAD_SHAPE", result.Content)
+				}
+			},
+		},
+		{
+			name: "a short text gets no handle",
+			run: func(t *testing.T, _ string, toolset map[string]tools.Tool) {
+				failed := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":        "code.go",
+					"remove_from": "zzzzz",
+					"remove_to":   "zzzzz",
+					"text":        "short\n",
+				}))
+				if !failed.IsError {
+					t.Fatalf("edit with an unknown anchor succeeded: %s", failed.Content)
+				}
+				if strings.Contains(failed.Content, "text_from") {
+					t.Fatalf("refusal of a short text names a handle: %q", failed.Content)
+				}
+			},
+		},
+		{
+			name: "edit without text or delete_range is refused",
+			run: func(t *testing.T, root string, toolset map[string]tools.Tool) {
+				anchors := anchorsOf(t, toolset["read"])
+				before := content(t, root)
+				result := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":        "code.go",
+					"remove_from": anchors[0],
+					"remove_to":   anchors[0],
+				}))
+				if !result.IsError || !strings.Contains(result.Content, "missing text") {
+					t.Fatalf("edit without text = %q, want E_BAD_SHAPE", result.Content)
+				}
+				if got := content(t, root); got != before {
+					t.Fatalf("content = %q, want the range untouched", got)
+				}
+			},
+		},
+		{
+			name: "insert without text is refused",
+			run: func(t *testing.T, root string, toolset map[string]tools.Tool) {
+				anchors := anchorsOf(t, toolset["read"])
+				before := content(t, root)
+				result := call(t, toolset["insert"], quoteArgs(map[string]any{
+					"path":      "code.go",
+					"anchor":    anchors[0],
+					"direction": "after",
+				}))
+				if !result.IsError || !strings.Contains(result.Content, "missing text") {
+					t.Fatalf("insert without text = %q, want E_BAD_SHAPE", result.Content)
+				}
+				if got := content(t, root); got != before {
+					t.Fatalf("content = %q, want the file untouched", got)
+				}
+			},
+		},
+		{
+			name: "delete_range deletes the range explicitly",
+			run: func(t *testing.T, root string, toolset map[string]tools.Tool) {
+				anchors := anchorsOf(t, toolset["read"])
+				result := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":         "code.go",
+					"remove_from":  anchors[0],
+					"remove_to":    anchors[0],
+					"delete_range": true,
+				}))
+				if result.IsError {
+					t.Fatalf("explicit deletion failed: %s", result.Content)
+				}
+				if got := content(t, root); got != "two\nthree\n" {
+					t.Fatalf("content = %q, want line one deleted", got)
+				}
+			},
+		},
+		{
+			name: "delete_range with text is refused without a draft hint",
+			run: func(t *testing.T, _ string, toolset map[string]tools.Tool) {
+				anchors := anchorsOf(t, toolset["read"])
+				result := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":         "code.go",
+					"remove_from":  anchors[0],
+					"remove_to":    anchors[0],
+					"text":         big,
+					"delete_range": true,
+				}))
+				if !result.IsError || !strings.Contains(result.Content, "E_BAD_SHAPE") {
+					t.Fatalf("delete_range with text = %q, want E_BAD_SHAPE", result.Content)
+				}
+				if strings.Contains(result.Content, "text_from") {
+					t.Fatalf("delete_range conflict names a handle: %q", result.Content)
+				}
+			},
+		},
+		{
+			name: "a field conflict gets no draft hint",
+			run: func(t *testing.T, _ string, toolset map[string]tools.Tool) {
+				anchors := anchorsOf(t, toolset["read"])
+				result := call(t, toolset["edit"], quoteArgs(map[string]any{
+					"path":        "code.go",
+					"remove_from": anchors[0],
+					"remove_to":   anchors[0],
+					"text":        big,
+					"text_from":   "d1",
+				}))
+				if !result.IsError || !strings.Contains(result.Content, "E_BAD_SHAPE") {
+					t.Fatalf("edit with both fields = %q, want E_BAD_SHAPE", result.Content)
+				}
+				if strings.Contains(result.Content, "kept as") {
+					t.Fatalf("field conflict stored a draft: %q", result.Content)
+				}
+
+				write := call(t, toolset["write"], quoteArgs(map[string]any{
+					"path":         "out.go",
+					"content":      big,
+					"content_from": "d1",
+				}))
+				if !write.IsError || !strings.Contains(write.Content, "E_BAD_SHAPE") {
+					t.Fatalf("write with both fields = %q, want E_BAD_SHAPE", write.Content)
+				}
+				if strings.Contains(write.Content, "kept as") {
+					t.Fatalf("write field conflict stored a draft: %q", write.Content)
+				}
+			},
+		},
+		{
+			name: "blank content is refused by write",
+			run: func(t *testing.T, root string, toolset map[string]tools.Tool) {
+				before := content(t, root)
+				result := call(t, toolset["write"], quoteArgs(map[string]any{
+					"path":    "code.go",
+					"content": "  \n\t \n",
+				}))
+				if !result.IsError || !strings.Contains(result.Content, "missing content") {
+					t.Fatalf("blank write = %q, want E_BAD_SHAPE", result.Content)
+				}
+				if got := content(t, root); got != before {
+					t.Fatalf("content = %q, want the file untouched", got)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root, _, toolset := editFixture(t, "one\ntwo\nthree\n")
+			tt.run(t, root, toolset)
+		})
 	}
 }

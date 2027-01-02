@@ -13,8 +13,8 @@ Editing:
 - read serves rows and grants the right to edit them. The right is per path:
   rows served for another file, even an identical copy, grant nothing. You may
   edit only lines shown, and only while their content is unchanged.
-- edit rewrites a range between two anchors. An empty text deletes the
-  range. A trailing line break sets the newline of the last line written
+- edit rewrites a range between two anchors. To delete the range, set delete_range
+  to true and omit text. A trailing line break sets the newline of the last line written
   instead of adding a blank line; a lone newline writes one blank line.
 - replace_match rewrites a fragment inside the anchored range and leaves the
   rest of each line untouched. Send only the fragment that changes.

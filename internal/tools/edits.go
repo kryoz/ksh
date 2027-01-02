@@ -38,11 +38,19 @@ func (r refArg) missing(name string) error {
 type Replace struct {
 	root     string
 	registry *anchor.Registry
+	drafts   *Drafts
 }
 
 // NewReplace returns the range replacement tool.
 func NewReplace(root string, registry *anchor.Registry) *Replace {
 	return &Replace{root: root, registry: registry}
+}
+
+// WithDrafts installs the store that keeps the text a failed call leaves.
+func (t *Replace) WithDrafts(drafts *Drafts) *Replace {
+	t.drafts = drafts
+
+	return t
 }
 
 // Name implements Tool.
@@ -52,7 +60,7 @@ func (t *Replace) Name() string {
 
 // Description implements Tool.
 func (t *Replace) Description() string {
-	return "Replace a range of lines between two anchors with new text."
+	return "Replace a range of lines between two anchors with new text. Set delete_range to delete the range with an empty text. A failed call keeps a large text under a handle the retry names with text_from."
 }
 
 // Schema implements Tool.
@@ -74,41 +82,65 @@ func (t *Replace) Schema() json.RawMessage {
 			"type":        "string",
 			"description": "Exact text to write in place of the range.",
 		},
-	}, "path", "remove_from", "remove_to", "text")
+		"text_from": map[string]any{
+			"type":        "string",
+			"description": "Handle of a text a failed call kept (for example d3), used instead of text.",
+		},
+		"delete_range": map[string]any{
+			"type":        "boolean",
+			"description": "Set true to delete the anchored range with an empty text.",
+		},
+	}, "path", "remove_from", "remove_to")
 }
 
 // Execute implements Tool.
 func (t *Replace) Execute(ctx context.Context, args json.RawMessage, emit func(string)) (Result, error) {
 	var input struct {
-		Path       string `json:"path"`
-		RemoveFrom refArg `json:"remove_from"`
-		RemoveTo   refArg `json:"remove_to"`
-		Text       string `json:"text"`
+		Path        string `json:"path"`
+		RemoveFrom  refArg `json:"remove_from"`
+		RemoveTo    refArg `json:"remove_to"`
+		Text        string `json:"text"`
+		TextFrom    string `json:"text_from"`
+		DeleteRange bool   `json:"delete_range"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return errorResult("malformed arguments: " + err.Error()), nil
 	}
-	if err := required(requiredArgument("path", &input.Path)); err != nil {
+
+	text, err := resolveText(t.drafts, "text", input.Text, input.TextFrom)
+	if err != nil {
 		return errorResult(err.Error()), nil
+	}
+	fail := func(failure error) (Result, error) {
+		return errorResult(t.drafts.fail(text, "text", input.TextFrom, failure.Error())), nil
+	}
+	if err := required(requiredArgument("path", &input.Path)); err != nil {
+		return fail(err)
 	}
 	if err := input.RemoveFrom.missing("remove_from"); err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 	if err := input.RemoveTo.missing("remove_to"); err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
+	}
+	if input.DeleteRange && text != "" {
+		return errorResult("[E_BAD_SHAPE] delete_range is set: omit text, or clear delete_range to replace the range"), nil
+	}
+	if text == "" && !input.DeleteRange {
+		return fail(fmt.Errorf("[E_BAD_SHAPE] missing text: send the replacement in text, reuse a kept one with text_from, or set delete_range to delete the range"))
 	}
 	if err := ctx.Err(); err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 
 	path, err := SafePath(ctx, t.root, input.Path)
 	if err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 
-	result, err := t.registry.Replace(path, string(input.RemoveFrom), string(input.RemoveTo), input.Text)
+	result, err := t.registry.Replace(path, string(input.RemoveFrom), string(input.RemoveTo), text)
 	if err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 
 	return Result{Content: renderEdit("replaced", result), Path: input.Path}, nil
@@ -208,11 +240,19 @@ func (t *ReplaceMatch) Execute(ctx context.Context, args json.RawMessage, emit f
 type Insert struct {
 	root     string
 	registry *anchor.Registry
+	drafts   *Drafts
 }
 
 // NewInsert returns the insertion tool.
 func NewInsert(root string, registry *anchor.Registry) *Insert {
 	return &Insert{root: root, registry: registry}
+}
+
+// WithDrafts installs the store that keeps the text a failed call leaves.
+func (t *Insert) WithDrafts(drafts *Drafts) *Insert {
+	t.drafts = drafts
+
+	return t
 }
 
 // Name implements Tool.
@@ -222,7 +262,7 @@ func (t *Insert) Name() string {
 
 // Description implements Tool.
 func (t *Insert) Description() string {
-	return "Insert text next to an anchored line, leaving that line in place."
+	return "Insert text next to an anchored line, leaving that line in place. A failed call keeps a large text under a handle the retry names with text_from."
 }
 
 // Schema implements Tool.
@@ -245,7 +285,11 @@ func (t *Insert) Schema() json.RawMessage {
 			"type":        "string",
 			"description": "Exact text to insert. A lone newline writes one blank line.",
 		},
-	}, "path", "anchor", "direction", "text")
+		"text_from": map[string]any{
+			"type":        "string",
+			"description": "Handle of a text a failed call kept (for example d3), used instead of text.",
+		},
+	}, "path", "anchor", "direction")
 }
 
 // Execute implements Tool.
@@ -255,28 +299,40 @@ func (t *Insert) Execute(ctx context.Context, args json.RawMessage, emit func(st
 		Anchor    refArg `json:"anchor"`
 		Direction string `json:"direction"`
 		Text      string `json:"text"`
+		TextFrom  string `json:"text_from"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return errorResult("malformed arguments: " + err.Error()), nil
 	}
-	if err := required(requiredArgument("path", &input.Path), requiredArgument("direction", &input.Direction)); err != nil {
+
+	text, err := resolveText(t.drafts, "text", input.Text, input.TextFrom)
+	if err != nil {
 		return errorResult(err.Error()), nil
+	}
+	fail := func(failure error) (Result, error) {
+		return errorResult(t.drafts.fail(text, "text", input.TextFrom, failure.Error())), nil
+	}
+	if err := required(requiredArgument("path", &input.Path), requiredArgument("direction", &input.Direction)); err != nil {
+		return fail(err)
 	}
 	if err := input.Anchor.missing("anchor"); err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
+	}
+	if text == "" {
+		return fail(fmt.Errorf("[E_BAD_SHAPE] missing text: send the text to insert, or reuse a kept one with text_from"))
 	}
 	if err := ctx.Err(); err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 
 	path, err := SafePath(ctx, t.root, input.Path)
 	if err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 
-	result, err := t.registry.Insert(path, string(input.Anchor), input.Direction, input.Text)
+	result, err := t.registry.Insert(path, string(input.Anchor), input.Direction, text)
 	if err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 
 	return Result{Content: renderEdit("inserted", result), Path: input.Path}, nil
@@ -345,11 +401,19 @@ func (t *Undo) Execute(ctx context.Context, args json.RawMessage, emit func(stri
 type Write struct {
 	root     string
 	registry *anchor.Registry
+	drafts   *Drafts
 }
 
 // NewWrite returns the whole-file writer.
 func NewWrite(root string, registry *anchor.Registry) *Write {
 	return &Write{root: root, registry: registry}
+}
+
+// WithDrafts installs the store that keeps the content a failed call leaves.
+func (t *Write) WithDrafts(drafts *Drafts) *Write {
+	t.drafts = drafts
+
+	return t
 }
 
 // Name implements Tool.
@@ -359,7 +423,7 @@ func (t *Write) Name() string {
 
 // Description implements Tool.
 func (t *Write) Description() string {
-	return "Write content to a file, creating parent directories when missing. Content carrying the \"N:anchor|\" gutter of a served row is refused: write plain text."
+	return "Write content to a file, creating parent directories when missing. Content carrying the \"N:anchor|\" gutter of a served row is refused: write plain text. A failed call keeps large content under a handle the retry names with content_from."
 }
 
 // Schema implements Tool.
@@ -373,38 +437,54 @@ func (t *Write) Schema() json.RawMessage {
 			"type":        "string",
 			"description": "Full content to write.",
 		},
+		"content_from": map[string]any{
+			"type":        "string",
+			"description": "Handle of a text a failed call kept (for example d3), used instead of content.",
+		},
 		"limit": map[string]any{
 			"type":        "integer",
 			"description": "Rows of written content to echo (default 120, max 400).",
 		},
-	}, "path", "content")
+	}, "path")
 }
 
 // Execute implements Tool.
 func (t *Write) Execute(ctx context.Context, args json.RawMessage, emit func(string)) (Result, error) {
 	var input struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
-		Limit   int    `json:"limit"`
+		Path        string `json:"path"`
+		Content     string `json:"content"`
+		ContentFrom string `json:"content_from"`
+		Limit       int    `json:"limit"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return errorResult("malformed arguments: " + err.Error()), nil
 	}
-	if err := required(requiredArgument("path", &input.Path)); err != nil {
+
+	content, err := resolveText(t.drafts, "content", input.Content, input.ContentFrom)
+	if err != nil {
 		return errorResult(err.Error()), nil
 	}
+	fail := func(failure error) (Result, error) {
+		return errorResult(t.drafts.fail(content, "content", input.ContentFrom, failure.Error())), nil
+	}
+	if err := required(requiredArgument("path", &input.Path)); err != nil {
+		return fail(err)
+	}
+	if strings.TrimSpace(content) == "" {
+		return fail(fmt.Errorf("[E_BAD_SHAPE] missing content: send the file body in content, or reuse a kept one with content_from"))
+	}
 	if err := ctx.Err(); err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 
 	path, err := SafePath(ctx, t.root, input.Path)
 	if err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 
-	result, err := t.registry.Write(path, input.Content, input.Limit)
+	result, err := t.registry.Write(path, content, input.Limit)
 	if err != nil {
-		return errorResult(err.Error()), nil
+		return fail(err)
 	}
 
 	return Result{Content: renderEdit("written", result), Path: input.Path}, nil
