@@ -94,6 +94,7 @@
         <div class="composer-bar">
           <button id="attach" class="icon" title="attach an image" aria-label="attach an image"></button>
           <button id="skillsBtn" class="icon" title="Skills: insert a skill into the draft" aria-label="Skills: insert a skill into the draft"></button>
+          <button id="taskTransform" class="icon" title="Transform the current session into a ticket" aria-label="Transform to ticket" hidden></button>
           <button id="abort" class="icon" title="stop the running turn" aria-label="stop" hidden></button>
           <button id="send" class="icon" title="send" aria-label="send"></button>
         </div>
@@ -111,8 +112,6 @@
     <div class="dock-head">
       <a id="tasksLink" class="tools-link" href="?view=tasks" title="Task pipeline" aria-label="Task pipeline">Task pipeline</a>
       <button id="taskWidget" class="task-widget" type="button" hidden></button>
-      <button id="taskTransform" class="tools-link" type="button"
-              title="Transform the current session into a ticket" aria-label="Transform to ticket" hidden>Transform to ticket</button>
     </div>
     <div class="dock-plan">
       <!-- The handle of the plan: on a narrow window the strip under the header

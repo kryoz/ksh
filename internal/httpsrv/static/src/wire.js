@@ -63,6 +63,8 @@ $("memoryBtn").appendChild(icon("brain"));
 $("skillsBtn").appendChild(icon("book"));
 // The list mark names the Task pipeline link at the head of the rail.
 $("tasksLink").prepend(icon("list"));
+// The ticket mark names the quiet transform action among the composer marks.
+$("taskTransform").prepend(icon("ticket"));
 // The gear opens the settings panel: every project setting the rail does not
 // carry, from the two child roles to the restart-only feature sections.
 $("settingsBtn").appendChild(icon("gear"));

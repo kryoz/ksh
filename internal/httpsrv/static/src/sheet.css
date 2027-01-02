@@ -261,6 +261,10 @@ body.resizing header, body.resizing #transcript, body.resizing #dock, body.resiz
 #send:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 #send:active { background: var(--accent); }
 #skillsBtn:hover svg { color: var(--skill); }
+/* Transform sits among the quiet draft marks: a dim ticket glyph at reduced
+   opacity until hovered, so the session action is there without demanding attention. */
+#taskTransform svg { opacity: .65; }
+#taskTransform:hover svg, #taskTransform:focus-visible svg { opacity: 1; color: var(--accent); }
 #abort svg { color: var(--dim); }
 #abort:hover { border-color: var(--err); }
 #abort:hover svg { color: var(--err); }
@@ -825,16 +829,10 @@ header .prompt-label {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-/* The transform entry sits under the task card until the poll learns the
-   manager runs and the project has no active task; the hidden attribute must
-   win over the link's inline-flex display. */
-#dock #taskTransform { display: inline-flex; align-self: flex-start; }
-#dock #taskTransform[hidden] { display: none; }
 @media (max-width: 720px) {
   header .prompt-pick { flex-direction: row; align-items: center; }
   header .prompt-pick select { flex: 0 1 auto; }
   #dock .task-widget { width: auto; padding: 4px 8px; }
-  #dock .dock-head #taskTransform { padding: 4px 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
 /* The name of the project is the long, variable part of the button, so it is the
    piece that gives: the branch the button ends with keeps its room and stays read.

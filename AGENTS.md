@@ -165,10 +165,7 @@ Detail and rationale for every invariant: `docs/DESIGN.md`.
   learns `projectRoot` from `get_state.project_root` when the URL has none. Dock column order:
   the tracker link, the task card, then the plan group separated by the rail-group rule
   (`#dock .dock-head + .dock-plan`); a stale or failed poll clears the card; the status badge
-  wraps and clips inside the dock. `#taskTransform` ("Transform to ticket") follows the task
-  card and shows only when the same poll sees the manager on and no active task of the
-  project; its dialog asks for the type only (Ok/Cancel) and sends `task_create` with
-  `transform: true`.
+  wraps and clips inside the dock.
 - «Войти» shows only on `IN PROGRESS` and `CODE REVIEW` and opens the session in a new window
   via `window.open(..., "_blank")` (same-tab fallback when blocked), carrying `{task, session}`
   in the URL: target is `reviewSessionPath` on `CODE REVIEW` and reviewed `PENDING`,
@@ -185,7 +182,11 @@ Detail and rationale for every invariant: `docs/DESIGN.md`.
   (#abort/#send) right, every mark the same 28px ghost square. The `footer` lives inside
   `#stream` in `main`, so the todo dock spans the full height and the theme button sits at the
   bottom of the dock; the footer shares the transcript background and the foot splitter draws
-  no line until hover or focus.
+  no line until hover or focus. `#taskTransform` ("Transform to ticket") joins the quiet left
+  marks of `.composer-bar` as an icon-only 28px ghost mark with the `ticket` glyph, dimmed
+  until hover: the same `task_list`/`tasks status` poll shows it only while the manager is on
+  and the project has no active task, and its dialog asks for the type only (Ok/Cancel) and
+  sends `task_create` with `transform: true`.
 
 ## Conventions
 

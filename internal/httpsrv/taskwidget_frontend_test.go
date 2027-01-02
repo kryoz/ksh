@@ -47,16 +47,26 @@ func TestTaskWidgetFrontend(t *testing.T) {
 	if !strings.Contains(text, "flex: 0 0 auto; max-width: 100%; min-width: 0; padding: 0 6px;") {
 		t.Error("the status badge cannot be constrained inside the task widget")
 	}
-	transform := `id="taskTransform" class="tools-link" type="button"`
+	transform := `id="taskTransform" class="icon" title="Transform the current session into a ticket" aria-label="Transform to ticket" hidden`
 	if !strings.Contains(text, transform) {
-		t.Error("the page is missing the transform to ticket button")
+		t.Error("the page is missing the quiet transform to ticket mark")
 	}
-	if at := strings.Index(text, transform); at < 0 || at < strings.Index(text, widget) ||
-		at > strings.Index(text, `<div class="dock-plan">`) {
-		t.Error("the transform button must follow the task widget inside the dock head")
+	if at := strings.Index(text, transform); at < 0 ||
+		at < strings.Index(text, `<div class="composer-bar">`) ||
+		at < strings.Index(text, `id="skillsBtn"`) || at > strings.Index(text, `id="abort"`) {
+		t.Error("the transform mark must sit among the quiet composer marks of the session stream")
 	}
-	if !strings.Contains(text, "#dock #taskTransform[hidden] { display: none; }") {
-		t.Error("the hidden transform button must not paint over the link display")
+	if !strings.Contains(text, `$("taskTransform").prepend(icon("ticket"))`) {
+		t.Error("the transform mark has no ticket icon")
+	}
+	if !strings.Contains(text, "ticket: \"M3 6h18v12H3z") {
+		t.Error("the icon set has no ticket glyph")
+	}
+	if !strings.Contains(text, "#taskTransform svg { opacity: .65; }") {
+		t.Error("the transform mark must stay dim until hovered")
+	}
+	if !strings.Contains(text, "footer button[hidden] { display: none; }") {
+		t.Error("the hidden transform mark would still paint in the composer bar")
 	}
 	logic := `
 const assert = require("node:assert/strict");

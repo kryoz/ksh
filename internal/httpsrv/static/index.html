@@ -269,6 +269,10 @@ body.resizing header, body.resizing #transcript, body.resizing #dock, body.resiz
 #send:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 #send:active { background: var(--accent); }
 #skillsBtn:hover svg { color: var(--skill); }
+/* Transform sits among the quiet draft marks: a dim ticket glyph at reduced
+   opacity until hovered, so the session action is there without demanding attention. */
+#taskTransform svg { opacity: .65; }
+#taskTransform:hover svg, #taskTransform:focus-visible svg { opacity: 1; color: var(--accent); }
 #abort svg { color: var(--dim); }
 #abort:hover { border-color: var(--err); }
 #abort:hover svg { color: var(--err); }
@@ -833,16 +837,10 @@ header .prompt-label {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-/* The transform entry sits under the task card until the poll learns the
-   manager runs and the project has no active task; the hidden attribute must
-   win over the link's inline-flex display. */
-#dock #taskTransform { display: inline-flex; align-self: flex-start; }
-#dock #taskTransform[hidden] { display: none; }
 @media (max-width: 720px) {
   header .prompt-pick { flex-direction: row; align-items: center; }
   header .prompt-pick select { flex: 0 1 auto; }
   #dock .task-widget { width: auto; padding: 4px 8px; }
-  #dock .dock-head #taskTransform { padding: 4px 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
 /* The name of the project is the long, variable part of the button, so it is the
    piece that gives: the branch the button ends with keeps its room and stays read.
@@ -1678,6 +1676,7 @@ html.board-view #board { display: flex; }
         <div class="composer-bar">
           <button id="attach" class="icon" title="attach an image" aria-label="attach an image"></button>
           <button id="skillsBtn" class="icon" title="Skills: insert a skill into the draft" aria-label="Skills: insert a skill into the draft"></button>
+          <button id="taskTransform" class="icon" title="Transform the current session into a ticket" aria-label="Transform to ticket" hidden></button>
           <button id="abort" class="icon" title="stop the running turn" aria-label="stop" hidden></button>
           <button id="send" class="icon" title="send" aria-label="send"></button>
         </div>
@@ -1695,8 +1694,6 @@ html.board-view #board { display: flex; }
     <div class="dock-head">
       <a id="tasksLink" class="tools-link" href="?view=tasks" title="Task pipeline" aria-label="Task pipeline">Task pipeline</a>
       <button id="taskWidget" class="task-widget" type="button" hidden></button>
-      <button id="taskTransform" class="tools-link" type="button"
-              title="Transform the current session into a ticket" aria-label="Transform to ticket" hidden>Transform to ticket</button>
     </div>
     <div class="dock-plan">
       <!-- The handle of the plan: on a narrow window the strip under the header
@@ -1800,6 +1797,8 @@ const transcript = () => $("transcript");
 // chip carries is drawn. Paths are stroke-only on a 24x24 grid.
 const ICONS = {
   tool: "M3 21l7-7m0 0l8-8a2.8 2.8 0 1 0-4-4l-8 8m4 4l-4 4-3-3 4-4",
+  // A ticket with a stub and a plus: promoting the working session into a task.
+  ticket: "M3 6h18v12H3zM8 6v12M14 10v4M12 12h4",
   hammer: "M9 4l8 8-2 2-8-8zM12 9l-8 8",
   terminal: "M4 17l6-5-6-5M12 19h8",
   file: "M14 3v5h5M6 3h8l5 5v13H6z",
@@ -7917,6 +7916,8 @@ $("memoryBtn").appendChild(icon("brain"));
 $("skillsBtn").appendChild(icon("book"));
 // The list mark names the Task pipeline link at the head of the rail.
 $("tasksLink").prepend(icon("list"));
+// The ticket mark names the quiet transform action among the composer marks.
+$("taskTransform").prepend(icon("ticket"));
 // The gear opens the settings panel: every project setting the rail does not
 // carry, from the two child roles to the restart-only feature sections.
 $("settingsBtn").appendChild(icon("gear"));

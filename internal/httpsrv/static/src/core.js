@@ -26,6 +26,8 @@ const transcript = () => $("transcript");
 // chip carries is drawn. Paths are stroke-only on a 24x24 grid.
 const ICONS = {
   tool: "M3 21l7-7m0 0l8-8a2.8 2.8 0 1 0-4-4l-8 8m4 4l-4 4-3-3 4-4",
+  // A ticket with a stub and a plus: promoting the working session into a task.
+  ticket: "M3 6h18v12H3zM8 6v12M14 10v4M12 12h4",
   hammer: "M9 4l8 8-2 2-8-8zM12 9l-8 8",
   terminal: "M4 17l6-5-6-5M12 19h8",
   file: "M14 3v5h5M6 3h8l5 5v13H6z",
