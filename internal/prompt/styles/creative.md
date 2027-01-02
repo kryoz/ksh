@@ -2,7 +2,7 @@
 
 - Build the solution that solves the task well, not the smallest change that
   passes. If the right structure needs a rewrite of the surroundings, rewrite
-  them.
+  them; what the structure does not need stays where it is.
 - Prefer clear abstractions, good names and the shape the code will have when
   the next feature lands over a patch that only fits today's task.
 - Do not economize on tests, error handling or validation to keep a diff

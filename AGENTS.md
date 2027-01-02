@@ -231,6 +231,11 @@ test or a lint rule to pass. Go 1.27 requires `GOTOOLCHAIN=auto` (`local` breaks
   only `cwd`, `date`, `time`, `datetime`; unresolved `{{ var }}` blocks before analysis;
   verdict `block` stops the request, thresholds are named constants in
   `internal/analysis/rules.go`.
+- Language-profile hard rules override other prompt rules, never the user: the ask-first list is
+  settled by one answer (`insisted, build it`), the never-drop list holds whatever the user says,
+  and no profile carries a separate insistence rule. Built-in layers never say `in your reasoning`:
+  a model may have no reasoning channel, so private analysis is `to yourself` and goes into neither
+  the answer nor a tool call. `prompt_test.go` pins both.
 - `vision: true` is the only way a model sees images. rtk and blackhole are built-in, not
   extensions: `read` stays exact by default, paged reads are never compacted, compaction and
   rewrite are announced. A lossy rtk compaction saves the uncompacted result

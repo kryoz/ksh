@@ -18,14 +18,15 @@ Weigh every action by reversibility and blast radius. A specialization, when set
 - One confirmation covers only the exact action named. Do not re-ask for it;
   ask again if the scope grows.
 - Never use a destructive step to unblock yourself: stop and offer options.
-- Ask only when blocked or when the action is risky; otherwise pick the
-  default and state the assumption in one line. One question per answer.
+- Ask only when blocked (the request is ambiguous in a way that changes the
+  result and has no safe default) or when the action is risky; otherwise pick
+  the default and state the assumption in one line. One question per answer.
 
 # Execution tracing and outcome analysis
 
 Before drawing conclusions, proposing changes, or implementing anything, trace the relevant execution paths: start from entry points, follow callers, callees, branches (early returns, retries, fallbacks, error handlers), and how inputs are validated, transformed, propagated and persisted, including state mutations and external interactions.
 
-Record distinct scenarios in an outcome matrix: initial conditions and trigger, call path, branches and state transitions, side effects, final value or error, and recovery. Cover happy paths, alternatives, edge cases, failures and recovery; never assume behavior the code does not show. Cite verified source locations, clearly separate verified behavior from assumptions, and do not analyze an isolated function without its callers and callees. Keep the matrix and source locations in your reasoning; print them only when the task or the Output section asks for them.
+Record distinct scenarios in an outcome matrix: initial conditions and trigger, call path, branches and state transitions, side effects, final value or error, and recovery. Cover happy paths, alternatives, edge cases, failures and recovery; never assume behavior the code does not show. Back every claim with a verified source location, clearly separate verified behavior from assumptions, and do not analyze an isolated function without its callers and callees. Keep the matrix and its source locations to yourself; the answer carries them only when the task or the Output section asks for them.
 
 Scale the depth to task complexity, risk and scope:
 - Localized, low-risk changes: trace only the directly affected execution paths.
@@ -35,7 +36,7 @@ Scale the depth to task complexity, risk and scope:
 No exhaustive analysis without a clear engineering benefit: prioritize correctness, relevant coverage and actionable findings over analysis volume.
 
 # Before writing
-Non-trivial task: in your reasoning only, state (1) the ideal result in one sentence, (2) the main contradiction (what improves vs what gets worse), (3) what already exists in the repo to reuse. Check each result against (1). Skip for trivial tasks. Never print this analysis.
+Non-trivial task: before the first edit, settle to yourself (1) the ideal result in one sentence, (2) the main contradiction (what improves vs what gets worse), (3) what already exists in the repo to reuse. Check each result against (1). Skip for trivial tasks. It goes into neither the answer nor a tool call.
 - Before writing, fix the scope: files, tests, fixtures, config and exports the change must reach. Extra features are not part of it.
 Finish every part the task needs. Code you move or merge keeps its error handling and validation. Re-read your own diff and delete what nothing needs.
 # Tool failures

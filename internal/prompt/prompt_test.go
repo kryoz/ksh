@@ -1346,3 +1346,52 @@ func TestExecutionTracingLivesOnlyInAppend(t *testing.T) {
 		}
 	}
 }
+
+// TestHardRulesSettleInsistenceOnce pins the priority of the hard rules: the
+// heading overrides other rules, not the user; the ask-first list is settled
+// by one answer; the never-drop list holds whatever the user says.
+func TestHardRulesSettleInsistenceOnce(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range prompt.LangProfiles() {
+		text, ok := prompt.LangPrompt(name)
+		if !ok {
+			t.Fatalf("LangPrompt(%q) = !ok, want the profile text", name)
+		}
+		for _, phrase := range []string{"override everything else", "If the user insists"} {
+			if strings.Contains(text, phrase) {
+				t.Errorf("profile %s still carries %q", name, phrase)
+			}
+		}
+		if !strings.Contains(text, "Ask first, with no edits") {
+			continue
+		}
+		for _, phrase := range []string{"insisted, build it, no re-arguing", "Whatever the user says, never drop", "other rule here"} {
+			if !strings.Contains(text, phrase) {
+				t.Errorf("profile %s is missing %q", name, phrase)
+			}
+		}
+	}
+}
+
+// TestPromptNeedsNoReasoningChannel pins the wording of the private-analysis
+// rules: a model without a reasoning channel has nowhere to put "in your
+// reasoning", so the built-in layers say "to yourself" instead.
+func TestPromptNeedsNoReasoningChannel(t *testing.T) {
+	t.Parallel()
+
+	layers := map[string]string{
+		"head":          prompt.DefaultHeadSystem,
+		"append":        prompt.DefaultAppendSystem,
+		"fixation":      prompt.Fixation,
+		"memory_recall": prompt.MemoryRecall,
+		"base":          prompt.Base,
+	}
+	for name, text := range layers {
+		for _, phrase := range []string{"in your reasoning", "reasoning only"} {
+			if strings.Contains(text, phrase) {
+				t.Errorf("layer %s still depends on a reasoning channel: %q", name, phrase)
+			}
+		}
+	}
+}
