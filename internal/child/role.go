@@ -42,11 +42,8 @@ func ResearchRole() Role {
 		Head:       prompt.ResearchRole,
 		OwnContext: true,
 		Allows:     researchAllows,
-		Note: "research: the research tool runs one child agent on its own compact prompt, " +
-			"on an empty history, with read-only tools. Use it for a question that needs many reads " +
-			"and no edits: the child returns one report, and its transcript stays out of this session. " +
-			"Depth is one: the child has no research tool.",
-		Door: "the research tool (read-only investigation, one report)",
+		Note:       "research is read-only and returns one report.",
+		Door:       "the research tool (read-only investigation, one report)",
 	}
 }
 
@@ -58,11 +55,8 @@ func TodoistRole() Role {
 		Head:    prompt.TodoistRole,
 		Allows:  todoistAllows,
 		Refusal: todoistRefusal,
-		Note: "todoist: the todo tool gains the run op. todo run starts one task on a child agent " +
-			"that shares this session's prompt prefix, on an empty history, with the parent's tools " +
-			"except the list and research. The child returns one report (CHANGES, CHECKS, GAPS); " +
-			"review it, then mark the task done or keep iterating. Depth is one: the child has no " +
-			"run and no research.",
+		Note: "todo run returns CHANGES, CHECKS and GAPS, so review it, then mark the task " +
+			"done or keep iterating.",
 		Door: "the run op of the todo tool (one task of the list, the parent's tools)",
 	}
 }
@@ -113,11 +107,8 @@ func GuidanceHeader(roles ...Role) string {
 		return ""
 	}
 
-	return "Delegated agents: this harness runs child agents on an empty history, one task each. " +
-		"A role that shares this session's prompt prefix reuses its text; a role that owns its " +
-		"context pays for its own, smaller prompt. The doors are " + doorText + ". " +
-		"Depth is one: a child starts no child. Delegate the work whose reading you do not need to " +
-		"keep in this context, and read a child report as its claim, not as verified work."
+	return "Delegates run on an empty history, one task each, depth one: a child starts no child. " +
+		"The doors are " + doorText + ". A child's report is its claim, not verified work."
 }
 
 // doors names the entry points of the given roles in the order they were

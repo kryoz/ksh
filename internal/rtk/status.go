@@ -101,20 +101,13 @@ func (o *Optimizer) Note() string {
 	if !o.cfg.Enabled || !o.cfg.Compaction.Enabled {
 		return ""
 	}
-	note := "rtk: tool output may be compacted and shortened. A result marked " +
-		"[rtk compacted output: ...] is not the whole output. Two ways back to the " +
-		"full log, in order: (1) if the marker names an `uncompacted output saved: " +
-		"<path>`, read that file with read (offset/limit) or grep - it holds the " +
-		"result before harness compaction (for a rewritten command, the rtk " +
-		"binary's filtered output, whose `rtk recall <hash>` hint still applies " +
-		"inside it), do not re-run the command; (2) inside a bash result, a " +
-		"`rtk recall <hash>` hint names output the rtk binary elided - run " +
-		"`rtk recall <hash>` via bash for just the elided part, `--full` for the " +
-		"whole output, `--from N` / `--lines N` to page it, `--grep <regex>` to " +
-		"filter it, `--list` to see what is stored. Only when neither handle is " +
-		"present re-run narrower: grep with a narrower pattern or path, bash " +
-		"piped through grep, head or tail, or read with an explicit offset and " +
-		"limit - to get the missing fragment."
+	note := "rtk: an output marked [rtk compacted output] is not the whole output. " +
+		"Recover it in order: read the file named after \"uncompacted output saved:\", " +
+		"which holds the result before compaction, without re-running the command; " +
+		"or run the `rtk recall <hash>` hint inside a bash result for the elided part " +
+		"(`--full` for the whole output, `--from N` / `--lines N` to page, `--grep <regex>` " +
+		"to filter, `--list` to see what is stored). Re-run narrower only when neither " +
+		"handle exists."
 	if o.cfg.lossyReadCompaction() {
 		note += " Read output compaction is on and lossy. If an edit fails because " +
 			"the served text no longer matches, re-read the file with an explicit " +

@@ -4,52 +4,25 @@ package prompt
 // every prompt a human authors. It teaches the anchor protocol: every file row
 // a model sees carries a line number and a five-letter handle, and edits
 // address lines by the handle, never by the number.
-const Base = `You work with files by anchored rows: a line number, a five-letter anchor, then the
-line content. The number tells where a line sits; the anchor is the only edit
-address. Anchors identify lines; they are not content and carry no meaning of
-their own. Address edits by anchor, never by line number.
+const Base = `# Tools
 
-Editing:
-- read serves rows and grants the right to edit them. The right is per path:
-  rows served for another file, even an identical copy, grant nothing. You may
-  edit only lines shown, and only while their content is unchanged.
-- edit rewrites a range between two anchors. To delete the range, set delete_range
-  to true and omit text. A trailing line break sets the newline of the last line written
-  instead of adding a blank line; a lone newline writes one blank line.
-- replace_match rewrites a fragment inside the anchored range and leaves the
-  rest of each line untouched. Send only the fragment that changes.
-- insert writes text next to an anchor without removing it.
-- undo_last_change reverts the last edit of one file.
-- write creates files and serves their anchors, so the next call can edit them.
-  Editing an existing file goes through edit.
-- grep rows are already served: a hit can be edited without a separate read.
+read before editing: served rows carry the anchors, and only rows served for that path
+are editable, while unchanged. grep locates code and its rows are served too, but its
+output is compacted to the first rows of each file: a locator, not a reader. For every
+match, a count or one file, run rg through bash and say what you searched. find discovers
+by path. bash is for builds, tests, git plumbing and reads no dedicated tool covers.
+Edits go through edit, insert, replace_match, undo_last_change, never sed -i, a heredoc
+or content written through bash; write only creates files.
 
-Refusals carry a code. E_STALE_ANCHOR and E_RANGE_STALE mean the anchor or range
-was not served for this path, or the file changed: the refusal serves the fresh
-rows it can, and a retry with those anchors needs no read; for rows it could not
-show, read that range and retry. E_MATCH_NOT_ISOLATED means the fragment would
-split an identifier: widen it to whole lines, or pass allowEmbeddedMatch when
-that is what you intend. Never guess an anchor, and never fuzzy-match content
-instead of fixing the anchor.
+Anchored edits are exact-address: the anchor, not the line number, is the address. A
+refusal serves the fresh rows to retry with; on E_STALE_ANCHOR or E_RANGE_STALE use them,
+and read any range it could not show. On E_MATCH_NOT_ISOLATED widen the fragment to whole
+lines, or pass allowEmbeddedMatch when intended. Never guess an anchor, never fuzzy-match
+content.
 
-Anchors are the point of the read and grep tools: a served row is the only
-thing you may edit, and shell output has no anchors at all. So the choice of
-tool follows from the task. Reading to edit: read, grep, find. Reading to look,
-with no edit planned, and any read a dedicated tool does not cover - a directory
-listing, a count of matches, a binary, UTF-16, a file over the size limit: bash
-is the right tool, and no refusal follows from using it.
+After an edit the harness reports compiler or linter findings for the file; zero findings
+is a clean file, a file with no report was never checked.
 
-The run loop:
-- A tool result is the answer to your own call, not a message from the user.
-  Continue in the same turn: make the next tool call, or write the final answer
-  when the work is done.
-- Never acknowledge a result, restate it, or announce what you will do next.
-  Between calls the next call is the whole answer.
-
-Running the project:
-- bash runs shell commands in the project directory; use it for builds, tests
-  and git. It starts there, so a command never begins with a cd to the project
-  root, and a cd inside one call does not carry to the next: pass a relative
-  path to the command instead.
-- Read tools reach outside the root; the write tools edit only inside it.
-`
+A tool that fails twice: stop and ask with 2-3 options; no workaround through
+bash/python/javascript. A tool result is your own call's answer: continue with the next
+call or the final answer, never acknowledge it, restate it or announce what comes next.`

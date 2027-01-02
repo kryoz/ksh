@@ -153,7 +153,7 @@ func TestNoteIsTheCatalog(t *testing.T) {
 	set := skills.Load(skills.Config{Enabled: true}, "", filepath.Join(root, ".ksh"), root)
 
 	note := set.Note()
-	for _, want := range []string{"deploy [project]", "Ship it", filepath.Join(root, ".ksh", "skills", "deploy", "SKILL.md"), `Use the skill "go-review"`} {
+	for _, want := range []string{"deploy [project]", "Ship it", filepath.Join(root, ".ksh", "skills", "deploy", "SKILL.md"), "read that file first"} {
 		if !strings.Contains(note, want) {
 			t.Fatalf("note has no %q:\n%s", want, note)
 		}

@@ -720,7 +720,7 @@ func TestOptimizerNote(t *testing.T) {
 	}{
 		{
 			name:     "default config tells to re-run narrower",
-			contains: []string{"re-run narrower", "[rtk compacted output", "uncompacted output saved", "rtk recall"},
+			contains: []string{"Re-run narrower", "[rtk compacted output", "uncompacted output saved", "rtk recall", "--full", "--from N", "--lines N", "--grep <regex>", "--list"},
 			absent:   []string{"Read output compaction is on"},
 		},
 		{
@@ -736,7 +736,7 @@ func TestOptimizerNote(t *testing.T) {
 				c.Compaction.SourceFilteringOn = true
 				c.Compaction.SourceFiltering = FilterMinimal
 			},
-			contains: []string{"re-run narrower", "a paged read is never compacted"},
+			contains: []string{"Re-run narrower", "a paged read is never compacted"},
 		},
 	}
 

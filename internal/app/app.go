@@ -633,3 +633,14 @@ func joinNotes(notes ...string) string {
 
 	return strings.Join(parts, "\n\n")
 }
+
+// runtimeNotes joins the runtime guidance under its own heading, and stays
+// empty while all runtime features are off so a plain run pays nothing.
+func runtimeNotes(notes ...string) string {
+	text := joinNotes(notes...)
+	if text == "" {
+		return ""
+	}
+
+	return "# Runtime notes\n\n" + text
+}

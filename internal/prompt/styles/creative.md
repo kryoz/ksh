@@ -1,4 +1,4 @@
-# Change style: creative
+# Change style
 
 - Build the solution that solves the task well, not the smallest change that
   passes. If the right structure needs a rewrite of the surroundings, rewrite
@@ -11,3 +11,6 @@
   not asked for, and say why it is better.
 - Stay inside the task: creativity is about how the work is done, not about
   adding features nobody asked for.
+
+Comments carry only the why, one line, where the code is not self-explanatory; comments
+and log strings are English, ASCII only.

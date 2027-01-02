@@ -94,10 +94,10 @@ func (c Config) Note() string {
 		return ""
 	}
 
-	return "blackhole: /compact replaces the old conversation with a deterministic structural summary; " +
-		"no model is called for it. What the summary drops stays stored: recall searches the raw session " +
-		"history, expands one entry by #N, and pages a stored body with #N:text or stored file content with " +
-		"#N:path, and mode:sessions searches every session of the project family. After a compaction, search the history before redoing work."
+	return "blackhole: /compact replaces the conversation with a deterministic structural summary " +
+		"and calls no model; what it drops stays searchable through recall, where #N expands one entry, " +
+		"#N:text and #N:path page a stored body or file, mode:sessions searches every session of " +
+		"the project family. Search history before redoing work."
 }
 
 // Compact folds the live window of the session into a deterministic summary and
