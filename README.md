@@ -193,3 +193,5 @@ elicitation, режимы и план, уведомления и компакц�
 - `docs/DESIGN.md` — архитектура
 - `docs/ACP.md` — ACP-транспорт: протокол, решения и этапы
 - `docs/INSTALL.md` — установка
+
+Сделано с применением локальных моделей: Qwen 3.8 Flash Next, Muse Glimmer 1.5, Qwen 4 35B.
