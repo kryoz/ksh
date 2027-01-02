@@ -1,17 +1,45 @@
-// render writes text into a block body, turning fenced code into pre blocks.
+// render writes text into a block body, turning fenced code into copyable blocks.
 // Everything is escaped first: model output is data, never markup.
 function render(target, text) {
   const parts = String(text || "").split("```");
   target.textContent = "";
   parts.forEach((part, index) => {
     if (index % 2 === 1) {
-      const pre = document.createElement("pre");
-      pre.textContent = part.replace(/^[a-z]*\n/, "");
-      target.appendChild(pre);
+      target.appendChild(mdCodeBlock(part.replace(/^[a-z]*\n/, "").replace(/\n$/, ""), ""));
       return;
     }
     target.appendChild(document.createTextNode(part));
   });
+}
+
+// mdCodeBlock is one fenced fragment: a caption when the fence names a language,
+// a copy mark for the keyboard, and a click anywhere on the block to copy its
+// body. A non-empty selection is left alone so a reader can still take a slice.
+function mdCodeBlock(code, lang) {
+  const wrap = mk("div", "code");
+  const head = mk("div", "code-head");
+  if (lang) {
+    const caption = mk("span", "lang");
+    caption.textContent = lang;
+    head.appendChild(caption);
+  }
+  const copy = copyMark(() => code);
+  copy.title = "copy code";
+  copy.setAttribute("aria-label", "copy code");
+  head.appendChild(copy);
+  wrap.appendChild(head);
+
+  const pre = mk("pre");
+  pre.textContent = code;
+  wrap.appendChild(pre);
+
+  wrap.onclick = (ev) => {
+    if (ev.button && ev.button !== 0) return;
+    if (ev.target && ev.target.closest && ev.target.closest("button")) return;
+    if (typeof getSelection === "function" && getSelection().toString()) return;
+    copyText(code, copy);
+  };
+  return wrap;
 }
 
 // imageTags draws the attachments of a message: the bytes ride the history as
@@ -111,16 +139,8 @@ function mdCode(lines, from) {
   }
   const used = end - from + (end < lines.length ? 1 : 0);
 
-  const pre = mk("pre");
-  pre.textContent = lines.slice(from + 1, end).join("\n");
-  if (!open[2]) return { node: pre, used: used };
-
-  const wrap = mk("div", "code");
-  const caption = mk("span", "lang");
-  caption.textContent = open[2];
-  wrap.appendChild(caption);
-  wrap.appendChild(pre);
-  return { node: wrap, used: used };
+  const code = lines.slice(from + 1, end).join("\n");
+  return { node: mdCodeBlock(code, open[2]), used: used };
 }
 
 // mdQuote is a run of quoted lines: the marker becomes a left rule and the
