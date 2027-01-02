@@ -138,6 +138,9 @@ test or a lint rule to pass. Go 1.27 requires `GOTOOLCHAIN=auto` (`local` breaks
 
 ## Web client rules
 
+- The modal dialog is top anchored with a fixed width per form (`dialog#modal`, `.wide`, `.form`),
+  never centered with `margin: auto` and never shrink-to-fit: a list that loses a row must not
+  recenter or rescale the box and move the rows still under the cursor.
 - Settings gear renders the one declarative schema from `internal/app/configpanel.go` through
   `get_config`/`set_config`, with no second key table in the page. `scope` is `project`
   (`.ksh/config.json`, default) or `global` (`~/.ksh/config.json`); a `null` change value

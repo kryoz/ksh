@@ -419,12 +419,14 @@ img.attach {
 }
 .chip.cancelled svg, .chip.cancelled .state { color: var(--dim); }
 dialog#modal {
-  margin: auto; max-width: min(900px, 90vw); max-height: 80vh; padding: 0; overflow: hidden;
+  /* Top anchored and one width per form: a list that loses a row must not move
+     the rows still on screen, so the browser never recenters or rescales the box. */
+  margin: 8vh auto auto; width: min(900px, 90vw); max-height: 80vh; padding: 0; overflow: hidden;
   background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
 }
 /* The git diff needs the room a side-by-side pair takes: each side keeps half
    the window, so the wide form opens at 1400px instead of the 900px of a panel. */
-dialog#modal.wide { max-width: min(1400px, 96vw); max-height: 90vh; }
+dialog#modal.wide { width: min(1400px, 96vw); max-height: 90vh; }
 dialog#modal[open] { display: flex; flex-direction: column; }
 dialog#modal::backdrop { background: var(--backdrop); }
 #modal .head { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
