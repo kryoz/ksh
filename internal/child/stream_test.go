@@ -178,7 +178,7 @@ func TestStreamProgress(t *testing.T) {
 					notes = append(notes, activity.Text)
 				}
 			})
-			s.head("todoist", ModeFresh)
+			s.head(brief{role: "todoist", mode: ModeFresh})
 			for _, ev := range test.events {
 				s.event(ev)
 			}
@@ -207,10 +207,24 @@ func TestStreamHeadAndBudget(t *testing.T) {
 		}
 		got = append(got, activity)
 	})
-	s.head("todoist", ModeFresh)
+	s.head(brief{
+		role: "todoist", mode: ModeFresh, goal: "fix the thing",
+		scope: "internal/x", bounds: "the parent's tools, one task", timeoutMs: 600000,
+	})
 	if len(got) != 1 || got[0].Kind != protocol.ActivityHead ||
-		got[0].Role != "todoist" || got[0].Mode != ModeFresh {
-		t.Fatalf("head = %+v, want the head line a client keys on", got)
+		got[0].Role != "todoist" || got[0].Mode != ModeFresh ||
+		got[0].Goal != "fix the thing" || got[0].Scope != "internal/x" ||
+		got[0].Bounds != "the parent's tools, one task" || got[0].TimeoutMs != 600000 {
+		t.Fatalf("head = %+v, want the head line a client keys on with the brief", got)
+	}
+
+	// A long goal rides the head clipped: the brief is a caption, the first
+	// user message of the run holds the whole words.
+	long := strings.Repeat("word ", 1000)
+	s.head(brief{role: "todoist", mode: ModeFresh, goal: long})
+	clipped := got[len(got)-1]
+	if clipped.Goal != clipText(long, activityTextClip) || len([]rune(clipped.Goal)) != activityTextClip+3 {
+		t.Fatalf("head goal = %d runes, want it clipped to %d", len([]rune(clipped.Goal)), activityTextClip)
 	}
 
 	for i := 0; i < 8000; i++ {
@@ -237,8 +251,7 @@ func TestStreamWithoutEmit(t *testing.T) {
 	t.Parallel()
 
 	s := newStream(nil)
-	s.head("research", ModeFresh)
-	s.event(event(t, protocol.EventToolStart, protocol.ToolStartData{ID: "1", Name: "read"}))
+	s.head(brief{role: "research", mode: ModeFresh})
 }
 
 func event(t *testing.T, typ string, data any) protocol.Event {

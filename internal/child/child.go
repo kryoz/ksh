@@ -253,7 +253,15 @@ func (r *Runner) Run(ctx context.Context, goal, scope, report string, opts ...Ru
 		stopWrapUp = timer.Stop
 		defer timer.Stop()
 	}
-	activity.head(r.role.Name, r.cfg.Mode)
+	activity.head(brief{
+		role:      r.role.Name,
+		mode:      r.cfg.Mode,
+		goal:      goal,
+		scope:     scope,
+		report:    report,
+		bounds:    r.role.Bounds,
+		timeoutMs: r.cfg.TimeoutMs,
+	})
 	settled := drain(agent.Events(), activity)
 
 	if err := agent.Prompt(runCtx, first); err != nil {

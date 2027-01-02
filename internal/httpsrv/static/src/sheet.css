@@ -589,6 +589,11 @@ dialog#modal::backdrop { background: var(--backdrop); }
    for a row that stands on its own in the reading column. */
 .sub .strip { margin: 0; padding: 0; }
 .sub .note { color: var(--violet); font-size: 11px; }
+/* The brief of a run rides its head line: the task the parent asked for, then
+   the limits of the run on one dim line, before the first call of the run. */
+.sub .brief { display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.sub .brief .task { white-space: pre-wrap; word-break: break-word; }
+.sub .brief .meta { color: var(--violet); font-size: 11px; white-space: pre-wrap; word-break: break-word; }
 /* The working note of a live child run breathes while the stream is quiet. */
 .sub .note.live { animation: chipBreath 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .sub .note.live { animation: none; } }

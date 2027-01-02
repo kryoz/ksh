@@ -10,7 +10,9 @@ import (
 // styles it.
 const (
 	// ActivityHead opens a stream: it names the role and the mode of the run,
-	// and is the line a client keys the whole output on.
+	// carries the brief of the run - the task, the scope, the report form, the
+	// bounds and the wall-clock limit - and is the line a client keys the whole
+	// output on.
 	ActivityHead = "head"
 	// ActivityTurn marks a turn of the child model.
 	ActivityTurn = "turn"
@@ -34,9 +36,21 @@ const (
 type ChildActivity struct {
 	// Kind is one of the Activity constants.
 	Kind string `json:"kind"`
-	// Role and Mode name the run, on the head line only.
+	// Role and Mode name the run, on the head line only. The rest of the brief
+	// rides the head too: the task the parent asked for, the scope and the
+	// report form it was given, the bounds the run works under and the
+	// wall-clock limit it answers to.
 	Role string `json:"role,omitempty"`
 	Mode string `json:"mode,omitempty"`
+	Goal string `json:"goal,omitempty"`
+	// Scope names the files and boundaries the run stays inside.
+	Scope string `json:"scope,omitempty"`
+	// ReportForm is the shape the parent asked the result in.
+	ReportForm string `json:"report_form,omitempty"`
+	// Bounds is the human line about what the run may do.
+	Bounds string `json:"bounds,omitempty"`
+	// TimeoutMs is the wall-clock limit of the run; 0 is no limit.
+	TimeoutMs int `json:"timeout_ms,omitempty"`
 	// CallID names the call a line is about: it pairs the answer of a tool with
 	// the call that asked for it.
 	CallID string `json:"call_id,omitempty"`
@@ -54,8 +68,7 @@ type ChildActivity struct {
 	PromptTokens  int     `json:"prompt_tokens,omitempty"`
 	ContextWindow int     `json:"context_window,omitempty"`
 	WindowUsed    float64 `json:"window_used,omitempty"`
-	// IsError marks a result that failed.
-	IsError bool `json:"is_error,omitempty"`
+	IsError       bool    `json:"is_error,omitempty"`
 	// Text is assistant text of the child, or the words of a note.
 	Text string `json:"text,omitempty"`
 }

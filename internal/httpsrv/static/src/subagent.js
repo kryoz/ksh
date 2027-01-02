@@ -40,13 +40,54 @@ function subInit(box) {
 }
 
 // subBox opens the framed box a child run works in: a block of the conversation
-// named by the role, with the work growing inside.
-function subBox(role) {
-  const entry = block("sub", "subagent " + (role || "child"));
-  const box = subInit(mk("div", "sub"));
+// named by the role, the brief of the run on top, the work growing inside.
+function subBox(head) {
+  const entry = block("sub", "subagent " + (head.role || "child"));
+  const box = subOpen(head);
   entry.body.appendChild(box);
 
   return box;
+}
+
+// subOpen starts the box of a run from its head: the brief rides first, so the
+// reader sees the task and the limits before the first call of the run.
+function subOpen(head) {
+  const box = subInit(mk("div", "sub"));
+  const brief = subBrief(head);
+  if (brief) box.appendChild(brief);
+
+  return box;
+}
+
+// subBrief draws what the head line tells about a run: the task the parent
+// asked for, the scope and the report form it was given, the bounds it works
+// under and its wall-clock limit. A head with no brief draws nothing: a stream
+// from before the brief rode the head says nothing about the task.
+function subBrief(head) {
+  const facts = [];
+  if (head.scope) facts.push("scope: " + head.scope);
+  if (head.report_form) facts.push("report: " + head.report_form);
+  if (head.bounds) facts.push(head.bounds);
+  if (head.timeout_ms > 0) facts.push(limitText(head.timeout_ms));
+  const brief = mk("div", "brief");
+  if (head.goal) {
+    const task = mk("div", "task");
+    task.textContent = head.goal;
+    brief.appendChild(task);
+  }
+  if (facts.length) {
+    const meta = mk("div", "meta");
+    meta.textContent = facts.join(" · ");
+    brief.appendChild(meta);
+  }
+
+  return brief.childNodes.length ? brief : null;
+}
+
+// limitText names a wall-clock bound in the unit it reads best in.
+function limitText(ms) {
+  if (ms >= 60000 && ms % 60000 === 0) return "limit " + ms / 60000 + " min";
+  return "limit " + Math.round(ms / 1000) + " s";
 }
 
 // subFeed draws the events one chunk carries. The stream closes every line, and
@@ -181,8 +222,8 @@ function subCallKey(ev) {
 // modal of a running child rebuilds it on every update, so it reads from the
 // head. It opens scrolled to the newest block.
 function subagentPanel(text) {
-  const box = subInit(mk("div", "sub"));
   const stream = String(text || "");
+  const box = subOpen(subHead(stream) || {});
   subFeed(box, stream.endsWith("\n") ? stream : stream + "\n");
 
   return box;
@@ -207,7 +248,7 @@ function subagentGrow(card, chunk) {
   if (!card.sub) {
     const head = subHead(data.live);
     if (!head) return;
-    card.sub = subBox(head.role);
+    card.sub = subBox(head);
   }
   subFeed(card.sub, chunk, true);
 }

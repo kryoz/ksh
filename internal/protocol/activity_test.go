@@ -17,9 +17,15 @@ func TestParseChildActivity(t *testing.T) {
 		parsed bool
 	}{
 		{
-			name:   "the head line a client keys the stream on",
-			line:   `{"kind":"head","role":"research","mode":"fresh"}`,
-			want:   protocol.ChildActivity{Kind: protocol.ActivityHead, Role: "research", Mode: "fresh"},
+			name: "the head line a client keys the stream on",
+			line: `{"kind":"head","role":"research","mode":"fresh","goal":"how is x built",` +
+				`"scope":"internal/x","report_form":"short lines","bounds":"read-only tools, one report",` +
+				`"timeout_ms":600000}`,
+			want: protocol.ChildActivity{
+				Kind: protocol.ActivityHead, Role: "research", Mode: "fresh",
+				Goal: "how is x built", Scope: "internal/x", ReportForm: "short lines",
+				Bounds: "read-only tools, one report", TimeoutMs: 600000,
+			},
 			parsed: true,
 		},
 		{
@@ -124,6 +130,23 @@ func TestChildActivityWireShape(t *testing.T) {
 	}
 	want := `{"kind":"result","call_id":"c1","name":"read","content":"package main",` +
 		`"bytes":12,"is_error":true,"text":"note"}`
+	if string(data) != want {
+		t.Fatalf("marshal = %s, want %s", data, want)
+	}
+
+	// The head carries the brief of the run: the task, the scope, the report
+	// form, the bounds and the wall-clock limit.
+	data, err = json.Marshal(protocol.ChildActivity{
+		Kind: protocol.ActivityHead, Role: "research", Mode: "fresh",
+		Goal: "how is x built", Scope: "internal/x", ReportForm: "short lines",
+		Bounds: "read-only tools, one report", TimeoutMs: 600000,
+	})
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	want = `{"kind":"head","role":"research","mode":"fresh","goal":"how is x built",` +
+		`"scope":"internal/x","report_form":"short lines","bounds":"read-only tools, one report",` +
+		`"timeout_ms":600000}`
 	if string(data) != want {
 		t.Fatalf("marshal = %s, want %s", data, want)
 	}

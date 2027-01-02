@@ -63,8 +63,7 @@ function drawArtifact(art, into) {
     const head = subHead(stream);
     if (!head) return;
     const entry = block("sub", "subagent " + (head.role || "child"), null, into);
-    const box = subInit(mk("div", "sub"));
-    entry.body.appendChild(box);
+    const box = subOpen(head);
     const key = art.data.call_id && chipKeys.get(art.data.call_id);
     const data = key && full.get(key);
     if (data) data.live = stream;

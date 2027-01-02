@@ -49,10 +49,30 @@ func newStream(emit func(string)) *stream {
 	return &stream{emit: emit}
 }
 
-// head opens the stream with the role and the mode, the one line a client keys
-// the whole output on.
-func (s *stream) head(role, mode string) {
-	s.line(protocol.ChildActivity{Kind: protocol.ActivityHead, Role: role, Mode: mode})
+// brief is what a run tells about itself before its work: who runs, the task
+// the parent asked for, the scope and the report form it was given, and the
+// bounds the run works under.
+type brief struct {
+	role, mode, goal, scope, report, bounds string
+	timeoutMs                               int
+}
+
+// head opens the stream with the brief of the run: the line a client keys the
+// whole output on. The task and the limits ride it, so a reader sees what the
+// child is on and what it may do without opening the call's modal. Long texts
+// are clipped to the text bound: the brief is a caption, the first user
+// message of the run holds the whole words.
+func (s *stream) head(b brief) {
+	s.line(protocol.ChildActivity{
+		Kind:       protocol.ActivityHead,
+		Role:       b.role,
+		Mode:       b.mode,
+		Goal:       clipText(b.goal, activityTextClip),
+		Scope:      clipText(b.scope, activityTextClip),
+		ReportForm: clipText(b.report, activityTextClip),
+		Bounds:     b.bounds,
+		TimeoutMs:  b.timeoutMs,
+	})
 }
 
 // event turns one child event into activity lines.

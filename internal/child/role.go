@@ -29,6 +29,10 @@ type Role struct {
 	Refusal func(name string) string
 	// Note is the tooling-layer guidance, shipped while the role is enabled.
 	Note string
+	// Bounds is the human line about what the run may do: it rides the head of
+	// the activity stream, so a reader of the run sees its limits without
+	// reading the role file.
+	Bounds string
 	// Door names the entry point the parent calls: the tool or the op the role
 	// rides, so the declaration of the agents reaches the callable surface.
 	Door string
@@ -42,6 +46,7 @@ func ResearchRole() Role {
 		Head:       prompt.ResearchRole,
 		OwnContext: true,
 		Allows:     researchAllows,
+		Bounds:     "read-only tools, one report",
 		Note:       "research is read-only and returns one report.",
 		Door:       "the research tool (read-only investigation, one report)",
 	}
@@ -55,6 +60,7 @@ func TodoistRole() Role {
 		Head:    prompt.TodoistRole,
 		Allows:  todoistAllows,
 		Refusal: todoistRefusal,
+		Bounds:  "the parent's tools, one task, no nested delegation",
 		Note: "todo run returns CHANGES, CHECKS and GAPS, so review it, then mark the task " +
 			"done or keep iterating.",
 		Door: "the run op of the todo tool (one task of the list, the parent's tools)",

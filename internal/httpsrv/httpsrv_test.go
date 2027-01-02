@@ -823,6 +823,41 @@ func TestPageShipsTheSubagentCtx(t *testing.T) {
 	}
 }
 
+// TestPageShipsTheSubagentBrief guards the brief of a child run: the head line
+// carries the task and the limits, and the page draws them on top of the run's
+// box - live, in the modal of the call and on a replay of a saved stream alike.
+func TestPageShipsTheSubagentBrief(t *testing.T) {
+	t.Parallel()
+
+	server, _ := newServer(t, httpsrv.Options{Token: testToken})
+	page := page(t, server.URL)
+
+	wants := []string{
+		"function subBrief(head) {",
+		"function subOpen(head) {",
+		"const box = subOpen(head);",
+		"const box = subOpen(subHead(stream) || {});",
+		"card.sub = subBox(head);",
+		`if (head.scope) facts.push("scope: " + head.scope);`,
+		`if (head.timeout_ms > 0) facts.push(limitText(head.timeout_ms));`,
+		"function limitText(ms) {",
+		".sub .brief .task {",
+		".sub .brief .meta {",
+	}
+	for _, want := range wants {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the page is missing %q", want)
+		}
+	}
+	// The brief is drawn from the head event, never from text the page parses
+	// out of the stream body: the head is the record, the body is the work.
+	open := strings.Index(page, "function subOpen(head) {")
+	feed := strings.Index(page, "function subFeed(box, chunk, live) {")
+	if open < 0 || feed < 0 || open > feed {
+		t.Fatal("the brief of a child run must open the box before the run is fed")
+	}
+}
+
 // TestPageShipsAttachmentRendering guards how a prompt attachment reaches the
 // screen: the picture is drawn from its own bytes, and only a type the page names
 // as an image is allowed into an element address.
