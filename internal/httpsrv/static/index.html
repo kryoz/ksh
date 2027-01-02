@@ -833,10 +833,16 @@ header .prompt-label {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* The transform entry sits under the task card until the poll learns the
+   manager runs and the project has no active task; the hidden attribute must
+   win over the link's inline-flex display. */
+#dock #taskTransform { display: inline-flex; align-self: flex-start; }
+#dock #taskTransform[hidden] { display: none; }
 @media (max-width: 720px) {
   header .prompt-pick { flex-direction: row; align-items: center; }
   header .prompt-pick select { flex: 0 1 auto; }
   #dock .task-widget { width: auto; padding: 4px 8px; }
+  #dock .dock-head #taskTransform { padding: 4px 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
 /* The name of the project is the long, variable part of the button, so it is the
    piece that gives: the branch the button ends with keeps its room and stays read.
@@ -1209,6 +1215,7 @@ header .prompt-label {
   }
   #dock .dock-head #tasksLink { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   #dock .dock-head .task-widget { flex: 0 1 200px; min-width: 0; }
+  #dock .dock-head #taskTransform { flex: 0 1 auto; min-width: 0; align-self: center; }
   #dock .dock-head + .dock-plan { margin-top: 0; padding-top: 0; border-top: none; }
   #dock .dock-plan { flex: 1 1 auto; min-width: 0; }
   #dock.open .dock-head + .dock-plan { margin-top: 0; padding-top: 6px; border-top: 1px solid var(--line-soft); }
@@ -1688,6 +1695,8 @@ html.board-view #board { display: flex; }
     <div class="dock-head">
       <a id="tasksLink" class="tools-link" href="?view=tasks" title="Task pipeline" aria-label="Task pipeline">Task pipeline</a>
       <button id="taskWidget" class="task-widget" type="button" hidden></button>
+      <button id="taskTransform" class="tools-link" type="button"
+              title="Transform the current session into a ticket" aria-label="Transform to ticket" hidden>Transform to ticket</button>
     </div>
     <div class="dock-plan">
       <!-- The handle of the plan: on a narrow window the strip under the header
@@ -9844,12 +9853,13 @@ function paintTaskWidget(task) {
 }
 
 // refreshTaskWidget follows the state poll and turn boundaries: the stream of a
-// project carries no task_update, so the snapshot comes from task_list.
+// project carries no task_update, so the snapshot comes from task_list and the
+// transform entry is gated by the manager status in the same poll.
 function refreshTaskWidget() {
   if (boardMode) return;
   const root = projectRoot;
   const path = sessionPath;
-  if (!root || !path) { paintTaskWidget(null); return; }
+  if (!root || !path) { paintTaskWidget(null); paintTaskTransform(false); return; }
   const key = root + "\0" + path;
   const now = Date.now();
   // A stalled request must not freeze the widget forever; the generation check
@@ -9861,19 +9871,96 @@ function refreshTaskWidget() {
   taskWidgetState.key = key;
   taskWidgetState.since = now;
 
-  command("task_list", { project: root, limit: TASK_WIDGET_LIMIT }).then((r) => {
+  Promise.all([
+    command("task_list", { project: root, limit: TASK_WIDGET_LIMIT }),
+    command("tasks", { action: "status" }),
+  ]).then(([r, mgr]) => {
     // A poll from a session that was replaced must not paint over the new one.
     if (gen !== taskWidgetState.gen) return;
     taskWidgetState.busy = false;
     if (boardMode || projectRoot !== root || sessionPath !== path) return;
-    if (!r.success) { paintTaskWidget(null); return; }
+    if (!r.success) { paintTaskWidget(null); paintTaskTransform(false); return; }
     const tasks = r.data && Array.isArray(r.data.tasks) ? r.data.tasks : [];
     paintTaskWidget(taskWidgetPick(tasks, path));
+    paintTaskTransform(taskTransformShown(tasks, mgr));
   }, () => {
     if (gen !== taskWidgetState.gen) return;
     taskWidgetState.busy = false;
     paintTaskWidget(null);
+    paintTaskTransform(false);
   });
+}
+
+// taskTransformShown keeps the transform entry off while the manager is off
+// or the project already holds an active task: there is no pipeline or no free
+// session to hand over.
+function taskTransformShown(tasks, status) {
+  if (!status || !status.success || !status.data || !status.data.enabled) return false;
+  return !tasks.some(taskWidgetMatches);
+}
+
+function paintTaskTransform(show) {
+  $("taskTransform").hidden = !show;
+}
+
+// openTaskTransform asks only for the task type: the session, its summary and
+// the rest of the task fields come from the project on the server side.
+function openTaskTransform() {
+  openPanel("Transform to ticket", (body) => {
+    const form = mk("form", "task-form");
+    form.noValidate = true;
+    const label = mk("label");
+    label.textContent = "Тип";
+    const type = mk("select");
+    type.name = "type";
+    for (const name of ["coding", "common"]) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      type.appendChild(option);
+    }
+    type.value = "coding";
+    label.appendChild(type);
+    form.appendChild(label);
+
+    const formError = mk("div", "form-error");
+    formError.hidden = true;
+    form.appendChild(formError);
+    const actions = mk("div", "form-actions");
+    const ok = mk("button");
+    ok.type = "submit";
+    ok.textContent = "Ok";
+    const cancel = mk("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => $("modal").close();
+    actions.appendChild(ok);
+    actions.appendChild(cancel);
+    form.appendChild(actions);
+
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      if (ok.disabled) return;
+      ok.disabled = true;
+      formError.hidden = true;
+      command("task_create", { project: projectRoot, type: type.value, transform: true }).then((r) => {
+        ok.disabled = false;
+        if (!r.success) {
+          formError.textContent = r.error.code + ": " + r.error.message;
+          formError.hidden = false;
+          return;
+        }
+        $("modal").close();
+        meta("задача создана: #" + r.data.id);
+        refreshTaskWidget();
+      }, () => {
+        ok.disabled = false;
+        formError.textContent = "запрос не удался";
+        formError.hidden = false;
+      });
+    };
+    body.appendChild(form);
+  }, { form: true });
 }
 
 function taskInfoPanel(title, node) {
@@ -9924,7 +10011,9 @@ function openTaskInfo(task) {
 function initTaskWidget() {
   if (boardMode) return;
   $("taskWidget").onclick = () => openTaskInfo(taskWidgetState.task);
+  $("taskTransform").onclick = openTaskTransform;
   paintTaskWidget(null);
+  paintTaskTransform(false);
 }
 
 initTaskWidget();

@@ -825,10 +825,16 @@ header .prompt-label {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* The transform entry sits under the task card until the poll learns the
+   manager runs and the project has no active task; the hidden attribute must
+   win over the link's inline-flex display. */
+#dock #taskTransform { display: inline-flex; align-self: flex-start; }
+#dock #taskTransform[hidden] { display: none; }
 @media (max-width: 720px) {
   header .prompt-pick { flex-direction: row; align-items: center; }
   header .prompt-pick select { flex: 0 1 auto; }
   #dock .task-widget { width: auto; padding: 4px 8px; }
+  #dock .dock-head #taskTransform { padding: 4px 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
 /* The name of the project is the long, variable part of the button, so it is the
    piece that gives: the branch the button ends with keeps its room and stays read.
@@ -1201,6 +1207,7 @@ header .prompt-label {
   }
   #dock .dock-head #tasksLink { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   #dock .dock-head .task-widget { flex: 0 1 200px; min-width: 0; }
+  #dock .dock-head #taskTransform { flex: 0 1 auto; min-width: 0; align-self: center; }
   #dock .dock-head + .dock-plan { margin-top: 0; padding-top: 0; border-top: none; }
   #dock .dock-plan { flex: 1 1 auto; min-width: 0; }
   #dock.open .dock-head + .dock-plan { margin-top: 0; padding-top: 6px; border-top: 1px solid var(--line-soft); }

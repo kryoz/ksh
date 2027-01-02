@@ -2507,3 +2507,302 @@ func TestManagerFinishReviewAndDeleteAreSerialized(t *testing.T) {
 		t.Fatalf("finishReview after delete = %v, want ErrNotFound", err)
 	}
 }
+
+func awaitAgentIdle(t *testing.T, env *testEnv) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for env.app.Agent.Running() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if env.app.Agent.Running() {
+		t.Fatal("agent did not settle")
+	}
+	// The settle event of the manual turn rides the hub after the run flag drops.
+	time.Sleep(20 * time.Millisecond)
+}
+
+func TestManagerTransformAdoptsSession(t *testing.T) {
+	tests := []struct {
+		name        string
+		typ         string
+		wantReview  bool
+		wantSummary string
+		turns       [][]provider.Event
+	}{
+		{
+			name:        "coding goes to code review with the session summary",
+			typ:         protocol.TaskTypeCoding,
+			wantReview:  true,
+			wantSummary: "готово: парсер поправлен",
+			turns: [][]provider.Event{
+				provider.TextTurn("готово: парсер поправлен", provider.Usage{}),
+				provider.TextTurn("ревью готово", provider.Usage{}),
+			},
+		},
+		{
+			name: "common finishes as done without review",
+			typ:  protocol.TaskTypeCommon,
+			turns: [][]provider.Event{
+				provider.TextTurn("готово", provider.Usage{}),
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			env := newTestEnv(t, config.TasksConfig{Enabled: true, MaxWorkers: 2}, provider.NewFake(test.turns...))
+			ctx := context.Background()
+			if err := env.app.Agent.Prompt(ctx, "  поправь\n парсер  "); err != nil {
+				t.Fatalf("Prompt() error = %v", err)
+			}
+			awaitAgentIdle(t, env)
+			sessionPath := env.app.Agent.State().SessionPath
+			if sessionPath == "" {
+				t.Fatal("the project has no working session to adopt")
+			}
+
+			created, err := env.manager.Create(ctx, protocol.TaskCreateParams{
+				Project: env.root, Type: test.typ, Transform: true,
+			})
+			if err != nil {
+				t.Fatalf("Create(transform) error = %v", err)
+			}
+			if created.Description != "поправь парсер" {
+				t.Fatalf("description = %q, want the last user message", created.Description)
+			}
+			if created.SessionPath != sessionPath {
+				t.Fatalf("session = %q, want the adopted session %q", created.SessionPath, sessionPath)
+			}
+
+			done := awaitTaskStatus(t, env.manager, created.ID, protocol.TaskStatusDone)
+			if done.SessionPath != sessionPath {
+				t.Fatalf("coding session changed: %+v", done)
+			}
+			if test.wantReview {
+				if done.ReviewSessionPath == "" || done.ReviewSessionPath == done.SessionPath {
+					t.Fatalf("expected a distinct review session: %+v", done)
+				}
+				calls := env.fake.Calls()
+				last := calls[len(calls)-1]
+				want := reviewPrompt + "\n\nИтог проведенной работы был следующим:\n" + test.wantSummary
+				found := false
+				for _, msg := range last.Messages {
+					if msg.Role == "user" && strings.Contains(msg.Content, want) {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("review prompt with the session summary was not sent: %+v", last.Messages)
+				}
+			} else if done.ReviewSessionPath != "" {
+				t.Fatalf("common task opened a review session: %+v", done)
+			}
+
+			report, err := env.manager.Get(ctx, created.ID)
+			if err != nil {
+				t.Fatalf("Get() error = %v", err)
+			}
+			if len(report.Events) == 0 || report.Events[0].Reason != "transform to ticket" ||
+				report.Events[0].Actor != protocol.TaskActorUser ||
+				report.Events[0].FromStatus != protocol.TaskStatusNew ||
+				report.Events[0].ToStatus != protocol.TaskStatusInProgress {
+				t.Fatalf("first audit event = %+v, want the transform start", report.Events)
+			}
+			if env.manager.IsProjectLocked(env.root) {
+				t.Fatal("finished task still holds the project lock")
+			}
+		})
+	}
+}
+
+func TestManagerTransformWaitsForRunningTurn(t *testing.T) {
+	fake := provider.NewFake(
+		provider.TextTurn("готово: правки внесены", provider.Usage{}),
+		provider.TextTurn("ревью готово", provider.Usage{}),
+	)
+	fake.Gate = make(chan struct{})
+	env := newTestEnv(t, config.TasksConfig{Enabled: true, MaxWorkers: 2}, fake)
+	ctx := context.Background()
+
+	if err := env.app.Agent.Prompt(ctx, "доработай отчёт"); err != nil {
+		t.Fatalf("Prompt() error = %v", err)
+	}
+	created, err := env.manager.Create(ctx, protocol.TaskCreateParams{
+		Project: env.root, Type: protocol.TaskTypeCoding, Transform: true,
+	})
+	if err != nil {
+		t.Fatalf("Create(transform) error = %v", err)
+	}
+	if created.Status != protocol.TaskStatusInProgress {
+		t.Fatalf("status = %s, want IN PROGRESS while the turn runs", created.Status)
+	}
+	if !env.manager.IsProjectLocked(env.root) {
+		t.Fatal("adopted task does not hold the project lock")
+	}
+	time.Sleep(50 * time.Millisecond)
+	current, err := env.store.Get(ctx, created.ID)
+	if err != nil || current.Status != protocol.TaskStatusInProgress {
+		t.Fatalf("running turn advanced the task: %+v, err = %v", current, err)
+	}
+
+	<-fake.Gate
+	<-fake.Gate
+	done := awaitTaskStatus(t, env.manager, created.ID, protocol.TaskStatusDone)
+	if done.Description != "доработай отчёт" {
+		t.Fatalf("description = %q, want the last user message", done.Description)
+	}
+	calls := env.fake.Calls()
+	last := calls[len(calls)-1]
+	want := reviewPrompt + "\n\nИтог проведенной работы был следующим:\nготово: правки внесены"
+	found := false
+	for _, msg := range last.Messages {
+		if msg.Role == "user" && strings.Contains(msg.Content, want) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("review prompt with the settled turn summary was not sent: %+v", last.Messages)
+	}
+}
+
+func TestManagerTransformBoundary(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name    string
+		params  func(env *testEnv) protocol.TaskCreateParams
+		setup   func(t *testing.T, env *testEnv)
+		wantErr string
+	}{
+		{
+			name: "manager disabled",
+			params: func(env *testEnv) protocol.TaskCreateParams {
+				return protocol.TaskCreateParams{Project: env.root, Type: protocol.TaskTypeCoding, Transform: true}
+			},
+			wantErr: "disabled",
+		},
+		{
+			name: "project missing",
+			params: func(env *testEnv) protocol.TaskCreateParams {
+				return protocol.TaskCreateParams{Project: "", Type: protocol.TaskTypeCoding, Transform: true}
+			},
+			wantErr: "project is required",
+		},
+		{
+			name: "attachments refused",
+			params: func(env *testEnv) protocol.TaskCreateParams {
+				return protocol.TaskCreateParams{
+					Project: env.root, Type: protocol.TaskTypeCoding, Transform: true,
+					Attachments: []protocol.TaskAttachmentInput{{Name: "a.txt", MIME: "text/plain", DataB64: "YQ=="}},
+				}
+			},
+			wantErr: "no attachments",
+		},
+		{
+			name: "project holds an active task",
+			params: func(env *testEnv) protocol.TaskCreateParams {
+				return protocol.TaskCreateParams{Project: env.root, Type: protocol.TaskTypeCoding, Transform: true}
+			},
+			setup: func(t *testing.T, env *testEnv) {
+				createActiveFixture(t, env, env.root)
+			},
+			wantErr: "already has an active task",
+		},
+		{
+			name: "no free worker slot",
+			params: func(env *testEnv) protocol.TaskCreateParams {
+				return protocol.TaskCreateParams{Project: env.root, Type: protocol.TaskTypeCoding, Transform: true}
+			},
+			setup: func(t *testing.T, env *testEnv) {
+				createActiveFixture(t, env, t.TempDir())
+			},
+			wantErr: "no free worker slot",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config.TasksConfig{Enabled: test.name != "manager disabled", MaxWorkers: 2}
+			if test.name == "no free worker slot" {
+				cfg.MaxWorkers = 1
+			}
+			env := newTestEnv(t, cfg, nil)
+			if test.setup != nil {
+				test.setup(t, env)
+			}
+			_, err := env.manager.Create(ctx, test.params(env))
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("Create(transform) error = %v, want %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func createActiveFixture(t *testing.T, env *testEnv, project string) protocol.Task {
+	t.Helper()
+	ctx := context.Background()
+	now := env.clock.Now().UTC().UnixMilli()
+	task, err := env.store.Create(ctx, project, "running work", protocol.TaskTypeCommon,
+		"", "restrained", false, false, "", "", now)
+	if err != nil {
+		t.Fatalf("fixture Create() error = %v", err)
+	}
+	if _, err := env.store.Transition(ctx, task.ID, protocol.TaskStatusNew, protocol.TaskStatusInProgress,
+		protocol.TaskActorManager, "fixture", nil, now); err != nil {
+		t.Fatalf("fixture Transition() error = %v", err)
+	}
+	return *task
+}
+
+func TestTransformDescription(t *testing.T) {
+	tests := []struct {
+		name     string
+		messages []provider.Message
+		handle   string
+		want     string
+	}{
+		{
+			name:   "no messages falls back to the session label",
+			handle: "/p/project.db#abc123",
+			want:   "Задача из сессии abc123",
+		},
+		{
+			name:   "unparsable handle keeps the bare label",
+			handle: "broken",
+			want:   "Задача из сессии",
+		},
+		{
+			name: "last user message wins",
+			messages: []provider.Message{
+				{Role: "user", Content: "first"},
+				{Role: "assistant", Content: "answer"},
+				{Role: "user", Content: "second"},
+				{Role: "assistant", Content: "tail"},
+			},
+			handle: "/p/project.db#abc123",
+			want:   "second",
+		},
+		{
+			name:     "multiline collapses to one line",
+			messages: []provider.Message{{Role: "user", Content: "  поправь\n\tпарсер  "}},
+			handle:   "/p/project.db#abc123",
+			want:     "поправь парсер",
+		},
+		{
+			name:     "long message is cut",
+			messages: []provider.Message{{Role: "user", Content: strings.Repeat("я", transformDescriptionMaxRunes+10)}},
+			handle:   "/p/project.db#abc123",
+			want:     strings.Repeat("я", transformDescriptionMaxRunes) + "...",
+		},
+		{
+			name:     "blank user message is skipped",
+			messages: []provider.Message{{Role: "user", Content: "  \n "}, {Role: "user", Content: "real"}},
+			handle:   "/p/project.db#abc123",
+			want:     "real",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := transformDescription(test.messages, test.handle); got != test.want {
+				t.Fatalf("transformDescription() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}

@@ -47,20 +47,41 @@ func TestTaskWidgetFrontend(t *testing.T) {
 	if !strings.Contains(text, "flex: 0 0 auto; max-width: 100%; min-width: 0; padding: 0 6px;") {
 		t.Error("the status badge cannot be constrained inside the task widget")
 	}
+	transform := `id="taskTransform" class="tools-link" type="button"`
+	if !strings.Contains(text, transform) {
+		t.Error("the page is missing the transform to ticket button")
+	}
+	if at := strings.Index(text, transform); at < 0 || at < strings.Index(text, widget) ||
+		at > strings.Index(text, `<div class="dock-plan">`) {
+		t.Error("the transform button must follow the task widget inside the dock head")
+	}
+	if !strings.Contains(text, "#dock #taskTransform[hidden] { display: none; }") {
+		t.Error("the hidden transform button must not paint over the link display")
+	}
 	logic := `
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const node = {
-  hidden: true, dataset: {}, title: "", attrs: {}, children: [],
-  get textContent() { return this._text || ""; },
-  set textContent(v) { this._text = v; if (!v) this.children = []; },
-  onclick: null,
+const noop = () => {};
+const mkNode = () => ({
+  tag: "", className: "", textContent: "", children: [], attrs: {}, dataset: {},
+  hidden: true, disabled: false, value: "",
   setAttribute(name, value) { this.attrs[name] = value; },
   removeAttribute(name) { delete this.attrs[name]; },
   appendChild(child) { this.children.push(child); return child; }
-};
-const deferred = [];
+});
+const node = mkNode();
+node.onclick = null;
+Object.defineProperty(node, "textContent", {
+  get() { return this._text || ""; },
+  set(v) { this._text = v; if (!v) this.children = []; }
+});
+const transformNode = mkNode();
+transformNode.onclick = null;
+const modalNode = { open: false, close() { this.open = false; } };
+const nodes = { taskWidget: node, taskTransform: transformNode, modal: modalNode };
+const pending = { task_list: [], tasks: [], task_create: [] };
+const metas = [];
 let listCalls = 0;
 const ctx = {
   assert,
@@ -69,38 +90,62 @@ const ctx = {
   projectRoot: "/proj/ksh",
   sessionPath: "s1",
   panel: null,
+  panelOpts: null,
   $: (id) => {
-    assert.equal(id, "taskWidget");
-    return node;
+    assert.ok(nodes[id], "unexpected element: " + id);
+    return nodes[id];
   },
-  mk: (tag, cls) => ({
-    tag, className: cls || "", textContent: "", children: [],
-    appendChild(child) { this.children.push(child); return child; }
-  }),
+  mk: (tag, cls) => {
+    const el = mkNode();
+    el.tag = tag;
+    el.className = cls || "";
+    el.hidden = false;
+    return el;
+  },
   TASK_STYLES: ["restrained", "creative"],
   TASK_STYLE_LABEL: { restrained: "constrained", creative: "creative" },
   taskTime: (ms) => "time:" + ms,
   textNode: (s) => ({ tag: "pre", textContent: s }),
-  openPanel: (title, build) => {
+  meta: (text) => metas.push(text),
+  openPanel: (title, build, opts) => {
     ctx.panel = { title, children: [], appendChild(c) { this.children.push(c); return c; } };
+    ctx.panelOpts = opts || {};
+    modalNode.open = true;
     build(ctx.panel);
   },
   command: (name, params) => {
-    assert.equal(name, "task_list");
-    assert.equal(params.project, "/proj/ksh");
-    assert.equal(params.limit, 200);
-    listCalls++;
-    return new Promise((resolve, reject) => deferred.push({ resolve, reject }));
+    if (name === "task_list") {
+      assert.equal(params.project, "/proj/ksh");
+      assert.equal(params.limit, 200);
+      listCalls++;
+    } else if (name === "tasks") {
+      assert.equal(params.action, "status");
+    } else if (name === "task_create") {
+      assert.equal(params.project, "/proj/ksh");
+      assert.equal(params.transform, true);
+    } else {
+      assert.fail("unexpected command: " + name);
+    }
+    return new Promise((resolve, reject) => pending[name].push({ resolve, reject, params }));
   },
-  document: { createElement: (tag) => ({ tag, textContent: "", children: [], appendChild(c) { this.children.push(c); return c; } }) }
+  document: { createElement: (tag) => { const el = mkNode(); el.tag = tag; return el; } }
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync("src/taskwidget.js", "utf8"), ctx);
 const run = (src) => vm.runInContext(src, ctx);
 const flush = () => new Promise((r) => setImmediate(r));
+const settle = async (list, status) => {
+  pending.task_list.shift().resolve(list);
+  pending.tasks.shift().resolve(status);
+  await flush();
+};
+const enabled = { success: true, data: { enabled: true } };
+const disabled = { success: true, data: { enabled: false } };
 
 assert.equal(node.hidden, true);
+assert.equal(transformNode.hidden, true);
 assert.equal(typeof node.onclick, "function");
+assert.equal(typeof transformNode.onclick, "function");
 
 assert.equal(run('taskWidgetMatches({status:"IN PROGRESS", sessionPath:"s1"})'), true);
 assert.equal(run('taskWidgetMatches({status:"CODE REVIEW", reviewSessionPath:"r1"})'), true);
@@ -112,6 +157,12 @@ assert.equal(run('taskWidgetMatches({status:"CANCELED", sessionPath:"s1"})'), fa
 assert.equal(run('taskWidgetPick([{id:"1",status:"DONE"},{id:"2",status:"IN PROGRESS",sessionPath:"s1"}], "live")').id, "2");
 assert.equal(run('taskWidgetPick([{id:"1",status:"IN PROGRESS",sessionPath:"s1"},{id:"2",status:"CODE REVIEW",sessionPath:"s2"}], "s2")').id, "2");
 assert.equal(run('taskWidgetPick([{id:"1",status:"NEW"}], "live")'), null);
+// The transform entry is offered only while the manager runs and no task is active.
+assert.equal(run('taskTransformShown([], {success: true, data: {enabled: true}})'), true);
+assert.equal(run('taskTransformShown([], {success: true, data: {enabled: false}})'), false);
+assert.equal(run('taskTransformShown([{status: "IN PROGRESS"}], {success: true, data: {enabled: true}})'), false);
+assert.equal(run('taskTransformShown([{status: "NEW"}], {success: true, data: {enabled: true}})'), true);
+assert.equal(run('taskTransformShown([], {success: false, error: {code: "off", message: "off"}})'), false);
 const task = {
   id: "42", status: "CODE REVIEW", type: "coding", project: "/proj/ksh",
   description: "long task text", lang: "go", style: "creative", commitOnDone: true,
@@ -122,10 +173,9 @@ assert.equal(listCalls, 1);
 // A duplicate poll for the same session is skipped while one is in flight.
 run("refreshTaskWidget()");
 assert.equal(listCalls, 1);
-deferred[0].resolve({ success: true, data: { tasks: [task] } });
 
 (async () => {
-  await flush();
+  await settle({ success: true, data: { tasks: [task] } }, enabled);
   assert.equal(node.hidden, false);
   assert.equal(node.dataset.status, "CODE REVIEW");
   assert.equal(node.children.length, 2);
@@ -134,6 +184,8 @@ deferred[0].resolve({ success: true, data: { tasks: [task] } });
   assert.equal(node.children[1].textContent, "long task text");
   assert.match(node.attrs["aria-label"], /Задача #42/);
   assert.match(node.title, /long task text/);
+  // An active task hides the transform entry: the project has nothing free.
+  assert.equal(transformNode.hidden, true);
 
   node.onclick();
   assert.equal(ctx.panel.title, "Задача #42");
@@ -149,16 +201,64 @@ deferred[0].resolve({ success: true, data: { tasks: [task] } });
   ctx.sessionPath = "live";
   run("refreshTaskWidget()");
   assert.equal(listCalls, 2);
-  deferred[1].resolve({ success: true, data: { tasks: [task] } });
-  await flush();
+  await settle({ success: true, data: { tasks: [task] } }, disabled);
   assert.equal(node.hidden, false);
   assert.equal(node.children[0].children[0].textContent, "#42");
+  assert.equal(transformNode.hidden, true);
   // An error clears the card so no stale status stays on the rail.
   ctx.sessionPath = "r1";
   run("refreshTaskWidget()");
-  deferred[2].resolve({ success: false, error: { code: "off", message: "off" } });
-  await flush();
+  assert.equal(listCalls, 3);
+  await settle({ success: false, error: { code: "off", message: "off" } }, enabled);
   assert.equal(node.hidden, true);
+  assert.equal(transformNode.hidden, true);
+
+  // With the manager on and no active task the dock offers the transform, and
+  // the Ok of the type dialog sends one transform request and refreshes the dock.
+  ctx.sessionPath = "s2";
+  run("refreshTaskWidget()");
+  assert.equal(listCalls, 4);
+  await settle({ success: true, data: { tasks: [] } }, enabled);
+  assert.equal(node.hidden, true);
+  assert.equal(transformNode.hidden, false);
+  transformNode.onclick();
+  assert.equal(ctx.panel.title, "Transform to ticket");
+  assert.equal(ctx.panelOpts.form, true);
+  const form = ctx.panel.children[0];
+  assert.equal(form.className, "task-form");
+  const type = form.children[0].children[0];
+  assert.equal(type.value, "coding");
+  assert.deepEqual(type.children.map((o) => o.value), ["coding", "common"]);
+  type.value = "common";
+  form.onsubmit({ preventDefault: noop });
+  assert.equal(pending.task_create.length, 1);
+  assert.equal(pending.task_create[0].params.type, "common");
+  pending.task_create.shift().resolve({ success: true, data: { id: "55", status: "IN PROGRESS" } });
+  await flush();
+  assert.equal(modalNode.open, false);
+  assert.match(metas.join(" "), /задача создана: #55/);
+  assert.equal(listCalls, 5);
+  await settle({ success: true, data: { tasks: [{ id: "55", status: "IN PROGRESS", sessionPath: "s2", description: "work" }] } }, enabled);
+  assert.equal(node.hidden, false);
+  assert.equal(node.children[0].children[0].textContent, "#55");
+  assert.equal(transformNode.hidden, true);
+
+  // A failed transform keeps the dialog open with the command error and lets
+  // the user leave it with Cancel.
+  ctx.sessionPath = "s4";
+  run("refreshTaskWidget()");
+  assert.equal(listCalls, 6);
+  await settle({ success: true, data: { tasks: [] } }, enabled);
+  transformNode.onclick();
+  const failing = ctx.panel.children[0];
+  failing.onsubmit({ preventDefault: noop });
+  pending.task_create.shift().resolve({ success: false, error: { code: "task_create_failed", message: "the task manager is disabled" } });
+  await flush();
+  assert.equal(failing.children[1].hidden, false);
+  assert.match(failing.children[1].textContent, /task_create_failed: the task manager is disabled/);
+  assert.equal(modalNode.open, true);
+  failing.children[2].children[1].onclick();
+  assert.equal(modalNode.open, false);
 
   // A paused task shows the pause reason in the modal.
   run('paintTaskWidget({id:"7", status:"PENDING", description:"d", pendingText:"why"})');
@@ -169,23 +269,28 @@ deferred[0].resolve({ success: true, data: { tasks: [task] } });
   // A stalled poll is retried after the timeout; its late answer is ignored.
   ctx.sessionPath = "s3";
   run("paintTaskWidget(null)");
+  run("paintTaskTransform(false)");
   const realNow = ctx.Date.now;
   let now = 1000;
   ctx.Date.now = () => now;
   run("refreshTaskWidget()");
-  assert.equal(listCalls, 4);
+  assert.equal(listCalls, 7);
   run("refreshTaskWidget()");
-  assert.equal(listCalls, 4);
+  assert.equal(listCalls, 7);
   now += 16000;
   run("refreshTaskWidget()");
-  assert.equal(listCalls, 5);
-  deferred[3].resolve({ success: true, data: { tasks: [task] } });
+  assert.equal(listCalls, 8);
+  pending.task_list.shift().resolve({ success: true, data: { tasks: [task] } });
+  pending.tasks.shift().resolve(enabled);
   await flush();
   assert.equal(node.hidden, true);
-  deferred[4].resolve({ success: true, data: { tasks: [{ ...task, id: "99", sessionPath: "s3" }] } });
+  assert.equal(transformNode.hidden, true);
+  pending.task_list.shift().resolve({ success: true, data: { tasks: [{ ...task, id: "99", sessionPath: "s3" }] } });
+  pending.tasks.shift().resolve(enabled);
   await flush();
   assert.equal(node.hidden, false);
   assert.equal(node.children[0].children[0].textContent, "#99");
+  assert.equal(transformNode.hidden, true);
   ctx.Date.now = realNow;
 })();
 `

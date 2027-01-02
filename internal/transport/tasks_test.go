@@ -124,7 +124,7 @@ func TestTaskCommandsAdvertisedAndDispatched(t *testing.T) {
 		id   string
 		line string
 	}{
-		{"2", `{"id":"2","type":"task_create","params":{"project":"/proj","description":"fix bug","commitOnDone":false,"attachments":[{"name":"a.txt","mime":"text/plain","data_b64":"YQ=="}]}}`},
+		{"2", `{"id":"2","type":"task_create","params":{"project":"/proj","description":"fix bug","commitOnDone":false,"transform":true,"attachments":[{"name":"a.txt","mime":"text/plain","data_b64":"YQ=="}]}}`},
 		{"9", `{"id":"9","type":"task_delete","params":{"id":"task-1"}}`},
 		{"7", `{"id":"7","type":"task_edit","params":{"id":"task-1","project":"/proj","description":"fix it better","type":"common","commitOnDone":true,"attachments":[]}}`},
 		{"3", `{"id":"3","type":"task_list","params":{"status":"NEW"}}`},
@@ -156,6 +156,9 @@ func TestTaskCommandsAdvertisedAndDispatched(t *testing.T) {
 	if len(mgr.created[0].Attachments) != 1 || mgr.created[0].Attachments[0].Name != "a.txt" ||
 		mgr.created[0].Attachments[0].DataB64 != "YQ==" {
 		t.Fatalf("task_create attachments = %+v", mgr.created[0].Attachments)
+	}
+	if !mgr.created[0].Transform {
+		t.Fatalf("task_create transform = %v, want true", mgr.created[0].Transform)
 	}
 	if mgr.edited[0].Attachments == nil || len(mgr.edited[0].Attachments) != 0 {
 		t.Fatalf("task_edit attachments = %+v, want an explicit empty list", mgr.edited[0].Attachments)

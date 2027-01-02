@@ -107,6 +107,13 @@ Detail and rationale for every invariant: `docs/DESIGN.md`.
   session through the card's `task`/`session` URL handoff. The built-in `task` tool has a static
   description and schema (no `set_done`), is callable only by the task's main agent, and
   `task/set_code_review` is only an early handoff: the manager's watcher enters `CODE REVIEW`.
+  `task_create` with `transform` adopts the project's current session instead of opening a new
+  one: the task starts in `IN PROGRESS` through the same validator under `startMu` (reason
+  "transform to ticket"), takes no attachments, derives an empty description from the last
+  user message, and is refused while the manager is off, the project holds an active task or
+  no worker slot is free; the manager watches the adopted session, so a running turn advances
+  the task on its settle and an idle agent settles at once (coding -> `CODE REVIEW`, common
+  -> `DONE`), with the last answer of that session as the review summary.
 - `protocol.Command.Project`/`Event.Project` address a multiplexing server via
   `transport.Router` on canonical root; stdio stays single-project with the field empty. New
   project commands read the project from the routed dispatcher, not process state.
@@ -158,7 +165,10 @@ Detail and rationale for every invariant: `docs/DESIGN.md`.
   learns `projectRoot` from `get_state.project_root` when the URL has none. Dock column order:
   the tracker link, the task card, then the plan group separated by the rail-group rule
   (`#dock .dock-head + .dock-plan`); a stale or failed poll clears the card; the status badge
-  wraps and clips inside the dock.
+  wraps and clips inside the dock. `#taskTransform` ("Transform to ticket") follows the task
+  card and shows only when the same poll sees the manager on and no active task of the
+  project; its dialog asks for the type only (Ok/Cancel) and sends `task_create` with
+  `transform: true`.
 - «Войти» shows only on `IN PROGRESS` and `CODE REVIEW` and opens the session in a new window
   via `window.open(..., "_blank")` (same-tab fallback when blocked), carrying `{task, session}`
   in the URL: target is `reviewSessionPath` on `CODE REVIEW` and reviewed `PENDING`,

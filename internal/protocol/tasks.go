@@ -105,7 +105,10 @@ type TaskEvent struct {
 	At         int64  `json:"at"`
 }
 
-// TaskCreateParams is the payload of CmdTaskCreate.
+// TaskCreateParams is the payload of CmdTaskCreate. Transform adopts the
+// project's current session instead of opening a new one: the task starts in
+// IN PROGRESS, an empty description is derived from the session and the
+// manager watches the session for the settled turn.
 type TaskCreateParams struct {
 	Project         string                `json:"project"`
 	Description     string                `json:"description"`
@@ -117,6 +120,7 @@ type TaskCreateParams struct {
 	Model           string                `json:"model,omitempty"`
 	ReasoningEffort string                `json:"reasoningEffort,omitempty"`
 	Attachments     []TaskAttachmentInput `json:"attachments,omitempty"`
+	Transform       bool                  `json:"transform,omitempty"`
 }
 
 // TaskEditParams is the payload of CmdTaskEdit. Empty lang and style inherit
